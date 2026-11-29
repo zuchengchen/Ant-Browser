@@ -143,7 +143,7 @@ function browser(t, spec) {
     const location = { href: url, assign: dst => { if (dst !== 'https://chatgpt.com/') navigate({ kind: 'settings', text: 'Email\n' + email }); else urls.push(dst) } }
     page = {
       url, id: 'doc-' + (++serial), main, callbacks, ...options,
-      world: vm.createContext({ window: win, document, location, chrome: endpoint, HTMLInputElement: Input, Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 }, Date, URL, Event, InputEvent: TestInputEvent, AbortController,
+      world: vm.createContext({ window: win, document, location, chrome: endpoint, HTMLInputElement: Input, Node: { ELEMENT_NODE: 1, TEXT_NODE: 3 }, Date, URL, Event, PointerEvent: Event, InputEvent: TestInputEvent, AbortController,
         getComputedStyle: () => ({}) }),
     }
     const sources = {
@@ -170,11 +170,70 @@ function browser(t, spec) {
   navigate(spec)
   return {
     get page() { return page }, urls, clicks, edits, delays, workerDelays, calls, controller, navigate,
-    run: (selected = account, getCurrentCode) => loginToChatGPT(tabId, selected, controller.signal, getCurrentCode),
+    run: (selected = account, getCurrentCode, options) => loginToChatGPT(tabId, selected, controller.signal, getCurrentCode, options),
   }
 }
 
 const verified = { kind: 'settings', text: 'Account\nEmail\n' + email }
+
+test('the configured instance uses Account switcher for the web request and leaves logout to the user', async t => {
+  const home = 'https://chatgpt.com/'
+  const other = 'current@example.test'
+  for (const scenario of ['switch', 'add', 'full']) {
+    const b = browser(t, { url: home })
+    const main = b.page.main
+    const sidebar = main.append('button', { 'aria-label': 'Show sidebar' })
+    sidebar.onClick = () => {
+      sidebar.hidden = true
+      const profile = main.append('button', { 'aria-label': 'Open profile menu', innerText: 'Current account' })
+      profile.onEvent = event => {
+        assert.equal(event.type, 'pointerdown')
+        const menu = main.append('div', { role: 'menu' })
+        const workspace = menu.append('div', { role: 'menuitem', 'aria-haspopup': 'menu', innerText: 'Current account\nPlus' })
+        menu.append('div', { role: 'menuitem', innerText: 'Settings' })
+        menu.append('div', { role: 'menuitem', innerText: 'Log out' }).onClick = () => assert.fail('logged out')
+        workspace.onClick = () => {
+          const accounts = main.append('div', { role: 'menu' })
+          accounts.append('div', { role: 'menuitem', 'aria-current': 'true', innerText: 'Current account\n' + other })
+          if (scenario === 'switch') {
+            accounts.append('div', { role: 'menuitem', innerText: 'Selected account\n' + email }).onClick = () => b.navigate({ url: home })
+          }
+          if (scenario === 'full') accounts.append('div', { role: 'menuitem', innerText: 'Other account\nsecond@example.test' })
+          accounts.append('div', { role: 'menuitem', innerText: 'Add account' }).onClick = () => {
+            if (scenario === 'switch') assert.fail('added an already signed-in account')
+            if (scenario === 'add') {
+              const signedIn = { url: home, onTabPoll: ({ main }) => {
+                if (main.querySelector('button')) return
+                const collapsed = main.append('button', { 'aria-label': 'Show sidebar' })
+                collapsed.onClick = () => {
+                  collapsed.hidden = true
+                  const drawer = main.append('div', { role: 'dialog' })
+                  drawer.append('button', { 'aria-label': 'Open profile menu' })
+                }
+              } }
+              const page = b.navigate({ url: home, kind: 'email', next: { kind: 'password', text: email, next: signedIn } })
+              page.main.role = 'dialog'
+              return
+            }
+            const dialog = main.append('div', { role: 'dialog', innerText: 'Choose an account to log out' })
+            dialog.append('button', { innerText: 'Log out and continue' }).onClick = () => assert.fail('logged out without user input')
+          }
+        }
+      }
+    }
+    const outcome = await b.run(account, undefined, { useAccountSwitcher: true })
+    if (scenario === 'full') {
+      assert.equal(outcome.status, 'manual')
+      assert.match(outcome.message, /两个 ChatGPT 账号/)
+      assert.deepEqual(b.clicks, [])
+    } else {
+      assert.equal(outcome.status, 'success', scenario)
+      assert.deepEqual(b.clicks.map(click => click.kind), scenario === 'add' ? ['email', 'password'] : [])
+      if (scenario === 'add') assert.equal(b.clicks[0].value, email)
+    }
+    t.mock.restoreAll()
+  }
+})
 
 test('the two committed sign-in redirects only observe the page before reaching the identified password form', async t => {
   const home = 'https://chatgpt.com/'

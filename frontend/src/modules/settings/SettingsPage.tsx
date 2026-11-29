@@ -9,11 +9,13 @@ import {
   saveNotificationHistory,
 } from '../../store/notificationStore'
 import { errorMessage } from '../../utils/errors'
+import { fetchBrowserProfiles } from '../browser/api/profiles'
 import {
   automationProbeSystemNode,
   automationRuntimeSelfCheck,
   defaultAutomationState,
   fetchAutomationState,
+  fetchKeyPouchGPTLoginProfile,
   fetchKeyPouchSettings,
   fetchLaunchServerSettings,
   fetchLogLevel,
@@ -23,6 +25,7 @@ import {
   saveAutomationRuntimeSettings,
   saveAutomationScriptPackageSettings,
   saveAutomationSettings,
+  saveKeyPouchGPTLoginProfile,
   saveKeyPouchSettings,
   saveLaunchServerSettings,
   saveLogLevel,
@@ -67,6 +70,10 @@ export function SettingsPage() {
   const [keyPouch, setKeyPouch] = useState<KeyPouchSettings | null | undefined>(undefined)
   const [siteUrlDraft, setSiteUrlDraft] = useState('')
   const [siteError, setSiteError] = useState('')
+  const [savedGPTLoginProfileId, setSavedGPTLoginProfileId] = useState('')
+  const [gptLoginProfileId, setGPTLoginProfileId] = useState('')
+  const [gptLoginProfileOptions, setGPTLoginProfileOptions] = useState<{ value: string; label: string }[] | null>(null)
+  const [gptLoginProfileError, setGPTLoginProfileError] = useState('')
   const [mofaSettings, setMofaSettings] = useState<MofaSettings | null | undefined>(undefined)
   const [mofaDraft, setMofaDraft] = useState(() => mofaSettingsDraft(null))
   const [mofaError, setMofaError] = useState('')
@@ -87,6 +94,7 @@ export function SettingsPage() {
   const notificationHistoryChanged = enableNotifications !== savedEnableNotifications
   const logLevelChanged = logLevel !== null && logLevel !== savedLogLevel
   const siteChanged = keyPouch !== undefined && siteUrlDraft.trim() !== (keyPouch?.siteUrl ?? '')
+  const gptLoginProfileChanged = gptLoginProfileId !== savedGPTLoginProfileId
   const canReuseMofaCredentials = !!mofaSettings?.siteUrl && mofaOrigin(mofaDraft.siteUrl) === mofaSettings.siteUrl &&
     mofaDraft.username.trim() === mofaSettings.username
   const mofaChanged = mofaSettings !== undefined && (
@@ -126,6 +134,25 @@ export function SettingsPage() {
     }
   }
 
+  const loadGPTLoginProfile = async () => {
+    setGPTLoginProfileOptions(null)
+    const [setting, profiles] = await Promise.allSettled([fetchKeyPouchGPTLoginProfile(), fetchBrowserProfiles()])
+    const id = setting.status === 'fulfilled' ? setting.value : ''
+    setSavedGPTLoginProfileId(id)
+    setGPTLoginProfileId(id)
+    if (profiles.status === 'rejected') {
+      setGPTLoginProfileError(errorMessage(profiles.reason, '读取浏览器实例失败'))
+      return
+    }
+    setGPTLoginProfileOptions(profiles.value
+      .sort((left, right) => left.profileName.localeCompare(right.profileName, 'zh-CN'))
+      .map(profile => ({
+        value: profile.profileId,
+        label: profile.launchCode ? `${profile.profileName} · ${profile.launchCode}` : profile.profileName,
+      })))
+    setGPTLoginProfileError(setting.status === 'rejected' ? errorMessage(setting.reason, '读取 GPT 登录实例失败') : '')
+  }
+
   const loadMofaSettings = async () => {
     setMofaSettings(undefined)
     try {
@@ -163,6 +190,7 @@ export function SettingsPage() {
         fetchAutomationState(),
         fetchLaunchServerSettings(),
         loadKeyPouch(),
+        loadGPTLoginProfile(),
         loadMofaSettings(),
       ])
       setAutomationState(automation)
@@ -221,6 +249,18 @@ export function SettingsPage() {
           return
         }
       }
+      if (gptLoginProfileChanged) {
+        try {
+          await saveKeyPouchGPTLoginProfile(gptLoginProfileId)
+          setSavedGPTLoginProfileId(gptLoginProfileId)
+          setGPTLoginProfileError('')
+        } catch (error) {
+          const message = errorMessage(error, '保存 GPT 登录实例失败')
+          setGPTLoginProfileError(message)
+          toast.error(message)
+          return
+        }
+      }
       if (mofaChanged) {
         try {
           const input: Record<string, string> = { siteUrl: mofaSiteUrl, username: clearMofaCredentials ? '' : mofaUsername }
@@ -265,7 +305,7 @@ export function SettingsPage() {
   }
 
   const handleReset = async () => {
-    if (!confirm('确定要重置所有设置吗？将重置主题、日志级别、通知历史开关、KeyPouch 地址、MOFA 地址及管理员凭据、自动化、备份渠道和 Launch Server。浏览器实例、代理和内核数据会保留。')) return
+    if (!confirm('确定要重置所有设置吗？将重置主题、日志级别、通知历史开关、KeyPouch 地址及 GPT 登录实例选择、MOFA 地址及管理员凭据、自动化、备份渠道和 Launch Server。浏览器实例、代理和内核数据会保留。')) return
 
     setLoading(true)
     try {
@@ -290,6 +330,7 @@ export function SettingsPage() {
         fetchAutomationState(),
         fetchLaunchServerSettings(),
         loadKeyPouch(),
+        loadGPTLoginProfile(),
         loadMofaSettings(),
         loadLogLevel(),
       ])
@@ -466,7 +507,7 @@ export function SettingsPage() {
               <RotateCcw className="h-4 w-4" />
               重置
             </Button>
-            <Button variant="danger" size="sm" onClick={handleSave} loading={saving} disabled={!notificationHistoryChanged && !logLevelChanged && !siteChanged && !mofaChanged}>
+            <Button variant="danger" size="sm" onClick={handleSave} loading={saving} disabled={!notificationHistoryChanged && !logLevelChanged && !siteChanged && !gptLoginProfileChanged && !mofaChanged}>
               <Save className="h-4 w-4" />
               保存
             </Button>
@@ -485,6 +526,16 @@ export function SettingsPage() {
         onSiteUrlChange={value => {
           setSiteUrlDraft(value)
           setSiteError('')
+        }}
+        gptLoginProfile={{
+          value: gptLoginProfileId,
+          options: gptLoginProfileOptions ?? [],
+          disabled: gptLoginProfileOptions === null || saving,
+          error: gptLoginProfileError,
+          onChange: value => {
+            setGPTLoginProfileId(value)
+            setGPTLoginProfileError('')
+          },
         }}
         mofa={{
           draft: mofaDraft,

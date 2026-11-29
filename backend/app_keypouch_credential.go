@@ -129,6 +129,21 @@ func (a *App) reconcileKeyPouchCredential(ctx context.Context, id, site string, 
 }
 
 func (a *App) syncKeyPouchCredential(ctx context.Context, device *keypouch.Device, path, site string, claim keyPouchOpenClaim, id string) error {
+	credential, err := fetchKeyPouchCredential(ctx, device, path, site, claim, id)
+	if err != nil {
+		return err
+	}
+	manager := a.browserMgr
+	manager.Mutex.Lock()
+	defer manager.Mutex.Unlock()
+	p := manager.Profiles[id]
+	if p == nil || p.DeletedAt != "" || p.ProfileName != claim.Email || !a.uniqueGPTProfileDirLocked(p) {
+		return errGPTCredentialTarget
+	}
+	return a.saveLocalGPTCredential(id, credential)
+}
+
+func fetchKeyPouchCredential(ctx context.Context, device *keypouch.Device, path, site string, claim keyPouchOpenClaim, id string) (localGPTCredential, error) {
 	// A missing field is a protocol error. Only an explicit empty string clears an old value.
 	var fields struct {
 		RecordID     int64   `json:"record_id"`
@@ -142,21 +157,14 @@ func (a *App) syncKeyPouchCredential(ctx context.Context, device *keypouch.Devic
 		input["login_reporting"] = true
 	}
 	if err := device.Post(ctx, path+"credentials", input, &fields); err != nil {
-		return err
+		return localGPTCredential{}, err
 	}
 	if fields.RecordID != claim.RecordID || fields.Email != claim.Email || fields.Password == nil || fields.TOTP == nil {
-		return errors.New("KeyPouch 凭据响应不完整或记录已变更")
+		return localGPTCredential{}, errors.New("KeyPouch 凭据响应不完整或记录已变更")
 	}
-	manager := a.browserMgr
-	manager.Mutex.Lock()
-	defer manager.Mutex.Unlock()
-	p := manager.Profiles[id]
-	if p == nil || p.DeletedAt != "" || p.ProfileName != claim.Email || !a.uniqueGPTProfileDirLocked(p) {
-		return errGPTCredentialTarget
-	}
-	return a.saveLocalGPTCredential(id, localGPTCredential{
+	return localGPTCredential{
 		Site: site, RecordID: claim.RecordID, Email: fields.Email, Password: *fields.Password, TOTPSecret: *fields.TOTP, LoginBinding: fields.LoginBinding,
-	})
+	}, nil
 }
 
 func (a *App) uniqueGPTProfileDirLocked(p *BrowserProfile) bool {
@@ -215,23 +223,6 @@ func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile,
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 	return installGPTSession(ctx, p.DebugPort, profileDir, dir, credential)
-}
-
-func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, email, ticket string) error {
-	m := a.browserMgr
-	m.Mutex.Lock()
-	defer m.Mutex.Unlock()
-	p := m.Profiles[id]
-	if p == nil || p.DeletedAt != "" || !p.Running || p.ProfileName != email {
-		return errGPTCredentialTarget
-	}
-	dir, err := a.keyPouchGPTExtensionLocked(p, m.ProfileExtensionLoadPaths(p))
-	if err != nil {
-		return err
-	}
-	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-	defer cancel()
-	return launchGPTSession(ctx, p.DebugPort, m.ResolveUserDataDir(p), dir, ticket)
 }
 
 func (a *App) keyPouchGPTExtensionLocked(p *BrowserProfile, paths []string) (string, error) {

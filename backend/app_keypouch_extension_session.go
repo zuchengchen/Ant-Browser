@@ -17,6 +17,8 @@ type gptSessionCall = func(string, map[string]any) (map[string]any, error)
 var chromiumExtensionID = regexp.MustCompile("^[a-p]{32}$")
 var errGPTSessionWrite = errors.New("实例的内置扩展未能接收 GPT 登录凭据")
 
+const gptRequestPage = "accounts.html#keypouch-login"
+
 // Use Chromium's actual unpacked extension path: the runtime ID depends on
 // the installation directory and is different from Ant's catalog ID.
 func gptExtensionAt(items any, dir string) string {
@@ -36,20 +38,15 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 	write := `async function () { await this.remove('antLocalGPT'); return true }`
 	args := []map[string]any{}
 	if credential != nil {
-		fields := map[string]any{"site": credential.Site, "recordId": credential.RecordID, "email": credential.Email,
-			"password": credential.Password, "totpSecret": credential.TOTPSecret}
-		if credential.LoginBinding != "" {
-			fields["loginBinding"] = credential.LoginBinding
-		}
 		write = `async function (record) {
 			const {validateLocalRecord} = await import(chrome.runtime.getURL('local.js'))
 			validateLocalRecord(record)
 			await this.set({antLocalGPT: record})
 			return true
 		}`
-		args = []map[string]any{{"value": fields}}
+		args = []map[string]any{{"value": gptCredentialFields(*credential)}}
 	}
-	return withGPTHandoff(ctx, port, profileDir, extensionDir, credential == nil, func(page gptSessionCall, objectID string) error {
+	return withGPTExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, func(page gptSessionCall, objectID string) error {
 		if !callGPTHandoff(page, objectID, write, args) {
 			return errGPTSessionWrite
 		}
@@ -57,19 +54,32 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 	})
 }
 
-func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string) error {
-	return withGPTHandoff(ctx, port, profileDir, extensionDir, false, func(page gptSessionCall, objectID string) error {
-		launch := `async function (ticket) {
-			return await chrome.runtime.sendMessage({type: 'keypouch-start-login', ticket}) === true
+func gptCredentialFields(credential localGPTCredential) map[string]any {
+	fields := map[string]any{
+		"site": credential.Site, "recordId": credential.RecordID, "email": credential.Email,
+		"password": credential.Password, "totpSecret": credential.TOTPSecret,
+	}
+	if credential.LoginBinding != "" {
+		fields["loginBinding"] = credential.LoginBinding
+	}
+	return fields
+}
+
+func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, credential localGPTCredential) error {
+	return withGPTExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, func(page gptSessionCall, objectID string) error {
+		launch := `async function (ticket, record) {
+			const {startRequestedLogin} = await import(chrome.runtime.getURL('accounts.js'))
+			return await startRequestedLogin(ticket, record) === true
 		}`
-		if !callGPTHandoff(page, objectID, launch, []map[string]any{{"value": ticket}}) {
+		args := []map[string]any{{"value": ticket}, {"value": gptCredentialFields(credential)}}
+		if !callGPTHandoff(page, objectID, launch, args) {
 			return errors.New("实例的内置扩展未能开始 GPT 登录")
 		}
 		return nil
 	})
 }
 
-func withGPTHandoff(ctx context.Context, port int, profileDir, extensionDir string, allowUnloaded bool, apply func(gptSessionCall, string) error) error {
+func withGPTExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, apply func(gptSessionCall, string) error) error {
 	var version cdpBrowserVersion
 	if err := fetchBrowserDebugJSONContext(ctx, keyPouchDebugClient, port, "/json/version", &version); err != nil {
 		return errGPTCredentialTarget
@@ -91,7 +101,11 @@ func withGPTHandoff(ctx context.Context, port int, profileDir, extensionDir stri
 	if err != nil || id == "" {
 		return errGPTCredentialTarget
 	}
+	keepTab := false
 	defer func() {
+		if keepTab {
+			return
+		}
 		params := map[string]any{"targetId": id}
 		if _, err := browser("Target.closeTarget", params); err == nil {
 			return
@@ -136,19 +150,26 @@ func withGPTHandoff(ctx context.Context, port int, profileDir, extensionDir stri
 		}
 		return errGPTCredentialTarget
 	}
-	handoff := "chrome-extension://" + extID + "/handoff.html"
+	handoff := "chrome-extension://" + extID + "/" + pagePath
 	if err := navigateGPTSession(page, handoff); err != nil {
 		return err
 	}
 	// Tie the command to this exact extension document. A navigation
 	// between inspection and delivery invalidates objectId.
-	expr := fmt.Sprintf(`location.href === %q && globalThis.chrome?.runtime?.id === %q && chrome.storage?.session || null`, handoff, extID)
+	expr := fmt.Sprintf(`location.href === %q && document.readyState !== 'loading' && globalThis.chrome?.runtime?.id === %q && chrome.storage?.session || null`, handoff, extID)
 	storage, err := waitGPTSessionValue(ctx, page, expr, false)
 	objectID, _ := storage["objectId"].(string)
 	if err != nil || objectID == "" {
 		return errGPTCredentialTarget
 	}
-	return apply(page, objectID)
+	if err := apply(page, objectID); err != nil {
+		return err
+	}
+	if activateOnSuccess {
+		keepTab = true // The requested login runs in this page after CDP disconnects.
+		_, _ = browser("Target.activateTarget", map[string]any{"targetId": id})
+	}
+	return nil
 }
 
 func callGPTHandoff(page gptSessionCall, objectID, command string, args []map[string]any) bool {

@@ -376,6 +376,8 @@ export function GetDatabaseRecoveryNotice():Promise<Record<string, string> | nul
 
 export function GetInterceptor():Promise<logger.MethodInterceptor>;
 
+export function GetKeyPouchGPTLoginProfile():Promise<string>;
+
 export function GetKeyPouchSettings():Promise<Record<string, string>>;
 
 export function GetLaunchServerInfo():Promise<Record<string, any>>;
@@ -429,6 +431,8 @@ export function SaveBrowserProxies(arg1:Array<config.BrowserProxy>):Promise<void
 export function SaveBrowserProxyVirtualGroup(arg1:config.BrowserProxyVirtualGroup):Promise<void>;
 
 export function SaveBrowserSettings(arg1:browser.Settings):Promise<void>;
+
+export function SaveKeyPouchGPTLoginProfile(arg1:string):Promise<void>;
 
 export function SaveKeyPouchSettings(arg1:string):Promise<Record<string, string>>;
 

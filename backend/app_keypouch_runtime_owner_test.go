@@ -80,12 +80,18 @@ type retainedGPTDebug struct {
 	loseClearReply atomic.Bool
 	hasSession     atomic.Bool
 	email          atomic.Value
+	requested      chan receivedGPTRequest
+}
+
+type receivedGPTRequest struct {
+	ticket, email string
+	record        int64
 }
 
 func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedGPTDebug {
 	t.Helper()
 	const extensionID = "abcdefghijklmnopabcdefghijklmnop"
-	probe := new(retainedGPTDebug)
+	probe := &retainedGPTDebug{requested: make(chan receivedGPTRequest, 4)}
 	probe.hasSession.Store(true)
 	upgrader := websocket.Upgrader{}
 	var server *httptest.Server
@@ -154,6 +160,18 @@ func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedG
 					email, _ := record["email"].(string)
 					probe.email.Store(email)
 					probe.writes.Add(1)
+				case len(args) == 2 && strings.Contains(f, "startRequestedLogin"):
+					ticketArg, _ := args[0].(map[string]any)
+					recordArg, _ := args[1].(map[string]any)
+					ticket, _ := ticketArg["value"].(string)
+					record, _ := recordArg["value"].(map[string]any)
+					email, _ := record["email"].(string)
+					id, _ := record["recordId"].(float64)
+					select {
+					case probe.requested <- receivedGPTRequest{ticket, email, int64(id)}:
+					default:
+						t.Error("unexpected extra GPT requests")
+					}
 				default:
 					t.Error("unexpected storage operation")
 				}

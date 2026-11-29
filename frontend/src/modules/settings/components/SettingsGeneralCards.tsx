@@ -8,12 +8,23 @@ interface BasicSettingsCardProps {
   siteDisabled: boolean
   siteError: string
   onSiteUrlChange: (value: string) => void
+  gptLoginProfile: {
+    value: string
+    options: { value: string; label: string }[]
+    disabled: boolean
+    error: string
+    onChange: (value: string) => void
+  }
   mofa: MofaSettingsFieldsProps
 }
 
 export function SettingsBasicCard({
-  siteUrl, fallbackUrl, siteDisabled, siteError, onSiteUrlChange, mofa,
+  siteUrl, fallbackUrl, siteDisabled, siteError, onSiteUrlChange, gptLoginProfile, mofa,
 }: BasicSettingsCardProps) {
+  const profileOptions = [{ value: '', label: '未选择' }, ...gptLoginProfile.options]
+  if (gptLoginProfile.value && !profileOptions.some(option => option.value === gptLoginProfile.value)) {
+    profileOptions.push({ value: gptLoginProfile.value, label: '已选实例不可用' })
+  }
   return (
     <Card title="基础设置">
       <div className="space-y-4">
@@ -32,6 +43,21 @@ export function SettingsBasicCard({
             aria-invalid={!!siteError}
             spellCheck={false}
             onChange={e => onSiteUrlChange(e.target.value)}
+          />
+        </FormItem>
+        <FormItem
+          label={<label htmlFor="keypouch-gpt-login-profile">GPT 登录实例</label>}
+          hint="KeyPouch 网页发起的 GPT 登录会在所选实例中执行。"
+          error={gptLoginProfile.error}
+        >
+          <Select
+            id="keypouch-gpt-login-profile"
+            value={gptLoginProfile.value}
+            options={profileOptions}
+            disabled={gptLoginProfile.disabled}
+            error={!!gptLoginProfile.error}
+            aria-invalid={!!gptLoginProfile.error}
+            onChange={event => gptLoginProfile.onChange(event.target.value)}
           />
         </FormItem>
         <MofaSettingsFields {...mofa} />

@@ -132,26 +132,47 @@ func (a *App) resetLocalManagedSettingsLocked() error {
 }
 
 func (a *App) resetKeyPouchAndBackupSettingsLocked() error {
-	path, err := a.keyPouchSettingsPath()
+	sitePath, err := a.keyPouchSettingsPath()
+	if err != nil {
+		return err
+	}
+	profilePath, err := a.keyPouchGPTLoginProfilePath()
 	if err != nil {
 		return err
 	}
 	return a.updateKeyPouchSiteLocked(validKeyPouchFallback(), func() error {
-		previous, err := readKeyPouchSiteFile(path)
-		if errors.Is(err, os.ErrNotExist) {
-			return a.removeBackupLocalConfigs()
+		type preference struct {
+			path string
+			data []byte
 		}
-		if err != nil {
-			return fmt.Errorf("读取 KeyPouch 本机设置失败：%w", err)
+		previous := make([]preference, 0, 2)
+		for _, path := range []string{sitePath, profilePath} {
+			data, err := readKeyPouchPreferenceFile(path)
+			if errors.Is(err, os.ErrNotExist) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("读取 KeyPouch 本机设置失败：%w", err)
+			}
+			previous = append(previous, preference{path, data})
 		}
-		if err := os.Remove(path); err != nil {
-			return fmt.Errorf("清除 KeyPouch 本机设置失败：%w", err)
-		}
-		if err := a.removeBackupLocalConfigs(); err != nil {
-			if restoreErr := writeLocalSiteFile(path, previous); restoreErr != nil {
-				return errors.Join(err, fmt.Errorf("恢复 KeyPouch 本机设置失败：%w", restoreErr))
+		removed := 0
+		restore := func(err error) error {
+			for _, file := range previous[:removed] {
+				if restoreErr := writeLocalSiteFile(file.path, file.data); restoreErr != nil {
+					err = errors.Join(err, fmt.Errorf("恢复 KeyPouch 本机设置失败：%w", restoreErr))
+				}
 			}
 			return err
+		}
+		for _, file := range previous {
+			if err := removeKeyPouchPreferenceFile(file.path); err != nil {
+				return restore(fmt.Errorf("清除 KeyPouch 本机设置失败：%w", err))
+			}
+			removed++
+		}
+		if err := a.removeBackupLocalConfigs(); err != nil {
+			return restore(err)
 		}
 		return nil
 	})

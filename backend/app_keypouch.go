@@ -135,13 +135,9 @@ func (a *App) pairKeyPouch(ctx context.Context, site, ticket string) error {
 }
 
 func confirmKeyPouchProfile(ctx context.Context, c keyPouchOpenClaim) bool {
-	message := "本机已有邮箱为 " + c.Email + " 的实例。是否关联这条 KeyPouch 记录，将该实例加入「" + c.GroupName + "」分组并打开？原有分组和浏览器数据会保留。"
-	if c.Action == "login-gpt" {
-		message = "是否将 KeyPouch 的 " + c.Email + " 记录关联到本机同名实例，并使用这条记录登录 GPT？"
-	}
 	choice, err := keyPouchDialog(ctx, runtime.MessageDialogOptions{
 		Type: runtime.QuestionDialog, Title: "关联已有 Ant 实例",
-		Message: message,
+		Message: "本机已有邮箱为 " + c.Email + " 的实例。是否关联这条 KeyPouch 记录，将该实例加入「" + c.GroupName + "」分组并打开？原有分组和浏览器数据会保留。",
 		Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No",
 	})
 	return err == nil && ctx.Err() == nil && strings.EqualFold(choice, "Yes")
@@ -162,10 +158,8 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if claim.Action != action || claim.RecordID <= 0 || claim.GroupID <= 0 || strings.TrimSpace(claim.Email) == "" || strings.TrimSpace(claim.GroupName) == "" {
 		return errors.New("KeyPouch 返回的打开请求无效")
 	}
-	loginGPT := action == "login-gpt"
-	if loginGPT && !claim.CredentialSync {
-		// The server has already completed this login ticket.
-		return nil
+	if action == "login-gpt" {
+		return a.openKeyPouchGPTRecord(ctx, d, site, path, ticket, claim, focusWindow)
 	}
 	id, reason := a.keyPouchOpenProfile(ctx, site, claim, d)
 	if reason != "" {
@@ -188,21 +182,9 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 			receipt["credential_status"] = "synced"
 		}
 	}
-	postReceipt := func(op string, body map[string]any) error {
-		err := d.Post(ctx, path+op, body, nil)
-		if err != nil && loginGPT && ctx.Err() == nil {
-			// The receipt is idempotent if the server's first reply is lost.
-			return d.Post(ctx, path+op, body, nil)
-		}
-		return err
-	}
-	if err = postReceipt("complete", receipt); err != nil {
+	if err = d.Post(ctx, path+"complete", receipt, nil); err != nil {
 		return err
 	}
 	a.notifyKeyPouchRuntime()
-	if loginGPT {
-		started := receipt["credential_status"] == "synced" && a.startKeyPouchGPTLogin(ctx, id, claim.Email, ticket) == nil
-		return postReceipt("login-status", map[string]any{"profile_id": id, "started": started})
-	}
 	return nil
 }

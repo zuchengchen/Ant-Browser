@@ -2,10 +2,11 @@ import { getVaultAccount, getVaultSession, listVaultAccounts, normalizeVaultSite
 import { loginToChatGPT, verifyAfterChallenge } from './login.js'
 import { sendLoginResult } from './receipt.js'
 import { openPairedVault } from './paired.js'
-import { localKey, localVault } from './local.js'
+import { localKey, localVault, requestedGPTLogin } from './local.js'
 
 const el = id => document.getElementById(id)
 const search = el('query')
+const requestPage = globalThis.location?.hash === '#keypouch-login'
 let site = ''
 let offset = 0
 let searchTimer
@@ -14,6 +15,7 @@ let login
 let targetTabId
 let useWebSession = false
 let pairingVault
+let requestUsed = false
 
 function showSection(section, message = '', isError = false) {
   for (const name of ['connect', 'pairing', 'bound', 'picker', 'login']) el(name).hidden = name !== section
@@ -59,9 +61,8 @@ function newRead() {
   return reading.signal
 }
 
-async function connect(intent = false) {
-  if (login) return
-  const ticket = typeof intent === 'string' ? intent : undefined
+async function connect(fromToolbar = false) {
+  if (login || requestPage) return
   const signal = newRead()
   el('accounts').replaceChildren()
   el('bound-account').replaceChildren()
@@ -71,12 +72,12 @@ async function connect(intent = false) {
   el('replace-key').open = false
   showSection(null, '正在读取实例账号…')
   try {
-    const local = await localVault.account(ticket)
+    const local = await localVault.account()
     if (signal.aborted) return
     if (local) {
       el('site').textContent = local.site
       el('site-line').hidden = false
-      if (intent === true || ticket) return startLogin(local, localVault)
+      if (fromToolbar === true) return startLogin(local, localVault)
       el('bound-account').replaceChildren(accountRow(local, localVault))
       showSection('bound', '此账号的登录凭据已同步到本实例。')
       el('web-session').hidden = true
@@ -175,8 +176,22 @@ async function list(start) {
   }
 }
 
-async function startLogin(record, vault) {
+// The desktop invokes this only in a fresh, verified extension tab. A reload
+// or ordinary toolbar click cannot recover the account for a previous request.
+export function startRequestedLogin(ticket, entry) {
+  if (!requestPage || requestUsed || login) return false
+  const { record, vault } = requestedGPTLogin(ticket, entry)
+  requestUsed = true
+  el('site').textContent = record.site
+  el('site-line').hidden = false
+  return new Promise(resolve => {
+    void startLogin(record, vault, resolve).then(() => resolve(false), () => resolve(false))
+  })
+}
+
+async function startLogin(record, vault, onStarted) {
   if (login) return
+  const local = requestPage || vault === localVault
   newRead()
   login = new AbortController()
   const signal = login.signal
@@ -184,7 +199,7 @@ async function startLogin(record, vault) {
   el('login-email').textContent = record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
-  el('choose-again').textContent = vault === localVault ? '返回实例账号' : (vault ? '返回已授权账号' : '返回账号列表')
+  el('choose-again').textContent = local ? '返回实例账号' : (vault ? '返回已授权账号' : '返回账号列表')
   el('show-gpt').hidden = true
   showSection('login', '正在读取所选记录…')
   try {
@@ -195,12 +210,12 @@ async function startLogin(record, vault) {
         showSection('login', '此实例的另一个窗口正在登录 GPT，请在那个窗口继续。')
         return
       }
-      if (vault !== localVault && await configuredSite(signal) !== site) {
+      if (!local && await configuredSite(signal) !== site) {
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
         return
       }
       const account = vault ? await vault.login(record, signal, true) : await getVaultAccount(site, record.id, record.email, signal, true)
-      if (vault !== localVault && await configuredSite(signal) !== site) {
+      if (!local && await configuredSite(signal) !== site) {
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
         return
       }
@@ -211,13 +226,14 @@ async function startLogin(record, vault) {
       if (signal.aborted) return
       el('show-gpt').hidden = false
       showSection('login', '正在后台登录 ChatGPT…')
+      onStarted?.(true)
       const getCurrentCode = vault?.totp && record.hasTOTP ? async codeSignal => {
         if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
         const { code, expires } = await vault.totp(record, codeSignal)
         if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
         return { value: code, expires }
       } : undefined
-      const result = await loginToChatGPT(target.id, account, signal, getCurrentCode)
+      const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, requestPage ? { useAccountSwitcher: true } : undefined)
       if (signal.aborted) return
       const needsAttention = result.status === 'failed' || result.status === 'mismatch'
       let message = result.message
@@ -229,7 +245,7 @@ async function startLogin(record, vault) {
         if (verdict === 'success') message = '已确认此实例登录的是所选 ChatGPT 账号。'
       }
       if (verdict && account.attempt) {
-        const reported = await sendLoginResult(vault === localVault ? record.site : site, account.attempt, record.email, verdict, signal)
+        const reported = await sendLoginResult(local ? record.site : site, account.attempt, record.email, verdict, signal)
         if (signal.aborted) return
         message += reported ? ' 已回填到 KeyPouch。' : ' 本次结果未能回填到 KeyPouch。'
       }
@@ -237,13 +253,14 @@ async function startLogin(record, vault) {
     })
   } catch (error) {
     if (!signal.aborted) {
-      if (error instanceof VaultError) reportReadError(error)
+      if (error instanceof VaultError && requestPage) showSection('login', error.message, true)
+      else if (error instanceof VaultError) reportReadError(error)
       else showSection('login', '无法完成登录。请检查实例中的 ChatGPT 标签页后重试。', true)
     }
   } finally {
     login = undefined
     el('cancel').hidden = true
-    el('choose-again').hidden = false
+    el('choose-again').hidden = requestPage
   }
 }
 
@@ -331,12 +348,12 @@ async function handleToolbarClick(expectedTabId) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (message?.type === 'toolbar-click' && sender.id === chrome.runtime.id && !sender.tab) {
+  if (!requestPage && message?.type === 'toolbar-click' && sender.id === chrome.runtime.id && !sender.tab) {
     void handleToolbarClick(message.tabId)
   }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (area !== 'session' || !Object.hasOwn(changes, localKey)) return
+  if (requestPage || area !== 'session' || !Object.hasOwn(changes, localKey)) return
   if (login) {
     login.abort()
     showSection('login', '实例凭据已变更，请重新点击「登录 GPT」。')
@@ -344,4 +361,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
     void connect()
   }
 })
-void handleToolbarClick()
+if (requestPage) showSection(null, '请从 KeyPouch 发起登录请求。')
+else void handleToolbarClick()

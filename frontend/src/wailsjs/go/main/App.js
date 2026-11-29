@@ -734,6 +734,10 @@ export function GetInterceptor() {
   return window['go']['main']['App']['GetInterceptor']();
 }
 
+export function GetKeyPouchGPTLoginProfile() {
+  return window['go']['main']['App']['GetKeyPouchGPTLoginProfile']();
+}
+
 export function GetKeyPouchSettings() {
   return window['go']['main']['App']['GetKeyPouchSettings']();
 }
@@ -840,6 +844,10 @@ export function SaveBrowserProxyVirtualGroup(arg1) {
 
 export function SaveBrowserSettings(arg1) {
   return window['go']['main']['App']['SaveBrowserSettings'](arg1);
+}
+
+export function SaveKeyPouchGPTLoginProfile(arg1) {
+  return window['go']['main']['App']['SaveKeyPouchGPTLoginProfile'](arg1);
 }
 
 export function SaveKeyPouchSettings(arg1) {

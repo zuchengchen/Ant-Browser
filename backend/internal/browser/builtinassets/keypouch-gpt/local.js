@@ -1,6 +1,6 @@
 import { accountEmail, normalizeVaultSite, VaultError } from './vault.js'
 
-import { localLoginAttempt } from './receipt.js'
+import { localLoginAttempt, receiptToken } from './receipt.js'
 
 export const localKey = 'antLocalGPT'
 
@@ -33,28 +33,47 @@ export function validateLocalRecord(entry) {
   return entry
 }
 
-function matchesTicket(entry, ticket) {
-  return typeof entry?.loginBinding === 'string' && entry.loginBinding.startsWith(ticket + '.')
+function accountSummary(entry) {
+  return { id: entry.recordId, site: entry.site, email: entry.email, hasPassword: !!entry.password, hasTOTP: !!entry.totpSecret }
 }
 
 export const localVault = {
-  async account(ticket) {
+  async account() {
     const entry = await snapshot()
-    if (ticket && !matchesTicket(entry, ticket)) throw new VaultError('login_request')
-    if (!entry) return null
-    return { id: entry.recordId, site: entry.site, email: entry.email, hasPassword: !!entry.password, hasTOTP: !!entry.totpSecret,
-      ...(ticket && { ticket }) }
+    return entry ? accountSummary(entry) : null
   },
   async login(record, signal) {
     const entry = await snapshot()
     signal.throwIfAborted()
-    if (record.ticket && !matchesTicket(entry, record.ticket)) throw new VaultError('login_request')
     if (!entry || entry.recordId !== record.id || entry.email !== record.email || entry.site !== record.site) {
       throw new VaultError('local_changed')
     }
     const attempt = await localLoginAttempt(entry, signal)
     signal.throwIfAborted()
-    if (record.ticket && !attempt) throw new VaultError('login_request')
     return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret, ...(attempt && { attempt }) }
   },
+}
+
+// A web request receives its own account in this tab. The existing synced
+// account in Chrome storage is never read or replaced by this request.
+export function requestedGPTLogin(ticket, value) {
+  let entry = validateLocalRecord(value)
+  if (!receiptToken(ticket) || typeof entry.loginBinding !== 'string' || !entry.loginBinding.startsWith(ticket + '.')) {
+    throw new VaultError('login_request')
+  }
+  return {
+    record: accountSummary(entry),
+    vault: {
+      async login(_record, signal) {
+        const current = entry
+        entry = null
+        signal.throwIfAborted()
+        if (!current) throw new VaultError('login_request')
+        const attempt = await localLoginAttempt(current, signal)
+        signal.throwIfAborted()
+        if (!attempt) throw new VaultError('login_request')
+        return { email: current.email, password: current.password, totpSecret: current.totpSecret, attempt }
+      },
+    },
+  }
 }

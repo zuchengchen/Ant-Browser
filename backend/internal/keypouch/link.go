@@ -14,6 +14,9 @@ func ParseLink(raw string) (action, ticket string, ok bool) {
 		return "", "", false
 	}
 	action, ticket, ok = strings.Cut(path, "/")
+	if action == "login-gpt-in-instance" {
+		action = "login-gpt"
+	}
 	if !ok || (action != "pair" && action != "create-open" && action != "login-gpt") || len(ticket) != 32 {
 		return "", "", false
 	}

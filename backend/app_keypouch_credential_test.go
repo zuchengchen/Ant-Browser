@@ -101,7 +101,6 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 
 func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
-	const handoff = "chrome-extension://" + extID + "/handoff.html"
 	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name, mismatch       string
@@ -117,8 +116,12 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profileDir, ext := t.TempDir(), t.TempDir()
+			page := "chrome-extension://" + extID + "/handoff.html"
+			if tc.launch {
+				page = "chrome-extension://" + extID + "/" + gptRequestPage
+			}
 			sample := localGPTCredential{RecordID: 17, Site: "https://vault.example.test", Email: "a@example.test", Password: "synthetic", TOTPSecret: "seed"}
-			var applied, closed atomic.Int32
+			var applied, closed, activated atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/json/version" {
 					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws://" + r.Host + "/devtools/browser/test"})
@@ -149,6 +152,12 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 							return
 						}
 						closed.Add(1)
+					case "Target.activateTarget":
+						if command.Params["targetId"] != "temporary-tab" {
+							t.Error("attempted to activate an unrelated tab")
+							return
+						}
+						activated.Add(1)
 					case "Extensions.getExtensions":
 						path := ext
 						if tc.mismatch == "extension" {
@@ -156,7 +165,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 						}
 						result["extensions"] = []map[string]string{{"id": extID, "path": path}}
 					case "Page.navigate":
-						if command.Params["url"] != handoff || tc.mismatch != "" {
+						if command.Params["url"] != page || tc.mismatch != "" {
 							t.Error("navigated to an unverified extension handoff")
 							return
 						}
@@ -169,7 +178,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 							}
 							result["result"] = map[string]any{"value": filepath.Join(dir, "Default")}
 						} else {
-							if !strings.Contains(expr, handoff) || !strings.Contains(expr, extID) {
+							if !strings.Contains(expr, page) || !strings.Contains(expr, extID) {
 								t.Error("expected the handoff document to match the verified extension")
 								return
 							}
@@ -177,24 +186,31 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 						}
 					case "Runtime.callFunctionOn":
 						args, _ := command.Params["arguments"].([]any)
-						if len(args) != 1 || command.Params["objectId"] != "trusted-session" {
+						if command.Params["objectId"] != "trusted-session" {
 							t.Error("missing pinned extension storage object or handoff argument")
 							return
 						}
-						arg, _ := args[0].(map[string]any)
 						if tc.launch {
+							if len(args) != 2 {
+								t.Error("missing request ticket or one-time account")
+								return
+							}
+							arg, _ := args[0].(map[string]any)
 							source, _ := command.Params["functionDeclaration"].(string)
 							if len(arg) != 1 || arg["value"] != ticket ||
-								!strings.Contains(source, "chrome.runtime.sendMessage(") || !strings.Contains(source, "'keypouch-start-login'") {
-								t.Error("expected a login message carrying only the ticket")
+								!strings.Contains(source, "startRequestedLogin(ticket, record)") || strings.Contains(source, "antLocalGPT") {
+								t.Error("expected an isolated login function pinned to the verified request tab")
 								return
 							}
-						} else {
-							fields, _ := arg["value"].(map[string]any)
-							if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret {
-								t.Error("unexpected extension snapshot")
-								return
-							}
+						} else if len(args) != 1 {
+							t.Error("missing persistent extension account")
+							return
+						}
+						arg, _ := args[len(args)-1].(map[string]any)
+						fields, _ := arg["value"].(map[string]any)
+						if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret {
+							t.Error("unexpected extension snapshot")
+							return
 						}
 						applied.Add(1)
 						result["result"] = map[string]any{"value": !tc.rejectLaunch}
@@ -210,7 +226,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			port := server.Listener.Addr().(*net.TCPAddr).Port
 			var err error
 			if tc.launch {
-				err = launchGPTSession(ctx, port, profileDir, ext, ticket)
+				err = launchGPTSession(ctx, port, profileDir, ext, ticket, sample)
 			} else {
 				err = installGPTSession(ctx, port, profileDir, ext, &sample)
 			}
@@ -224,7 +240,11 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			if calls := applied.Load(); calls != wantApplied {
 				t.Fatalf("handoff calls = %d, want %d", calls, wantApplied)
 			}
-			if closed.Load() != 1 {
+			if tc.launch && err == nil {
+				if closed.Load() != 0 || activated.Load() != 1 {
+					t.Fatal("expected the request tab to remain open and be activated")
+				}
+			} else if closed.Load() != 1 || activated.Load() != 0 {
 				t.Fatal("expected the temporary handoff tab to be closed")
 			}
 		})

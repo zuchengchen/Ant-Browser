@@ -200,6 +200,53 @@ func TestKeyPouchSettingsHandleInvalidLocalAndFallbackSites(t *testing.T) {
 	}
 }
 
+func TestKeyPouchGPTLoginProfileSettingPersistsAnActiveInstancePerInstallation(t *testing.T) {
+	isolateKeyPouchUser(t)
+	app, _ := startPersistenceTestApp(t)
+	assertSelected := func(a *App, want string) {
+		t.Helper()
+		got, err := a.GetKeyPouchGPTLoginProfile()
+		if err != nil || got != want {
+			t.Fatalf("GPT login profile = %q (%v), want %q", got, err, want)
+		}
+	}
+	assertSelected(app, "")
+	if err := app.SaveKeyPouchGPTLoginProfile(" target "); err != nil {
+		t.Fatal(err)
+	}
+	assertSelected(NewApp(app.appRoot), "target")
+	assertSelected(NewApp(t.TempDir()), "")
+
+	path, err := app.keyPouchGPTLoginProfilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != "target\n" {
+		t.Fatalf("GPT profile setting = %q (%v)", data, err)
+	}
+	info, err := os.Stat(path)
+	if err != nil || runtime.GOOS != "windows" && info.Mode().Perm() != 0600 {
+		t.Fatalf("expected a private GPT profile setting: %v, %v", info, err)
+	}
+	if err := app.BrowserProfileDelete("untouched"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"untouched", "missing", "invalid/id"} {
+		if err := app.SaveKeyPouchGPTLoginProfile(id); err == nil {
+			t.Fatalf("saved a non-active GPT login target %q", id)
+		}
+		assertSelected(app, "target")
+	}
+	if err := app.SaveKeyPouchGPTLoginProfile(""); err != nil {
+		t.Fatal(err)
+	}
+	assertSelected(app, "")
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("GPT login setting file after clearing: %v", err)
+	}
+}
+
 func TestKeyPouchSettingsBrokenLinkDoesNotSelectFallback(t *testing.T) {
 	app := newKeyPouchSettingsTestApp(t)
 	path, err := app.keyPouchSettingsPath()
@@ -234,12 +281,22 @@ func TestResetKeyPouchSitePreservesPairedIdentityAndFallsBack(t *testing.T) {
 	if _, err := app.SaveKeyPouchSettings(site); err != nil {
 		t.Fatal(err)
 	}
+	profilePath, err := app.keyPouchGPTLoginProfilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLocalSiteFile(profilePath, []byte("fixture-profile\n")); err != nil {
+		t.Fatal(err)
+	}
 	if err := app.ResetManagedSettings(); err != nil {
 		t.Fatal(err)
 	}
 	got, err := app.GetKeyPouchSettings()
 	if err != nil || got["siteUrl"] != "" || app.keyPouchSite() != "https://fallback.example.test" {
 		t.Fatalf("reset settings = %v, %v", got, err)
+	}
+	if id, err := app.GetKeyPouchGPTLoginProfile(); err != nil || id != "" {
+		t.Fatalf("reset kept the GPT login profile %q (%v)", id, err)
 	}
 	original, err := keypouch.OpenDevice(dir, app.appRoot, site, false)
 	if err != nil || original.Fingerprint() != device.Fingerprint() {
@@ -270,6 +327,13 @@ func TestResetKeyPouchSiteRollsBackOnLocalSettingsFailure(t *testing.T) {
 	if _, err := app.SaveKeyPouchSettings(paired); err != nil {
 		t.Fatal(err)
 	}
+	profilePath, err := app.keyPouchGPTLoginProfilePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writeLocalSiteFile(profilePath, []byte("fixture-profile\n")); err != nil {
+		t.Fatal(err)
+	}
 	blocked := app.backupLocalConfigPath()
 	if err := os.MkdirAll(blocked, 0700); err != nil {
 		t.Fatal(err)
@@ -279,5 +343,8 @@ func TestResetKeyPouchSiteRollsBackOnLocalSettingsFailure(t *testing.T) {
 	}
 	if err := app.ResetManagedSettings(); err == nil || app.keyPouchSite() != paired || !app.config.Automation.Enabled {
 		t.Fatal("failure resetting local backup settings must retain the KeyPouch override")
+	}
+	if id, err := app.GetKeyPouchGPTLoginProfile(); err != nil || id != "fixture-profile" {
+		t.Fatalf("failed reset lost the GPT login profile %q (%v)", id, err)
 	}
 }

@@ -95,7 +95,6 @@ func (a *App) keyPouchProfileWithContext(ctx context.Context, site string, c key
 
 func (a *App) resolveKeyPouchProfile(ctx context.Context, site string, c keyPouchOpenClaim, recordProfileID, confirmedID string, links *keypouch.ProfileLinks) (match keyPouchProfileMatch, reason string) {
 	m := a.browserMgr
-	loginGPT := c.Action == "login-gpt"
 	m.Mutex.Lock()
 	var updated *BrowserProfile
 	defer func() {
@@ -145,7 +144,7 @@ func (a *App) resolveKeyPouchProfile(ctx context.Context, site string, c keyPouc
 			}
 			match.candidate = p.ProfileId
 		}
-		if !loginGPT && p.ProfileName == keyPouchTemplate {
+		if p.ProfileName == keyPouchTemplate {
 			if match.template != "" {
 				return match, "profile_conflict"
 			}
@@ -167,22 +166,12 @@ func (a *App) resolveKeyPouchProfile(ctx context.Context, site string, c keyPouc
 		return match, ""
 	}
 	if match.bound == "" {
-		if loginGPT {
-			return match, "profile_unavailable"
-		}
 		if match.template == "" && templateDeleted {
 			return match, "template_missing"
 		}
 		return match, ""
 	}
-	if loginGPT {
-		if bound.ProfileName != c.Email {
-			return match, "profile_conflict"
-		}
-		_, reason = a.keyPouchProfileCredentialEmail(bound.ProfileId, site, c.RecordID)
-	} else {
-		updated, reason = a.updateKeyPouchBoundProfileLocked(ctx, site, c, bound)
-	}
+	updated, reason = a.updateKeyPouchBoundProfileLocked(ctx, site, c, bound)
 	if reason != "" {
 		return match, reason
 	}

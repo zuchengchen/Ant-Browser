@@ -85,6 +85,18 @@ export async function saveKeyPouchSettings(siteUrl: string): Promise<KeyPouchSet
   return bindings.SaveKeyPouchSettings(siteUrl)
 }
 
+export async function fetchKeyPouchGPTLoginProfile(): Promise<string> {
+  const bindings = await getBindings()
+  if (!bindings?.GetKeyPouchGPTLoginProfile) throw new Error('当前环境不支持选择 GPT 登录实例')
+  return bindings.GetKeyPouchGPTLoginProfile()
+}
+
+export async function saveKeyPouchGPTLoginProfile(profileId: string): Promise<void> {
+  const bindings = await getBindings()
+  if (!bindings?.SaveKeyPouchGPTLoginProfile) throw new Error('当前环境不支持选择 GPT 登录实例')
+  await bindings.SaveKeyPouchGPTLoginProfile(profileId)
+}
+
 export interface MofaSettings {
   siteUrl: string
   username: string
