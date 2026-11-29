@@ -203,6 +203,7 @@ test('the configured instance waits for an existing switch or adds the selected 
       returnFromSignOut: () => {
         assert.equal(scenario, 'expired')
         const expired = b.navigate({ url: home })
+        expired.main.append('button', { 'aria-label': 'Show sidebar' }).onClick = () => assert.fail('opened sidebar behind expired-session dialog')
         const modal = expired.main.append('div', { role: 'dialog' })
         modal.append('h2', { innerText: 'Your session has expired' })
         modal.append('button', { innerText: 'Log in' }).onClick = signIn

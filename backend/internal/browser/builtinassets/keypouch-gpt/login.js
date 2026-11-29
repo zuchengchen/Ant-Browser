@@ -278,7 +278,7 @@ function loginPage(request) {
         stage = 'showVerificationSidebar'
         button = sidebar
       } else return 'waiting'
-    } else if (!stage && !request.openedLogin && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu)) {
+    } else if (!stage && !request.openedLogin && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu) && authScope === document) {
       const menus = shown(document, '[role="menu"]').filter(el => !el.closest(userContent)).map(menu =>
         shown(menu, '[role="menuitem"],[role="menuitemradio"]').filter(item => item.closest('[role="menu"]') === menu))
       const isAddAccount = el => /^(?:Add account|添加账号|添加账户|新增帳[戶號])$/i.test(label(el))
@@ -320,7 +320,7 @@ function loginPage(request) {
           return 'waiting'
         }
       }
-    } else if (!stage && !emailField && !request.openedLogin && sidebar && menuReady('showSidebar')) {
+    } else if (!stage && !emailField && !request.openedLogin && sidebar && authScope === document && menuReady('showSidebar')) {
       stage = 'showSidebar'
       button = sidebar
     }
