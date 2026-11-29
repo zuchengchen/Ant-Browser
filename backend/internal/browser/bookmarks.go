@@ -6,8 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
+)
+
+const (
+	ChatGPTBookmarkURL = "https://chatgpt.com/"
+	OutlookBookmarkURL = "https://outlook.live.com/mail/"
 )
 
 // chromiumEpoch 是 Chrome FILETIME 的起始时间（1601-01-01 UTC）
@@ -50,17 +56,29 @@ func EnsureDefaultBookmarks(userDataDir string, bookmarks []config.BrowserBookma
 	// 计算当前最大 id，用于分配新 id
 	maxID := findMaxID(root)
 
-	// 把不存在的默认书签追加进去
+	// 合并不存在的默认书签，保留已有书签的相对顺序。
 	added := false
-	for _, b := range bookmarks {
+	for i, b := range bookmarks {
 		if b.Name == "" || b.URL == "" {
 			continue
 		}
-		if existingURLs[b.URL] {
+		key := bookmarkMergeURL(b.URL)
+		if existingURLs[key] {
 			continue
 		}
+		insertAt := len(barChildren)
+		if key == OutlookBookmarkURL && i > 0 && bookmarks[i-1].Name != "" && bookmarkMergeURL(bookmarks[i-1].URL) == ChatGPTBookmarkURL {
+			if chatGPTIndex := slices.IndexFunc(barChildren, func(item any) bool {
+				node, _ := item.(map[string]interface{})
+				url, _ := node["url"].(string)
+				return node["type"] == "url" && bookmarkMergeURL(url) == ChatGPTBookmarkURL
+			}); chatGPTIndex >= 0 {
+				insertAt = chatGPTIndex + 1
+			}
+		}
+
 		maxID++
-		barChildren = append(barChildren, map[string]interface{}{
+		var node any = map[string]interface{}{
 			"date_added":     now,
 			"date_last_used": "0",
 			"guid":           bookmarkGUID(b.URL),
@@ -69,8 +87,9 @@ func EnsureDefaultBookmarks(userDataDir string, bookmarks []config.BrowserBookma
 			"name":           b.Name,
 			"type":           "url",
 			"url":            b.URL,
-		})
-		existingURLs[b.URL] = true
+		}
+		barChildren = slices.Insert(barChildren, insertAt, node)
+		existingURLs[key] = true
 		added = true
 	}
 
@@ -91,6 +110,17 @@ func EnsureDefaultBookmarks(userDataDir string, bookmarks []config.BrowserBookma
 		return fmt.Errorf("序列化书签失败: %w", err)
 	}
 	return os.WriteFile(bookmarksPath, out, 0644)
+}
+
+func bookmarkMergeURL(rawURL string) string {
+	switch strings.TrimSuffix(NormalizeBookmarkURL(rawURL), "/") {
+	case strings.TrimSuffix(ChatGPTBookmarkURL, "/"):
+		return ChatGPTBookmarkURL
+	case strings.TrimSuffix(OutlookBookmarkURL, "/"):
+		return OutlookBookmarkURL
+	default:
+		return rawURL
+	}
 }
 
 // ReplaceBookmarkURL 将已有书签中的 oldURL 更新为 newURL，用于修复运行时动态书签地址。
@@ -273,7 +303,7 @@ func collectURLs(nodes []interface{}, out map[string]bool) {
 		}
 		if node["type"] == "url" {
 			if u, ok := node["url"].(string); ok {
-				out[u] = true
+				out[bookmarkMergeURL(u)] = true
 			}
 		} else if node["type"] == "folder" {
 			if sub, ok := node["children"].([]interface{}); ok {

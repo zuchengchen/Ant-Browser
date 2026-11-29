@@ -238,21 +238,21 @@ func (a *App) migrateToSQLite() error {
 	if err != nil {
 		return fmt.Errorf(`读取书签数据失败: %w`, err)
 	}
-	if len(bookmarks) == 0 {
-		src := a.config.Browser.DefaultBookmarks
-		if len(src) == 0 {
-			src = append([]config.BrowserBookmark{}, defaultBookmarkList...)
+	deletedURLs := mergeBookmarkDeletionURLs(a.config.Browser.DeletedBookmarkURLs)
+	if deletionDAO, ok := a.browserMgr.BookmarkDAO.(browser.BookmarkDeletionDAO); ok {
+		databaseDeletedURLs, err := deletionDAO.DeletedURLs()
+		if err != nil {
+			return fmt.Errorf(`读取书签删除标记失败: %w`, err)
 		}
-		src = normalizeBookmarkList(src)
-		deletedURLs := mergeBookmarkDeletionURLs(a.config.Browser.DeletedBookmarkURLs)
-		if deletionDAO, ok := a.browserMgr.BookmarkDAO.(browser.BookmarkDeletionDAO); ok {
-			databaseDeletedURLs, err := deletionDAO.DeletedURLs()
-			if err != nil {
-				return fmt.Errorf(`读取书签删除标记失败: %w`, err)
-			}
-			deletedURLs = mergeBookmarkDeletionURLs(deletedURLs, databaseDeletedURLs)
+		deletedURLs = mergeBookmarkDeletionURLs(deletedURLs, databaseDeletedURLs)
+	}
+	seeding := len(bookmarks) == 0
+	if seeding {
+		bookmarks = a.config.Browser.DefaultBookmarks
+		if len(bookmarks) == 0 {
+			bookmarks = defaultBookmarkList
 		}
-		src = filterBookmarksByDeletedURLs(src, deletedURLs)
+		bookmarks = filterBookmarksByDeletedURLs(normalizeBookmarkList(bookmarks), deletedURLs)
 		if len(deletedURLs) > 0 {
 			deletionWriter, ok := a.browserMgr.BookmarkDAO.(browser.BookmarkDeletionWriter)
 			if !ok {
@@ -262,10 +262,14 @@ func (a *App) migrateToSQLite() error {
 				return fmt.Errorf(`写入书签删除标记失败: %w`, err)
 			}
 		}
-		if err := a.browserMgr.BookmarkDAO.ReplaceAll(src); err != nil {
-			return fmt.Errorf(`迁移书签失败: %w`, err)
-		}
-		log.Info("书签数据已迁移", logger.F("count", len(src)))
 	}
+	updated := addDefaultOutlookBookmark(bookmarks, deletedURLs)
+	if !seeding && len(updated) == len(bookmarks) {
+		return nil
+	}
+	if err := a.browserMgr.BookmarkDAO.ReplaceAll(updated); err != nil {
+		return fmt.Errorf(`迁移书签失败: %w`, err)
+	}
+	log.Info("书签数据已迁移", logger.F("count", len(updated)))
 	return nil
 }

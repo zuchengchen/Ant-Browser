@@ -4,6 +4,7 @@ import (
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/logger"
+	"slices"
 	"strings"
 )
 
@@ -23,7 +24,8 @@ var defaultBookmarkList = []BrowserBookmark{
 	{Name: "Google", URL: "https://www.google.com/"},
 	{Name: "Gmail", URL: "https://mail.google.com/"},
 	{Name: "Claude", URL: "https://claude.ai/"},
-	{Name: "ChatGPT", URL: "https://chatgpt.com/"},
+	{Name: "ChatGPT", URL: browser.ChatGPTBookmarkURL},
+	{Name: "Outlook", URL: browser.OutlookBookmarkURL},
 	{Name: "YouTube", URL: "https://www.youtube.com/"},
 	{Name: "IPPure", URL: "https://ippure.com/"},
 	{Name: "IPLark", URL: "https://iplark.com/"},
@@ -32,6 +34,31 @@ var defaultBookmarkList = []BrowserBookmark{
 
 var protectedBookmarkList = []BrowserBookmark{
 	{Name: "指纹检测", URL: fingerprintCheckBookmarkURL},
+}
+
+func addDefaultOutlookBookmark(items []BrowserBookmark, deletedURLs []string) []BrowserBookmark {
+	chatGPT := strings.TrimSuffix(browser.ChatGPTBookmarkURL, "/")
+	outlook := strings.TrimSuffix(browser.OutlookBookmarkURL, "/")
+	chatGPTIndex := -1
+	for i, item := range items {
+		switch strings.TrimSuffix(bookmarkURLKey(item.URL), "/") {
+		case chatGPT:
+			if chatGPTIndex == -1 {
+				chatGPTIndex = i
+			}
+		case outlook:
+			return items
+		}
+	}
+	if chatGPTIndex == -1 {
+		return items
+	}
+	for _, url := range deletedURLs {
+		if strings.TrimSuffix(bookmarkURLKey(url), "/") == outlook {
+			return items
+		}
+	}
+	return slices.Insert(slices.Clone(items), chatGPTIndex+1, BrowserBookmark{Name: "Outlook", URL: browser.OutlookBookmarkURL})
 }
 
 // BookmarkList 获取默认书签列表（优先 SQLite，降级 config.yaml）

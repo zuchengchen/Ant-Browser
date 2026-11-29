@@ -3,10 +3,10 @@ package backend
 import (
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -89,93 +89,46 @@ func TestPrepareBrowserLaunchContextRejectsRecoveredRuntimeForPortableSession(t 
 	}
 }
 
-func TestPrepareBrowserStartPlanFirstLaunchTabs(t *testing.T) {
-	chatGPT := "https://chatgpt.com/"
-	outlook := "https://outlook.live.com/mail/"
-	custom := "https://example.com/"
-	tests := []struct {
-		name         string
-		files        []string
-		defaultURLs  []string
-		startURLs    []string
-		launchArgs   []string
-		skipDefaults bool
-		noRestore    bool
-		wantArgs     []string
-		wantDeferred []string
-	}{
-		{name: "new profile", wantArgs: []string{chatGPT, outlook}},
-		{name: "new profile without session restore", noRestore: true, wantArgs: []string{chatGPT, outlook}},
-		{
-			name:     "retry after Ant prepares the directory",
-			files:    []string{"First Run", "Default/Preferences"},
-			wantArgs: []string{chatGPT, outlook},
-		},
-		{
-			name:        "keep configured pages and move Outlook after ChatGPT",
-			defaultURLs: []string{outlook, custom, "https://chatgpt.com", "https://example.org/"},
-			wantArgs:    []string{custom, chatGPT, outlook, "https://example.org/"},
-		},
-		{name: "initialized browser", files: []string{"Local State"}},
-		{name: "initialized browser with saved version", files: []string{"Last Version"}},
-		{name: "preserve preseeded session", files: []string{"Default/Sessions/Session_100"}},
-		{name: "preserve legacy session", files: []string{"Default/Last Session"}},
-		{
-			name:       "preserve preseeded session in another Chrome profile",
-			files:      []string{"Profile 1/Sessions/Session_100"},
-			launchArgs: []string{"--profile-directory=Profile 1"},
-		},
-		{name: "explicit startup URL", startURLs: []string{custom}, wantDeferred: []string{custom}},
-		{name: "skip default URLs", skipDefaults: true},
-		{name: "copied URL arguments", launchArgs: []string{chatGPT, outlook}, wantArgs: []string{chatGPT, outlook}},
-		{name: "app window target", launchArgs: []string{"--app=https://example.com/"}},
-		{
-			name:         "headless Chromium",
-			launchArgs:   []string{"--headless=new"},
-			wantArgs:     []string{"about:blank"},
-			wantDeferred: []string{chatGPT, outlook},
-		},
+func TestPrepareBrowserStartPlanAddsOutlookBookmarkWithoutLaunchingIt(t *testing.T) {
+	app, _ := startPersistenceTestApp(t)
+	app.config.Browser.RestoreLastSession = true
+	core := filepath.Join(app.appRoot, "chrome.exe")
+	if err := os.WriteFile(core, nil, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			app, _ := startPersistenceTestApp(t)
-			app.config.Browser.RestoreLastSession = !tt.noRestore
-			app.config.Browser.DefaultStartURLs = tt.defaultURLs
-			core := filepath.Join(app.appRoot, "chrome.exe")
-			if err := os.WriteFile(core, nil, 0o755); err != nil {
-				t.Fatal(err)
-			}
-			app.config.Browser.Cores = []config.BrowserCore{{CoreId: "test", CorePath: core, IsDefault: true}}
-			profile := app.browserMgr.Profiles["target"]
-			profile.CoreId = "test"
-			profile.LaunchArgs = tt.launchArgs
-			userDataDir := app.browserMgr.ResolveUserDataDir(profile)
-			if err := os.MkdirAll(filepath.Join(userDataDir, "Default", "Sessions"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			for _, name := range tt.files {
-				path := filepath.Join(userDataDir, name)
-				if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte("{}"), 0o600); err != nil {
-					t.Fatal(err)
-				}
-			}
-			input := newBrowserStartInput(profile.ProfileId, nil, tt.startURLs, tt.skipDefaults, false, true, "", "")
-			plan, err := app.prepareBrowserStartPlan(input, profile)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var actual []string
-			for _, arg := range plan.args {
-				if arg == "about:blank" || strings.HasPrefix(arg, "https://") {
-					actual = append(actual, arg)
-				}
-			}
-			if !slices.Equal(actual, tt.wantArgs) || !slices.Equal(plan.deferredStartTargets, tt.wantDeferred) {
-				t.Fatalf("URL arguments %v and delayed URLs %v, want %v and %v", actual, plan.deferredStartTargets, tt.wantArgs, tt.wantDeferred)
-			}
-		})
+	app.config.Browser.Cores = []config.BrowserCore{{CoreId: "test", CorePath: core, IsDefault: true}}
+	profile := app.browserMgr.Profiles["target"]
+	profile.CoreId = "test"
+	input := newBrowserStartInput(profile.ProfileId, nil, nil, false, false, true, "", "")
+	plan, err := app.prepareBrowserStartPlan(input, profile)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if len(plan.deferredStartTargets) != 0 {
+		t.Fatalf("default launch scheduled pages: %v", plan.deferredStartTargets)
+	}
+	for _, arg := range plan.args {
+		if strings.Contains(arg, browser.OutlookBookmarkURL) || strings.Contains(arg, browser.ChatGPTBookmarkURL) {
+			t.Fatalf("default launch argument includes a bookmark URL: %q", arg)
+		}
+	}
+	data, err := os.ReadFile(filepath.Join(plan.userDataDir, "Default", "Bookmarks"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bookmarks struct {
+		Roots map[string]struct {
+			Children []BrowserBookmark `json:"children"`
+		} `json:"roots"`
+	}
+	if err := json.Unmarshal(data, &bookmarks); err != nil {
+		t.Fatal(err)
+	}
+	bar := bookmarks.Roots["bookmark_bar"].Children
+	for i, item := range bar {
+		if item.URL == browser.ChatGPTBookmarkURL && i+1 < len(bar) && bar[i+1].URL == browser.OutlookBookmarkURL {
+			return
+		}
+	}
+	t.Fatalf("Outlook bookmark does not immediately follow ChatGPT: %v", bar)
 }

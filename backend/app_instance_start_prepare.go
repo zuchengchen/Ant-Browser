@@ -139,8 +139,6 @@ func (a *App) resolveBrowserStartProfile(input browserStartInput) (*BrowserProfi
 
 func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserProfile) (*browserStartPlan, error) {
 	bookmarks := a.BookmarkList()
-	freshDefaultStart := !input.SkipDefaultStartURLs && len(normalizeNonEmptyStrings(input.StartURLs)) == 0 &&
-		!browser.HasStartupState(a.browserMgr.ResolveUserDataDir(profile))
 	sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs, fingerprintLaunchArgs, chromeBinaryPath, userDataDir, err := a.prepareBrowserLaunchContext(input, profile, bookmarks)
 	if err != nil {
 		return nil, err
@@ -156,25 +154,14 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 	totalReadyTimeout := time.Duration(maxStartAttempts) * startReadyTimeout
 	restoreLastSession := profileRestoreLastSession(profile, a.config)
 	fingerprintExpectedArgs := combineFingerprintExpectedArgs(fingerprintLaunchArgs, sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs)
-	configuredDefaults := mergeStartURLs(browserDefaultStartURLs(a.config), bookmarkStartURLs(bookmarks))
-	openFirstLaunchTabs := freshDefaultStart && !hasStartupOverrideArgs(sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs)
-	lightStartEnabled := browserLightStartEnabled(a.config)
-	if openFirstLaunchTabs {
-		configuredDefaults = firstLaunchStartURLs(configuredDefaults)
-		// Headless Chromium accepts only one positional startup URL.
-		lightStartEnabled = browserArgWithKey(sanitizedProfileLaunchArgs, "--headless") != "" ||
-			browserArgWithKey(sanitizedExtraLaunchArgs, "--headless") != ""
-	}
-	defaultStartURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, configuredDefaults)
+	defaultStartURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, mergeStartURLs(browserDefaultStartURLs(a.config), bookmarkStartURLs(bookmarks)))
 	startURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, input.StartURLs)
-	// Chromium can open the first launch pages in order as it creates the window.
-	// The directory has no saved session, so the pages can use launch arguments.
 	launchTargets, deferredStartTargets, deferredStartNewTabs := buildBrowserLaunchTargets(
 		startURLs,
 		defaultStartURLs,
 		input.SkipDefaultStartURLs,
-		restoreLastSession && !openFirstLaunchTabs,
-		lightStartEnabled,
+		restoreLastSession,
+		browserLightStartEnabled(a.config),
 	)
 
 	assignedDebugPort, err := nextAvailablePort()
