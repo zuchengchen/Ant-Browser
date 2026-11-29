@@ -15,6 +15,45 @@ var sessionRestoreLegacyFiles = []string{
 	"Last Tabs",
 }
 
+// HasStartupState reports whether Chromium has initialized the data directory
+// or it already contains a session to restore. Ant can write Preferences and
+// an empty Sessions directory before Chromium has run.
+func HasStartupState(userDataDir string) bool {
+	for _, name := range []string{"Local State", "Last Version"} {
+		if _, err := os.Stat(filepath.Join(userDataDir, name)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	profiles, err := os.ReadDir(userDataDir)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	for _, profile := range profiles {
+		if (profile.IsDir() || profile.Type()&os.ModeSymlink != 0) && hasSessionRestoreData(filepath.Join(userDataDir, profile.Name())) {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSessionRestoreData(profileDir string) bool {
+	for _, name := range sessionRestoreLegacyFiles {
+		if _, err := os.Stat(filepath.Join(profileDir, name)); !os.IsNotExist(err) {
+			return true
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(profileDir, "Sessions"))
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() && (strings.HasPrefix(entry.Name(), "Session_") || strings.HasPrefix(entry.Name(), "Tabs_")) {
+			return true
+		}
+	}
+	return false
+}
+
 // ClearSessionRestoreData 删除 Chromium 用于恢复上次标签页的会话文件，
 // 保留 cookies、Local Storage 等其他用户数据不变。
 func ClearSessionRestoreData(userDataDir string) error {
