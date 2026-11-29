@@ -243,7 +243,7 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 
 在 Ant 的「系统设置 → 基础设置」中为 **GPT 登录实例** 选择一个已有实例。在 KeyPouch 的 GPT 记录详情点 **在 Ant 登录 GPT**，Ant 会打开所选实例，并使用点击的记录登录。登录进度和验证提示显示在实例的「登录 GPT」标签页中。
 
-如果 ChatGPT 的两个账号名额都已占用，在 ChatGPT 的账号菜单点 **Add account**，选择一个账号退出后继续登录。[OpenAI 账号切换说明](https://help.openai.com/en/articles/20001068-using-multiple-chatgpt-accounts-on-web-and-mobile)
+如果选中的账号已登录，Ant 会切换到该账号。如果两个名额都被其他账号占用，Ant 会在 ChatGPT 的 **Add account** 确认框中退出未激活的账号，再继续登录。若扩展无法核对账号列表，请在 ChatGPT 标签页选择一个账号退出。[OpenAI 账号切换说明](https://help.openai.com/en/articles/20001068-using-multiple-chatgpt-accounts-on-web-and-mobile)
 
 1. 在平常已登录 KeyPouch 的浏览器打开目标记录，点 **创建并打开 Ant 实例**。网页会分别显示窗口状态和 GPT 凭据的同步结果。
 2. 在该实例的地址栏旁点 **登录 GPT**。扩展打开 ChatGPT 首页，点击 **Log in**，依次逐字输入邮箱和密码。网站要求验证器动态码时，扩展会在本机生成当期验证码并逐位输入。字符之间的停顿长短会变化，每一步都会等待页面就绪。若已有 ChatGPT 会话，扩展会核对登录邮箱。邮箱验证码、人机验证或第三方登录按页面提示手动完成。

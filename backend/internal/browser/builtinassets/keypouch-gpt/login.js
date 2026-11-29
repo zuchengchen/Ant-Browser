@@ -2,6 +2,8 @@ const messages = {
   success: ['success', '已确认此实例登录的是所选 ChatGPT 账号。'],
   mismatch: ['mismatch', '页面上的邮箱与所选账号不同，已保留当前登录状态。'],
   accountLimit: ['manual', '此实例已登录两个 ChatGPT 账号。请在登录标签页选择一个账号退出，再从 KeyPouch 重试。'],
+  accountSwitchPending: ['manual', 'ChatGPT 尚未确认切换到所选账号，请在登录标签页查看进度。'],
+  signOutFailed: ['manual', 'ChatGPT 未能完成退出，请在登录标签页核对账号后继续。'],
   signup: ['manual', 'OpenAI 打开了注册页面，请核对所选记录的邮箱和登录方式。'],
   sessionEnded: ['manual', 'OpenAI 登录会话已结束，请在 ChatGPT 账号菜单中重新添加账号。'],
   challenge: ['manual', '请在登录标签页中完成人机验证。'],
@@ -126,10 +128,16 @@ function loginPage(request) {
   const ownPartial = node => guard.fill?.node === node && guard.fill.written === node.value
   const userContent = 'article,[data-message-author-role],[data-testid^="conversation-turn"],[contenteditable],textarea,[role="textbox"]'
   const exactEmail = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
+  const loginAccountEmail = el => {
+    const emails = new Set([el.innerText, el.getAttribute('aria-label')].flatMap(value => (value || '').split('\n'))
+      .map(line => line.trim().toLowerCase()).filter(line => exactEmail.test(line)))
+    return emails.size === 1 ? emails.values().next().value : undefined
+  }
   const unsafePath = path => !/^\/log-in-or-create-account\/?$/.test(path)
     && /sign[-_]?up|regist(?:er|ration)|create[-_]?account|reset|forgot|recovery|enroll|setup|(?:change|new|update)[-_]?password/i.test(path)
   const chat = here.origin === 'https://chatgpt.com'
   const settings = chat && (/^\/settings\/account\/?$/i.test(here.pathname) || (here.pathname === '/' && /^#settings\/account$/i.test(here.hash)))
+  const logoutPage = chat && /^\/auth\/logout\/?$/.test(here.pathname) && request.confirmedSignOut
   const humanPrompt = /verify (?:that )?you are human|请完成人机验证|請完成人機驗證/i
 
   if (/just a moment|security verification|verify (?:that )?you are human|人机验证|人機驗證/i.test(document.title)
@@ -138,7 +146,8 @@ function loginPage(request) {
   if (!request.receiptOnly && !chat && /^\/create-account(?:\/|$)/.test(here.pathname)) return 'signup'
   if (!request.receiptOnly && !chat && here.pathname === '/device-limit' && /^Session ended\b/i.test(document.title)) return 'sessionEnded'
   if (unsafePath(here.pathname)) return 'unknown'
-  if (chat && !settings && !request.receiptOnly && !/^\/(?:auth\/login\/?)?$/.test(here.pathname)) return 'unknown'
+  if (logoutPage) return 'returnFromSignOut'
+  if (chat && !settings && !request.receiptOnly && !/^\/(?:auth\/login\/?|auth\/login-or-create-account\/?)?$/.test(here.pathname)) return 'unknown'
   // A redirect observed by tabs.get may have just committed a different
   // document. Wait for its next inspection with the usual account checks.
   if (!request.email) return 'waiting'
@@ -201,14 +210,14 @@ function loginPage(request) {
       visit(area)
     }
     if (addresses.size) {
-      if (addresses.size !== 1 || !addresses.has(email)) return 'mismatch'
+      if (addresses.size !== 1 || !addresses.has(email)) return request.verifyingSwitch ? 'switchUnconfirmed' : 'mismatch'
       if (request.stage === 'openChat') location.assign('https://chatgpt.com/')
       return 'success'
     }
   }
 
   if (!chat && /passkey|webauthn|\/sso(?:\/|$)/i.test(here.pathname)) return 'external'
-  const dialogs = chat ? shown(document, '[role="dialog"]') : []
+  const dialogs = chat ? shown(document, '[role="dialog"],[role="alertdialog"]') : []
   const authScope = (request.useAccountSwitcher && dialogs.find(dialog => shown(dialog, 'input[type="email"]').length))
     || dialogs[0] || document
   const controls = shown(authScope, 'button,a,input[type="submit"],[role="button"]').filter(el => !el.closest(userContent))
@@ -232,57 +241,88 @@ function loginPage(request) {
   if (shown(authScope, '[aria-busy="true"],[role="progressbar"]').length) return 'waiting'
 
   let stage, field, button, slots
-  // The signed web request explicitly selects the desired account. Scope all
-  // actions to ChatGPT's profile menu and leave logout to the user.
+  const retryableMenuAction = new Set(['showSidebar', 'showVerificationSidebar', 'openAccountMenu', 'openWorkspaceMenu'])
+  const menuReady = action => (guard.menuClicks?.[action]?.count ?? 0) < 4 && Date.now() >= (guard.menuClicks?.[action]?.after ?? 0)
+  // Keep account changes in ChatGPT's own switcher. Adding an account can
+  // free one slot only if the switcher and the confirmation agree on both IDs.
   if (chat && here.pathname === '/' && request.useAccountSwitcher) {
-    if (dialogs.some(dialog => shown(dialog, 'button').some(el => /^(?:Log out and continue(?: to sign in)?|退出并继续登录|登出並繼續登入)$/i.test(label(el))))) return 'accountLimit'
-    if (request.switchSettling) return 'waiting'
+    const capacityButton = el => /^(?:Log out and continue(?: to sign in)?|退出(?:登录)?并继续(?:登录)?|登出並繼續(?:登入)?)$/i.test(label(el))
+    const limitDialogs = dialogs.filter(dialog => !dialog.closest(userContent) && shown(dialog, 'button,[role="button"]').some(capacityButton))
+    if (limitDialogs.length) {
+      if (limitDialogs.length !== 1 || !guard.submitted.has('addAccount') || !guard.logoutAccount) return 'accountLimit'
+      if (guard.submitted.has('confirmSignOut')) return 'waiting'
+      const actions = shown(limitDialogs[0], 'button,[role="button"]').filter(el => !el.closest(userContent))
+      const choices = actions.map(el => ({ el, email: loginAccountEmail(el) })).filter(choice => choice.email)
+      const active = choices.filter(choice => choice.email === guard.logoutAccount.current)
+      const other = choices.filter(choice => choice.email === guard.logoutAccount.other)
+      if (choices.length !== 2 || active.length !== 1 || other.length !== 1) return 'accountLimit'
+      const selected = el => el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true'
+      const signOut = other[0].el
+      if (!selected(signOut)) {
+        stage = 'selectSignOut'
+        button = signOut
+      } else {
+        const confirm = actions.filter(capacityButton)
+        if (confirm.length !== 1 || selected(active[0].el)) return 'accountLimit'
+        stage = 'confirmSignOut'
+        button = confirm[0]
+      }
+    }
+    if (request.switchSettling && !stage) return 'waiting'
     const navButtons = shown(document, 'button').filter(el => !el.closest(userContent))
     const sidebar = navButtons.find(el => /^(?:Show sidebar|打开侧边栏|開啟側邊欄)$/i.test(el.getAttribute('aria-label') || label(el)))
-    const profile = navButtons.find(profileTrigger)
-    const sidebarStage = request.confirmedEmail ? 'showVerificationSidebar' : 'showSidebar'
-    const retry = guard.sidebarClicks?.[sidebarStage]
-    const sidebarReady = sidebar && (retry?.count ?? 0) < 4 && Date.now() >= (retry?.after ?? 0)
-    if (!emailField && request.confirmedEmail && !guard.submitted.has('email')) {
-      if (profile) {
-        stage = 'settings'
-      } else if (sidebarReady) {
-        stage = sidebarStage
+    const profile = navButtons.find(el => enabled(el) && profileTrigger(el))
+    if (!stage && request.verifyingSwitch && !emailField) {
+      if (profile) stage = 'settings'
+      else if (sidebar && menuReady('showVerificationSidebar')) {
+        stage = 'showVerificationSidebar'
         button = sidebar
-      }
-    } else if (!emailField && !request.openedLogin && !request.switchedAccount) {
+      } else return 'waiting'
+    } else if (!stage && !request.openedLogin && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu)) {
       const menus = shown(document, '[role="menu"]').filter(el => !el.closest(userContent)).map(menu =>
         shown(menu, '[role="menuitem"],[role="menuitemradio"]').filter(item => item.closest('[role="menu"]') === menu))
-      const addAccount = el => /^(?:Add account|添加账号|添加账户|新增帳戶)$/i.test(label(el))
-      const submenu = menus.find(entries => entries.some(addAccount))
-      if (submenu && guard.submitted.has('openWorkspaceMenu')) {
-        const accounts = submenu.filter(el => label(el).split('\n').some(line => line.trim().toLowerCase() === email))
+      const isAddAccount = el => /^(?:Add account|添加账号|添加账户|新增帳[戶號])$/i.test(label(el))
+      const isLogOut = el => /^(?:Log out|退出登录|登出)$/i.test(label(el))
+      const submenu = menus.find(entries => entries.some(isAddAccount) || !entries.some(isLogOut) && entries.some(loginAccountEmail))
+      if (submenu && guard.menuClicks?.openWorkspaceMenu) {
+        const choices = submenu.map(el => ({ el, email: loginAccountEmail(el), current: el.getAttribute('aria-current') === 'true' })).filter(choice => choice.email)
+        const accounts = choices.filter(choice => choice.email === email)
         if (accounts.length > 1) return 'unknown'
-        if (accounts[0]?.getAttribute('aria-current') === 'true') {
+        if (accounts[0]?.current) {
           stage = 'settings'
         } else if (accounts.length === 1) {
           stage = 'switchAccount'
-          button = accounts[0]
+          button = accounts[0].el
         } else {
+          const active = choices.filter(choice => choice.current)
+          guard.logoutAccount = choices.length === 2 && choices[0].email !== choices[1].email && active.length === 1
+            ? { current: active[0].email, other: choices.find(choice => !choice.current).email }
+            : undefined
+          const add = submenu.filter(isAddAccount)
+          if (add.length !== 1) return choices.length === 2 ? 'accountLimit' : 'unknown'
           stage = 'addAccount'
-          button = submenu.find(addAccount)
+          button = add[0]
         }
-      } else if (guard.submitted.has('openAccountMenu')) {
-        const options = menus.find(entries => entries.some(el => /^(?:Settings|设置|設定)$/i.test(label(el)))
-          && entries.some(el => /^(?:Log out|退出登录|登出)$/i.test(label(el))))
-        if (!options || guard.submitted.has('openWorkspaceMenu')) return 'waiting'
-        const workspace = options.filter(el => el.getAttribute('aria-haspopup') === 'menu'
-          && (label(el).includes('\n') || /^(?:Switch account|切换账号|切換帳戶)$/i.test(label(el))))
-        if (workspace.length !== 1) return 'unknown'
-        stage = 'openWorkspaceMenu'
-        button = workspace[0]
-      } else if (profile) {
-        stage = 'openAccountMenu'
-        button = profile
-      } else if (sidebarReady) {
-        stage = sidebarStage
-        button = sidebar
+      } else {
+        const options = menus.find(entries => entries.some(el => /^(?:Settings|设置|設定)$/i.test(label(el))) && entries.some(isLogOut))
+        if (options) {
+          const submenus = options.filter(el => el.getAttribute('aria-haspopup') === 'menu' && !isLogOut(el) && !/^(?:Help|帮助|說明)$/i.test(label(el)))
+          const accounts = submenus.filter(el => label(el).includes('\n') || /^(?:Switch account|切换账号|切換帳戶)$/i.test(label(el)))
+          const workspace = (accounts.length ? accounts : submenus)
+          if (workspace.length !== 1) return 'unknown'
+          if (!menuReady('openWorkspaceMenu')) return 'waiting'
+          stage = 'openWorkspaceMenu'
+          button = workspace[0]
+        } else if (profile && profile.getAttribute('aria-expanded') !== 'true' && menuReady('openAccountMenu')) {
+          stage = 'openAccountMenu'
+          button = profile
+        } else if (profile || !emailField) {
+          return 'waiting'
+        }
       }
+    } else if (!stage && !emailField && !request.openedLogin && sidebar && menuReady('showSidebar')) {
+      stage = 'showSidebar'
+      button = sidebar
     }
   }
   const codeField = el => el.autocomplete === 'one-time-code' || /^(?:code|otp|totp|verification_code)$/i.test(el.name)
@@ -328,7 +368,7 @@ function loginPage(request) {
     // The guest header renders asynchronously. Its absence alone is never
     // evidence of a signed-in session. Wait for an account menu before asking
     // account settings to confirm the email, including after a login redirect.
-    if (!request.switchedAccount && (authScope !== document || !profileMenu)) return 'waiting'
+    if (authScope !== document || !profileMenu || request.useAccountSwitcher && !request.verifyingSwitch) return 'waiting'
     stage = 'settings'
   } else {
     return 'waiting'
@@ -477,20 +517,19 @@ function loginPage(request) {
   if (!enabled(button)) return 'waiting'
   if (form && !form.checkValidity()) return 'unknown'
   if (guard.interrupted) return guard.interrupted
-  if (stage === 'showSidebar' || stage === 'showVerificationSidebar') {
-    // The button may render before its click handler is attached. Recheck
-    // the explicit "Show sidebar" control until the drawer opens.
-    const clicks = guard.sidebarClicks ??= {}
+  if (retryableMenuAction.has(stage)) {
+    // ChatGPT can render menu controls before attaching their handlers.
+    const clicks = guard.menuClicks ??= {}
     clicks[stage] = { count: (clicks[stage]?.count ?? 0) + 1, after: Date.now() + 1000 }
-    button.click()
+    if (stage === 'openAccountMenu') {
+      button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))
+    } else {
+      button.click()
+    }
     return 'waiting'
   }
   guard.submitted.add(stage)
-  if (stage === 'openAccountMenu') {
-    button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))
-  } else {
-    button.click()
-  }
+  button.click()
   return 'submitted'
 }
 
@@ -556,7 +595,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   }
   let interrupted = false, documentId, confirmedEmail = false, currentCode
   let typing, delay = 0
-  let redirectDeadline = 0
+  let redirectDeadline = 0, settingsRetry = 0
   const observe = (message, sender) => {
     if (message?.id !== id || sender.tab?.id !== tabId || sender.frameId !== 0) return
     if (message.type === 'keypouch-login-interaction') interrupted = 'interaction'
@@ -613,12 +652,16 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
       const info = { id, redirectPages: signInRedirectPages }
       if (redirectTab) redirectDeadline ||= Date.now() + 15000
-      else Object.assign(info, {
-        email, confirmedEmail, openedLogin: submitted.has('login') || submitted.has('addAccount'),
-        offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher,
-        switchedAccount: submitted.has('switchAccount'),
-        switchSettling: submitted.has('switchAccount') && Date.now() - submitted.get('switchAccount') < 1200,
-      })
+      else {
+        const switchedAt = submitted.get('switchAccount')
+        Object.assign(info, {
+          email, confirmedEmail, openedLogin: submitted.has('login') || submitted.has('addAccount') && !submitted.has('returnFromSignOut'),
+          offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher,
+          confirmedSignOut: useAccountSwitcher && submitted.has('confirmSignOut'),
+          verifyingSwitch: useAccountSwitcher && (switchedAt !== undefined || confirmedEmail),
+          switchSettling: switchedAt !== undefined && Date.now() - switchedAt < 1200,
+        })
+      }
       let inspection
       try {
         inspection = await inject({ frameIds: [0] }, info)
@@ -642,6 +685,23 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         continue
       }
       redirectDeadline = 0
+      if (stage === 'returnFromSignOut') {
+        if (submitted.has(stage)) return result('signOutFailed')
+        submitted.set(stage, Date.now())
+        // The logout request may expire a session even when the confirmation
+        // page reports a failure. Reopen the account UI without retrying it.
+        await chrome.tabs.update(tabId, { url: 'https://chatgpt.com/' })
+        continue
+      }
+      if (stage === 'switchUnconfirmed') {
+        const verifySince = submitted.get('switchAccount') ?? submitted.get('settings')
+        if (verifySince === undefined || Date.now() - verifySince >= 12000) return result('accountSwitchPending')
+        if (Date.now() >= settingsRetry) {
+          settingsRetry = Date.now() + 1800
+          await chrome.tabs.reload(tabId).catch(() => {})
+        }
+        continue
+      }
       if (stage === 'success') {
         // The verified settings document can return to ChatGPT in the same tab.
         const finish = await inject({ documentIds: [documentId] }, { ...info, stage: 'openChat' }).catch(() => null)
@@ -652,7 +712,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       if (stage === 'credentialRejected' || Object.hasOwn(messages, stage)) return finishResult(stage)
       if (!stage || stage === 'waiting') continue
       if (submitted.has(stage)) {
-        if (Date.now() - submitted.get(stage) > 12000) return result('stalled')
+        if (Date.now() - submitted.get(stage) > 12000) return result(stage === 'selectSignOut' ? 'accountLimit' : 'stalled')
         continue
       }
       const action = { ...info, stage }
