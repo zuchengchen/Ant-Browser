@@ -20,8 +20,9 @@ var (
 )
 
 const (
-	mofaOAuthWaitingPhase       = "waiting_for_oauth"
-	mofaOAuthLoginRequiredPhase = "login_required"
+	mofaOAuthWaitingPhase              = "waiting_for_oauth"
+	mofaOAuthLoginRequiredPhase        = "login_required"
+	mofaOAuthVerificationRequiredPhase = "verification_required"
 )
 
 type mofaOAuthCDPEvent struct {
@@ -30,7 +31,9 @@ type mofaOAuthCDPEvent struct {
 	Params struct {
 		RequestID    string `json:"requestId"`
 		FrameID      string `json:"frameId"`
+		LoaderID     string `json:"loaderId"`
 		ResourceType string `json:"resourceType"`
+		Type         string `json:"type"`
 		URL          string `json:"url"`
 		Frame        struct {
 			ID       string `json:"id"`
@@ -42,6 +45,10 @@ type mofaOAuthCDPEvent struct {
 			URL    string `json:"url"`
 			Method string `json:"method"`
 		} `json:"request"`
+		Response struct {
+			URL     string         `json:"url"`
+			Headers map[string]any `json:"headers"`
+		} `json:"response"`
 	} `json:"params"`
 }
 
@@ -118,23 +125,34 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		}
 		_, err = readResult(observe)
 		chooser.observing = err == nil && chooser.email != ""
+		if err == nil {
+			network, err := send("Network.enable", map[string]any{"maxPostDataSize": 0})
+			if err != nil {
+				return "", "", errMofaOAuthPage
+			}
+			// Progress falls back to the page URL if network observation is unavailable.
+			_, _ = readResult(network)
+		}
 	}
 	navigate, err := send("Page.navigate", map[string]any{"url": flow.AuthURL})
 	if err != nil {
 		return "", "", errMofaOAuthPage
 	}
-	if opened != nil {
-		opened(func(requestCtx context.Context) error {
-			if ctx.Err() != nil || requestCtx.Err() != nil {
-				return errMofaOAuthClosed
-			}
-			showCtx, cancel := context.WithTimeout(requestCtx, 3*time.Second)
-			defer cancel()
-			stop := context.AfterFunc(ctx, cancel)
-			defer stop()
-			return b.activateOAuthTab(showCtx, tab.ID)
-		})
+	showAuthorization := func(requestCtx context.Context) error {
+		if ctx.Err() != nil || requestCtx.Err() != nil {
+			return errMofaOAuthClosed
+		}
+		showCtx, cancel := context.WithTimeout(requestCtx, 3*time.Second)
+		defer cancel()
+		stop := context.AfterFunc(ctx, cancel)
+		defer stop()
+		return b.activateOAuthTab(showCtx, tab.ID)
 	}
+	if opened != nil {
+		opened(showAuthorization)
+	}
+	page := mofaOAuthPageProgress{frameID: frameID}
+	verificationFocusAttempted := false
 	phase := mofaOAuthWaitingPhase
 	if progress != nil {
 		progress(phase)
@@ -142,7 +160,10 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 	for {
 		var msg mofaOAuthCDPEvent
 		if err := conn.ReadJSON(&msg); err != nil {
-			if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			if !time.Now().Before(deadline) {
+				if phase == mofaOAuthVerificationRequiredPhase {
+					return "", "", errors.New("等待 OpenAI 安全验证超时，请重新导入并在授权页完成验证")
+				}
 				return "", "", errors.New("等待 OpenAI 授权超时，请重新发起导入")
 			}
 			return "", "", errMofaOAuthClosed
@@ -151,12 +172,18 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 			return "", "", errMofaOAuthPage
 		}
 		if msg.Method != "Fetch.requestPaused" || msg.Params.RequestID == "" {
-			if progress != nil {
-				next := mofaAuthPagePhase(mofaOAuthMainFrameURL(msg, frameID))
-				if next != "" && next != phase {
-					phase = next
+			if next := page.observe(msg); next != "" && next != phase {
+				phase = next
+				if progress != nil {
 					progress(phase)
 				}
+				if phase == mofaOAuthVerificationRequiredPhase && !verificationFocusAttempted {
+					verificationFocusAttempted = true
+					_ = showAuthorization(ctx)
+				}
+			}
+			if phase == mofaOAuthVerificationRequiredPhase {
+				continue
 			}
 			if err := chooser.handle(msg, send); err != nil {
 				return "", "", errMofaOAuthClosed
@@ -186,23 +213,52 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 	}
 }
 
-func mofaOAuthMainFrameURL(msg mofaOAuthCDPEvent, frameID string) string {
+type mofaOAuthPageProgress struct {
+	frameID         string
+	challengeLoader string
+}
+
+func (p *mofaOAuthPageProgress) observe(msg mofaOAuthCDPEvent) string {
 	switch {
-	case msg.Method == "Page.frameNavigated" && msg.Params.Frame.ID == frameID && msg.Params.Frame.ParentID == "":
-		return msg.Params.Frame.URL
-	case msg.Method == "Page.navigatedWithinDocument" && msg.Params.FrameID == frameID:
-		return msg.Params.URL
-	default:
-		return ""
+	case msg.Method == "Network.responseReceived" && msg.Params.FrameID == p.frameID &&
+		msg.Params.Type == "Document" && msg.Params.LoaderID != "" && mofaOpenAIAuthURL(msg.Params.Response.URL) != nil:
+		for name, value := range msg.Params.Response.Headers {
+			header, _ := value.(string)
+			if strings.EqualFold(name, "cf-mitigated") && strings.EqualFold(strings.TrimSpace(header), "challenge") {
+				p.challengeLoader = msg.Params.LoaderID
+				return mofaOAuthVerificationRequiredPhase
+			}
+		}
+	case msg.Method == "Page.frameNavigated" && msg.Params.Frame.ID == p.frameID && msg.Params.Frame.ParentID == "":
+		next := mofaAuthPagePhase(msg.Params.Frame.URL)
+		if p.challengeLoader == "" {
+			return next
+		}
+		// The challenge response and its ensuing navigation share a loader.
+		if msg.Params.Frame.LoaderID != p.challengeLoader {
+			p.challengeLoader = ""
+			if next == "" {
+				return mofaOAuthWaitingPhase
+			}
+			return next
+		}
+	case msg.Method == "Page.navigatedWithinDocument" && msg.Params.FrameID == p.frameID && p.challengeLoader == "":
+		return mofaAuthPagePhase(msg.Params.URL)
 	}
+	return ""
+}
+
+func mofaOpenAIAuthURL(address string) *url.URL {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host != "auth.openai.com" || u.User != nil {
+		return nil
+	}
+	return u
 }
 
 func mofaAuthPagePhase(address string) string {
-	if address == "" {
-		return ""
-	}
-	u, err := url.Parse(address)
-	if err != nil || u.Scheme != "https" || u.Host != "auth.openai.com" || u.User != nil {
+	u := mofaOpenAIAuthURL(address)
+	if u == nil {
 		return ""
 	}
 	switch u.EscapedPath() {

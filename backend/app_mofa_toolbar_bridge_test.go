@@ -151,12 +151,18 @@ func TestMofaToolbarBridgeFocusOnlyItsActiveJob(t *testing.T) {
 
 func TestMofaToolbarImportStreamsProgressBeforeResult(t *testing.T) {
 	w := httptest.NewRecorder()
+	const wantProgress = `{"phase":"checking"}
+{"phase":"waiting_for_oauth"}
+{"phase":"login_required"}
+{"phase":"verification_required"}
+`
 	serveMofaToolbarImport(w, true, func(progress func(string)) (map[string]interface{}, error) {
 		progress("checking")
 		progress(mofaOAuthWaitingPhase)
 		progress(mofaOAuthLoginRequiredPhase)
+		progress(mofaOAuthVerificationRequiredPhase)
 		progress("unknown")
-		if !w.Flushed || w.Body.String() != "{\"phase\":\"checking\"}\n{\"phase\":\"waiting_for_oauth\"}\n{\"phase\":\"login_required\"}\n" {
+		if !w.Flushed || w.Body.String() != wantProgress {
 			t.Fatal("the status page did not receive progress during the import")
 		}
 		return map[string]interface{}{"status": "created", "accountId": 1, "groupId": 2, "inTargetGroup": true, "extra": "omit me"}, nil

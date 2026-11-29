@@ -55,7 +55,7 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	flow := mofaStockOAuth{AuthURL: "https://auth.openai.com/oauth/authorize?state=fixture-state", State: "fixture-state"}
 	closed := make(chan struct{}, 1)
 	wrongTarget := make(chan struct{}, 1)
-	activated := make(chan struct{}, 1)
+	activated := make(chan struct{}, 2)
 	chooserCalled := make(chan struct{}, 1)
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -81,9 +81,18 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				t.Error(err)
 			}
 		}
-		navigateFrame := func(id, parent, address string) {
+		navigateFrame := func(id, parent, loader, address string) {
 			if err := conn.WriteJSON(map[string]any{"method": "Page.frameNavigated", "params": map[string]any{
-				"frame": map[string]any{"id": id, "parentId": parent, "url": address},
+				"frame": map[string]any{"id": id, "parentId": parent, "loaderId": loader, "url": address},
+			}}); err != nil {
+				t.Error(err)
+			}
+		}
+		responseReceived := func(id, loader, resource, address string, headers map[string]string) {
+			if err := conn.WriteJSON(map[string]any{"method": "Network.responseReceived", "params": map[string]any{
+				"frameId": id, "loaderId": loader, "type": resource, "response": map[string]any{
+					"url": address, "status": http.StatusForbidden, "headers": headers,
+				},
 			}}); err != nil {
 				t.Error(err)
 			}
@@ -126,7 +135,7 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				select {
 				case activated <- struct{}{}:
 				default:
-					t.Error("the tab was activated more than once")
+					t.Error("the repeated verification interrupted the user again")
 				}
 				respond(call, nil)
 			case "Target.closeTarget":
@@ -146,26 +155,36 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 					t.Error("callback interceptor is not scoped to the loopback redirect")
 				}
 				respond(call, nil)
-			case "Page.enable":
+			case "Page.enable", "Network.enable":
 				respond(call, nil)
 			case "Page.navigate":
 				if call.Params["url"] != flow.AuthURL {
 					t.Error("navigation did not use the issued authorization URL")
 				}
 				respond(call, nil)
-				navigateFrame("root", "", "about:blank")
-				navigateFrame("subframe", "root", chooserURL)
-				navigateFrame("root", "", flow.AuthURL)
-				navigateFrame("subframe", "root", loginURL)
-				navigateFrame("root", "subframe", loginURL)
-				navigateFrame("unrelated", "", loginURL)
+				navigateFrame("root", "", "blank", "about:blank")
+				navigateFrame("subframe", "root", "child", chooserURL)
+				navigateFrame("root", "", "authorization", flow.AuthURL)
+				challenge := map[string]string{"Cf-Mitigated": "challenge"}
+				responseReceived("root", "authorization", "Document", flow.AuthURL, nil)
+				responseReceived("subframe", "child", "Document", flow.AuthURL, challenge)
+				responseReceived("root", "authorization", "XHR", flow.AuthURL, challenge)
+				responseReceived("root", "untrusted", "Document", "https://auth.openai.com.example.invalid/oauth/authorize", challenge)
+				navigateFrame("subframe", "root", "not-login", loginURL)
+				navigateFrame("root", "subframe", "not-login", loginURL)
+				navigateFrame("unrelated", "", "not-login", loginURL)
 				navigateWithinFrame("subframe", loginURL)
-				navigateFrame("root", "", flow.AuthURL)
-				navigateFrame("root", "", loginURL+"?fixture=1")
+				navigateFrame("root", "", "login", loginURL+"?fixture=1")
 				navigateWithinFrame("root", loginURL+"?fixture=2")
-				navigateFrame("root", "", loginURL+"/password")
-				navigateFrame("root", "", chooserURL)
-				navigateFrame("root", "", chooserURL)
+				navigateFrame("root", "", "password", loginURL+"/password")
+				responseReceived("root", "verification", "Document", flow.AuthURL, challenge)
+				navigateFrame("root", "", "verification", flow.AuthURL)
+				navigateWithinFrame("root", loginURL)
+				navigateFrame("root", "", "authorization-reload", flow.AuthURL)
+				responseReceived("root", "verification-reload", "Document", flow.AuthURL, challenge)
+				navigateFrame("root", "", "verification-reload", flow.AuthURL)
+				navigateFrame("root", "", "chooser", chooserURL)
+				navigateFrame("root", "", "chooser", chooserURL)
 			case "Page.createIsolatedWorld":
 				if call.Params["frameId"] != "root" {
 					t.Error("an isolated world was created outside the main frame")
@@ -181,9 +200,9 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				default:
 					t.Error("chooser was evaluated more than once")
 				}
-				navigateFrame("root", "", "https://auth.openai.com.example.invalid/log-in")
-				navigateFrame("root", "", "https://auth.openai.com/consent")
-				navigateFrame("root", "", loginURL+"/password")
+				navigateFrame("root", "", "foreign", "https://auth.openai.com.example.invalid/log-in")
+				navigateFrame("root", "", "consent", "https://auth.openai.com/consent")
+				navigateFrame("root", "", "login-again", loginURL+"/password")
 				navigateWithinFrame("root", "https://auth.openai.com/sign-in-with-chatgpt/codex/consent")
 				// The redirect can reach Fetch before Runtime.evaluate returns.
 				pause("other", "subframe", "wrong-code")
@@ -237,7 +256,10 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	if err != nil || code != "correct-code" || state != flow.State {
 		t.Fatalf("authorization callback was not verified: %v", err)
 	}
-	wantPhases := []string{"waiting_for_oauth", "login_required", "waiting_for_oauth", "login_required", "waiting_for_oauth"}
+	wantPhases := []string{
+		"waiting_for_oauth", "login_required", "verification_required", "waiting_for_oauth",
+		"verification_required", "waiting_for_oauth", "login_required", "waiting_for_oauth",
+	}
 	if !slices.Equal(phases, wantPhases) {
 		t.Fatalf("authorization phases = %v, want %v", phases, wantPhases)
 	}
@@ -247,10 +269,8 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	if !errors.Is(show(ctx), errMofaOAuthClosed) {
 		t.Error("the completed authorization tab could still be activated")
 	}
-	select {
-	case <-activated:
-	default:
-		t.Fatal("the owned tab was not activated on request")
+	if got := len(activated); got != 2 {
+		t.Fatalf("the owned tab was activated %d times, want once on request and once for verification", got)
 	}
 	select {
 	case <-closed:

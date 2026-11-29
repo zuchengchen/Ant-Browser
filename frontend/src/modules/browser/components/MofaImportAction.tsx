@@ -15,13 +15,14 @@ const useMofaImports = create<{ pending: Map<string, PendingImport> }>(() => ({ 
 
 const progressLabels: Record<MofaImportPhase, string> = {
   checking: '正在核对账号',
-  waiting_for_oauth: '等待授权，如有提示请在该实例的 OpenAI 页面确认',
+  waiting_for_oauth: '等待 OpenAI 授权，请按授权页提示操作',
   login_required: '请登录同一 ChatGPT 账号以继续导入',
+  verification_required: '请在授权页完成 OpenAI 安全验证',
   saving: '正在保存到 MOFA',
 }
 
 function canShowAuthorization(phase: MofaImportPhase) {
-  return phase === 'waiting_for_oauth' || phase === 'login_required'
+  return phase === 'waiting_for_oauth' || phase === 'login_required' || phase === 'verification_required'
 }
 
 function showImportResult(profileName: string, { status, accountId, schedulable }: MofaImportResult) {

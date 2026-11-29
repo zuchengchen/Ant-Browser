@@ -185,7 +185,7 @@ func serveMofaToolbarImport(w http.ResponseWriter, stream bool, run func(func(st
 		}
 		progress = func(phase string) {
 			switch phase {
-			case "checking", mofaOAuthWaitingPhase, mofaOAuthLoginRequiredPhase, "saving":
+			case "checking", mofaOAuthWaitingPhase, mofaOAuthLoginRequiredPhase, mofaOAuthVerificationRequiredPhase, "saving":
 				send(mofaToolbarReply{Phase: phase})
 			}
 		}
