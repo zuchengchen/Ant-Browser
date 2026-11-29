@@ -7,7 +7,7 @@ import (
 
 func TestLinksOnlyAcceptTheTwoNativeActionsAndAnOpaqueTicket(t *testing.T) {
 	id := strings.Repeat("ab-_", 8)
-	for _, action := range []string{"pair", "create-open"} {
+	for _, action := range []string{"pair", "create-open", "login-gpt"} {
 		op, ticket, ok := ParseLink("ant-browser://keypouch/" + action + "/" + id)
 		if !ok || op != action || ticket != id {
 			t.Fatal(action, ticket)

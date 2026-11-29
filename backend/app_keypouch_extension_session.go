@@ -33,6 +33,43 @@ func gptExtensionAt(items any, dir string) string {
 }
 
 func installGPTSession(ctx context.Context, port int, profileDir, extensionDir string, credential *localGPTCredential) error {
+	write := `async function () { await this.remove('antLocalGPT'); return true }`
+	args := []map[string]any{}
+	if credential != nil {
+		fields := map[string]any{"site": credential.Site, "recordId": credential.RecordID, "email": credential.Email,
+			"password": credential.Password, "totpSecret": credential.TOTPSecret}
+		if credential.LoginBinding != "" {
+			fields["loginBinding"] = credential.LoginBinding
+		}
+		write = `async function (record) {
+			const {validateLocalRecord} = await import(chrome.runtime.getURL('local.js'))
+			validateLocalRecord(record)
+			await this.set({antLocalGPT: record})
+			return true
+		}`
+		args = []map[string]any{{"value": fields}}
+	}
+	return withGPTHandoff(ctx, port, profileDir, extensionDir, credential == nil, func(page gptSessionCall, objectID string) error {
+		if !callGPTHandoff(page, objectID, write, args) {
+			return errGPTSessionWrite
+		}
+		return nil
+	})
+}
+
+func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string) error {
+	return withGPTHandoff(ctx, port, profileDir, extensionDir, false, func(page gptSessionCall, objectID string) error {
+		launch := `async function (ticket) {
+			return await chrome.runtime.sendMessage({type: 'keypouch-start-login', ticket}) === true
+		}`
+		if !callGPTHandoff(page, objectID, launch, []map[string]any{{"value": ticket}}) {
+			return errors.New("实例的内置扩展未能开始 GPT 登录")
+		}
+		return nil
+	})
+}
+
+func withGPTHandoff(ctx context.Context, port int, profileDir, extensionDir string, allowUnloaded bool, apply func(gptSessionCall, string) error) error {
 	var version cdpBrowserVersion
 	if err := fetchBrowserDebugJSONContext(ctx, keyPouchDebugClient, port, "/json/version", &version); err != nil {
 		return errGPTCredentialTarget
@@ -94,7 +131,7 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 	extID := gptExtensionAt(extensionsList, extensionDir)
 	if extID == "" {
 		// Disabling or unloading an extension clears its in-memory storage.
-		if credential == nil {
+		if allowUnloaded {
 			return nil
 		}
 		return errGPTCredentialTarget
@@ -103,39 +140,24 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 	if err := navigateGPTSession(page, handoff); err != nil {
 		return err
 	}
-	// Pin the storage object to this exact extension document. A navigation
-	// between inspection and delivery invalidates objectId before any write.
+	// Tie the command to this exact extension document. A navigation
+	// between inspection and delivery invalidates objectId.
 	expr := fmt.Sprintf(`location.href === %q && globalThis.chrome?.runtime?.id === %q && chrome.storage?.session || null`, handoff, extID)
 	storage, err := waitGPTSessionValue(ctx, page, expr, false)
 	objectID, _ := storage["objectId"].(string)
 	if err != nil || objectID == "" {
 		return errGPTCredentialTarget
 	}
-	write := `async function () { await this.remove('antLocalGPT'); return true }`
-	args := []map[string]any{}
-	if credential != nil {
-		fields := map[string]any{"site": credential.Site, "recordId": credential.RecordID, "email": credential.Email,
-			"password": credential.Password, "totpSecret": credential.TOTPSecret}
-		if credential.LoginBinding != "" {
-			fields["loginBinding"] = credential.LoginBinding
-		}
-		write = `async function (record) {
-			const {validateLocalRecord} = await import(chrome.runtime.getURL('local.js'))
-			validateLocalRecord(record)
-			await this.set({antLocalGPT: record})
-			return true
-		}`
-		args = []map[string]any{{"value": fields}}
-	}
+	return apply(page, objectID)
+}
+
+func callGPTHandoff(page gptSessionCall, objectID, command string, args []map[string]any) bool {
 	result, err := page("Runtime.callFunctionOn", map[string]any{
-		"objectId": objectID, "functionDeclaration": write,
+		"objectId": objectID, "functionDeclaration": command,
 		"arguments": args, "awaitPromise": true, "returnByValue": true,
 	})
 	ret, _ := result["result"].(map[string]any)
-	if err != nil || ret["value"] != true {
-		return errGPTSessionWrite
-	}
-	return nil
+	return err == nil && ret["value"] == true
 }
 
 func readBrowserExtensionPaths(ctx context.Context, page gptSessionCall) (any, error) {

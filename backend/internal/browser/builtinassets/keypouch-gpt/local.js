@@ -33,20 +33,28 @@ export function validateLocalRecord(entry) {
   return entry
 }
 
+function matchesTicket(entry, ticket) {
+  return typeof entry?.loginBinding === 'string' && entry.loginBinding.startsWith(ticket + '.')
+}
+
 export const localVault = {
-  async account() {
+  async account(ticket) {
     const entry = await snapshot()
+    if (ticket && !matchesTicket(entry, ticket)) throw new VaultError('login_request')
     if (!entry) return null
-    return { id: entry.recordId, site: entry.site, email: entry.email, hasPassword: !!entry.password, hasTOTP: !!entry.totpSecret }
+    return { id: entry.recordId, site: entry.site, email: entry.email, hasPassword: !!entry.password, hasTOTP: !!entry.totpSecret,
+      ...(ticket && { ticket }) }
   },
   async login(record, signal) {
     const entry = await snapshot()
     signal.throwIfAborted()
+    if (record.ticket && !matchesTicket(entry, record.ticket)) throw new VaultError('login_request')
     if (!entry || entry.recordId !== record.id || entry.email !== record.email || entry.site !== record.site) {
       throw new VaultError('local_changed')
     }
     const attempt = await localLoginAttempt(entry, signal)
     signal.throwIfAborted()
+    if (record.ticket && !attempt) throw new VaultError('login_request')
     return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret, ...(attempt && { attempt }) }
   },
 }

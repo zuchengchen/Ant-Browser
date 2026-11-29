@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.4-28` · 已集成上游 `v1.9.4`（`15afd113`）
+本项目版本：`1.9.4-29` · 已集成上游 `v1.9.4`（`15afd113`）
 
 ## 推荐内核项目
 
@@ -240,6 +240,8 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 清空地址并保存后，Ant 优先使用启动时的环境变量 `ANT_KEYPOUCH_URL`，其次使用安装包内置的站点地址。为同一站点分发多个安装包时，可在 Wails 构建参数中指定 `-ldflags "-X ant-chrome/backend.bundledKeyPouchURL=https://keypouch.example.com"`。
 
 ### 在 Chromium 实例中登录 GPT
+
+在支持此功能的 KeyPouch 网站打开记录详情，点 **在 Ant 登录 GPT**。Ant 会启动本机已有的同名实例，以该记录的凭据开始登录。首次关联时在桌面端确认，在实例的「登录 GPT」标签页查看进度和手动验证提示。
 
 1. 在平常已登录 KeyPouch 的浏览器打开目标记录，点 **创建并打开 Ant 实例**。网页会分别显示窗口状态和 GPT 凭据的同步结果。
 2. 在该实例的地址栏旁点 **登录 GPT**。扩展打开 ChatGPT 首页，点击 **Log in**，依次逐字输入邮箱和密码。网站要求验证器动态码时，扩展会在本机生成当期验证码并逐位输入。字符之间的停顿长短会变化，每一步都会等待页面就绪。若已有 ChatGPT 会话，扩展会核对登录邮箱。邮箱验证码、人机验证或第三方登录按页面提示手动完成。

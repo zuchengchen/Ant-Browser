@@ -111,6 +111,130 @@ func TestKeyPouchOpenResolvesStableProfileAndKeepsTheTemplateInPlace(t *testing.
 	}
 }
 
+func TestKeyPouchGPTLoginRequiresAnExistingProfile(t *testing.T) {
+	isolateKeyPouchUser(t)
+	app, device, claim := keyPouchGroupTestApp(t)
+	claim.Action = "login-gpt"
+	if _, err := app.BrowserProfileCreate(BrowserProfileInput{ProfileName: keyPouchTemplate}); err != nil {
+		t.Fatal(err)
+	}
+	profiles := ugCompatCount(t, app, `SELECT count(*) FROM browser_profiles`)
+	id, reason := app.keyPouchProfile(keyPouchGroupTestSite, claim, keyPouchGroupTestLinks(t, device), func() bool {
+		t.Fatal("offered to associate an unrelated profile")
+		return false
+	})
+	if id != "" || reason != "profile_unavailable" {
+		t.Fatalf("login without an existing profile: id=%q reason=%q", id, reason)
+	}
+	if ugCompatCount(t, app, `SELECT count(*) FROM browser_profiles`) != profiles ||
+		ugCompatCount(t, app, `SELECT count(*) FROM browser_groups WHERE group_name=?`, claim.GroupName) != 0 ||
+		keyPouchGroupTestLinks(t, device).ProfileID(claim.RecordID) != "" {
+		t.Fatal("login without an existing profile changed local profiles, groups or associations")
+	}
+}
+
+func TestKeyPouchGPTLoginConfirmsAssociationAndKeepsLocalGroups(t *testing.T) {
+	isolateKeyPouchUser(t)
+	app, device, claim := keyPouchGroupTestApp(t)
+	claim.Action = "login-gpt"
+	local := ugCompatGroup(t, app, "Personal", "")
+	archive := ugCompatGroup(t, app, "Archive", "")
+	groups := []string{local.GroupId, archive.GroupId}
+	profile, err := app.BrowserProfileCreate(BrowserProfileInput{
+		ProfileName: claim.Email, UserDataDir: "existing-data", ProxyId: "__direct__",
+		GroupId: local.GroupId, GroupIds: groups,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := ugCompatStoredGroups(t, app, profile.ProfileId, groups...)
+	links := keyPouchGroupTestLinks(t, device)
+	prompted := 0
+	id, reason := app.keyPouchProfile(keyPouchGroupTestSite, claim, links, func() bool {
+		prompted++
+		return false
+	})
+	if id != "" || reason != "cancelled" || prompted != 1 ||
+		keyPouchGroupTestLinks(t, device).ProfileID(claim.RecordID) != "" {
+		t.Fatalf("cancelled association: id=%q reason=%q confirmations=%d", id, reason, prompted)
+	}
+	id, reason = app.keyPouchProfile(keyPouchGroupTestSite, claim, links, func() bool {
+		prompted++
+		return true
+	})
+	if id != profile.ProfileId || reason != "" || prompted != 2 {
+		t.Fatalf("confirmed association: id=%q reason=%q confirmations=%d", id, reason, prompted)
+	}
+	if ugCompatCount(t, app, `SELECT count(*) FROM browser_groups WHERE group_name=?`, claim.GroupName) != 0 {
+		t.Fatal("login added the vault group to the local database")
+	}
+	links = keyPouchGroupTestLinks(t, device)
+	if links.ProfileID(claim.RecordID) != profile.ProfileId {
+		t.Fatal("confirmed association was not saved")
+	}
+	claim.GroupName = "Moved in KeyPouch"
+	id, reason = app.keyPouchProfile(keyPouchGroupTestSite, claim, links, func() bool {
+		t.Fatal("prompted again for the associated profile")
+		return false
+	})
+	if id != profile.ProfileId || reason != "" {
+		t.Fatalf("repeat login: id=%q reason=%q", id, reason)
+	}
+	after := ugCompatStoredGroups(t, app, id, groups...)
+	ugCompatMemoryGroups(t, app, id, groups...)
+	if after.ProfileName != before.ProfileName || after.GroupId != before.GroupId ||
+		after.UserDataDir != before.UserDataDir || after.ProxyId != before.ProxyId ||
+		ugCompatCount(t, app, `SELECT count(*) FROM browser_groups WHERE group_name=?`, claim.GroupName) != 0 {
+		t.Fatal("login rewrote the existing profile or created a KeyPouch group")
+	}
+}
+
+func TestKeyPouchGPTLoginRejectsConflictingProfiles(t *testing.T) {
+	for _, conflict := range []string{"duplicate name", "different case", "different associated record", "different saved record", "changed name"} {
+		t.Run(conflict, func(t *testing.T) {
+			isolateKeyPouchUser(t)
+			app, device, claim := keyPouchGroupTestApp(t)
+			claim.Action = "login-gpt"
+			profile, err := app.BrowserProfileCreate(BrowserProfileInput{ProfileName: claim.Email})
+			if err != nil {
+				t.Fatal(err)
+			}
+			originalName := profile.ProfileName
+			links := keyPouchGroupTestLinks(t, device)
+			switch conflict {
+			case "duplicate name":
+				_, err = app.BrowserProfileCreate(BrowserProfileInput{ProfileName: claim.Email})
+			case "different case":
+				claim.Email = strings.ToUpper(claim.Email)
+			case "different associated record":
+				err = links.Bind(claim.RecordID+1, profile.ProfileId)
+			case "different saved record":
+				err = app.saveLocalGPTCredential(profile.ProfileId, localGPTCredential{
+					Site: keyPouchGroupTestSite, RecordID: claim.RecordID + 1, Email: claim.Email,
+				})
+			case "changed name":
+				err = links.Bind(claim.RecordID, profile.ProfileId)
+				claim.Email = "changed@example.invalid"
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			association := links.ProfileID(claim.RecordID)
+			id, reason := app.keyPouchProfile(keyPouchGroupTestSite, claim, links, func() bool {
+				t.Fatal("offered to associate a conflicting profile")
+				return false
+			})
+			if id != "" || reason != "profile_conflict" {
+				t.Fatalf("conflicting login: id=%q reason=%q", id, reason)
+			}
+			stored := ugCompatStoredGroups(t, app, profile.ProfileId)
+			if stored.ProfileName != originalName || keyPouchGroupTestLinks(t, device).ProfileID(claim.RecordID) != association {
+				t.Fatal("conflicting login changed the local profile name or association")
+			}
+		})
+	}
+}
+
 func TestKeyPouchFocusRequiresARealPageActivation(t *testing.T) {
 	activated := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

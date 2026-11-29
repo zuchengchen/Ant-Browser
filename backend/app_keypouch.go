@@ -90,7 +90,7 @@ func (a *App) handleKeyPouchAction(ctx context.Context, action, ticket string, f
 	if action == "pair" {
 		return a.pairKeyPouch(ctx, site, ticket)
 	}
-	return a.openKeyPouchRecord(ctx, site, ticket, focusWindow)
+	return a.openKeyPouchRecord(ctx, site, action, ticket, focusWindow)
 }
 
 func keyPouchDialog(ctx context.Context, opts runtime.MessageDialogOptions) (string, error) {
@@ -109,7 +109,7 @@ func (a *App) pairKeyPouch(ctx context.Context, site, ticket string) error {
 	}
 	choice, err := keyPouchDialog(ctx, runtime.MessageDialogOptions{
 		Type: runtime.QuestionDialog, Title: "配对 KeyPouch",
-		Message: "允许 " + origin.Host + " 与这台电脑配对吗？在网页点「创建并打开 Ant 实例」时，Ant 可接收该记录的 GPT 登录凭据，并回报实例状态。",
+		Message: "允许 " + origin.Host + " 与这台电脑配对吗？从网页打开实例或登录 GPT 时，Ant 可接收该记录的登录凭据，并回报实例状态。",
 		Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No",
 	})
 	if err != nil || !strings.EqualFold(choice, "Yes") {
@@ -135,15 +135,19 @@ func (a *App) pairKeyPouch(ctx context.Context, site, ticket string) error {
 }
 
 func confirmKeyPouchProfile(ctx context.Context, c keyPouchOpenClaim) bool {
+	message := "本机已有邮箱为 " + c.Email + " 的实例。是否关联这条 KeyPouch 记录，将该实例加入「" + c.GroupName + "」分组并打开？原有分组和浏览器数据会保留。"
+	if c.Action == "login-gpt" {
+		message = "是否将 KeyPouch 的 " + c.Email + " 记录关联到本机同名实例，并使用这条记录登录 GPT？"
+	}
 	choice, err := keyPouchDialog(ctx, runtime.MessageDialogOptions{
 		Type: runtime.QuestionDialog, Title: "关联已有 Ant 实例",
-		Message: "本机已有邮箱为 " + c.Email + " 的实例。是否关联这条 KeyPouch 记录，将该实例加入「" + c.GroupName + "」分组并打开？原有分组和浏览器数据会保留。",
+		Message: message,
 		Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No",
 	})
 	return err == nil && ctx.Err() == nil && strings.EqualFold(choice, "Yes")
 }
 
-func (a *App) openKeyPouchRecord(ctx context.Context, site, ticket string, focusWindow func(int) bool) error {
+func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket string, focusWindow func(int) bool) error {
 	d, err := a.keyPouchDevice(site, false)
 	if err != nil {
 		return errors.New("请先在 KeyPouch 网页选择「配对这台电脑」")
@@ -155,8 +159,13 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, ticket string, focus
 	if err = d.Post(ctx, path+"claim", struct{}{}, &claim); err != nil {
 		return err
 	}
-	if claim.Action != "create-open" || claim.RecordID <= 0 || claim.GroupID <= 0 || strings.TrimSpace(claim.Email) == "" || strings.TrimSpace(claim.GroupName) == "" {
+	if claim.Action != action || claim.RecordID <= 0 || claim.GroupID <= 0 || strings.TrimSpace(claim.Email) == "" || strings.TrimSpace(claim.GroupName) == "" {
 		return errors.New("KeyPouch 返回的打开请求无效")
+	}
+	loginGPT := action == "login-gpt"
+	if loginGPT && !claim.CredentialSync {
+		// The server has already completed this login ticket.
+		return nil
 	}
 	id, reason := a.keyPouchOpenProfile(ctx, site, claim, d)
 	if reason != "" {
@@ -179,9 +188,21 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, ticket string, focus
 			receipt["credential_status"] = "synced"
 		}
 	}
-	if err = d.Post(ctx, path+"complete", receipt, nil); err != nil {
+	postReceipt := func(op string, body map[string]any) error {
+		err := d.Post(ctx, path+op, body, nil)
+		if err != nil && loginGPT && ctx.Err() == nil {
+			// The receipt is idempotent if the server's first reply is lost.
+			return d.Post(ctx, path+op, body, nil)
+		}
+		return err
+	}
+	if err = postReceipt("complete", receipt); err != nil {
 		return err
 	}
 	a.notifyKeyPouchRuntime()
+	if loginGPT {
+		started := receipt["credential_status"] == "synced" && a.startKeyPouchGPTLogin(ctx, id, claim.Email, ticket) == nil
+		return postReceipt("login-status", map[string]any{"profile_id": id, "started": started})
+	}
 	return nil
 }

@@ -59,8 +59,9 @@ function newRead() {
   return reading.signal
 }
 
-async function connect(fromToolbar = false) {
+async function connect(intent = false) {
   if (login) return
+  const ticket = typeof intent === 'string' ? intent : undefined
   const signal = newRead()
   el('accounts').replaceChildren()
   el('bound-account').replaceChildren()
@@ -70,12 +71,12 @@ async function connect(fromToolbar = false) {
   el('replace-key').open = false
   showSection(null, '正在读取实例账号…')
   try {
-    const local = await localVault.account()
+    const local = await localVault.account(ticket)
     if (signal.aborted) return
     if (local) {
       el('site').textContent = local.site
       el('site-line').hidden = false
-      if (fromToolbar === true) return startLogin(local, localVault)
+      if (intent === true || ticket) return startLogin(local, localVault)
       el('bound-account').replaceChildren(accountRow(local, localVault))
       showSection('bound', '此账号的登录凭据已同步到本实例。')
       el('web-session').hidden = true
@@ -323,7 +324,7 @@ async function handleToolbarClick(expectedTabId) {
   try {
     if (expectedTabId !== undefined && (await chrome.tabs.getCurrent())?.id !== expectedTabId) return
     const clicked = await chrome.runtime.sendMessage({ type: 'take-toolbar-click' })
-    if (clicked || expectedTabId === undefined) await connect(clicked === true)
+    if (clicked || expectedTabId === undefined) await connect(clicked)
   } catch {
     if (expectedTabId === undefined) await connect()
   }

@@ -210,7 +210,7 @@ func TestKeyPouchSavedSiteOpensWithoutRestartAndPreservesLegacyMapping(t *testin
 	addRunning(derived, newEmail)
 
 	open := func() error {
-		return app.handleKeyPouchAction(context.Background(), "open", ticket, func(int) bool { return true })
+		return app.handleKeyPouchAction(context.Background(), "create-open", ticket, func(int) bool { return true })
 	}
 	checkComplete := func(channel chan finished, want string) {
 		t.Helper()
@@ -263,7 +263,7 @@ func TestKeyPouchSavedSiteOpensWithoutRestartAndPreservesLegacyMapping(t *testin
 	}
 	checkComplete(oldCompleted, adoptedID)
 	t.Setenv("ANT_KEYPOUCH_URL", "")
-	if err := app.handleKeyPouchAction(context.Background(), "open", ticket, nil); err == nil || !strings.Contains(err.Error(), "系统设置 → 基础设置 → KeyPouch 站点地址") || !strings.Contains(err.Error(), "保存") {
+	if err := app.handleKeyPouchAction(context.Background(), "create-open", ticket, nil); err == nil || !strings.Contains(err.Error(), "系统设置 → 基础设置 → KeyPouch 站点地址") || !strings.Contains(err.Error(), "保存") {
 		t.Fatalf("missing site did not direct user to settings: %v", err)
 	}
 }

@@ -14,7 +14,7 @@ func ParseLink(raw string) (action, ticket string, ok bool) {
 		return "", "", false
 	}
 	action, ticket, ok = strings.Cut(path, "/")
-	if !ok || (action != "pair" && action != "create-open") || len(ticket) != 32 {
+	if !ok || (action != "pair" && action != "create-open" && action != "login-gpt") || len(ticket) != 32 {
 		return "", "", false
 	}
 	b, err := base64.RawURLEncoding.Strict().DecodeString(ticket)

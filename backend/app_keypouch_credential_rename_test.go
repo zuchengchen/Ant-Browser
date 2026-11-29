@@ -128,7 +128,7 @@ func TestKeyPouchOpenRenamedAccountReplacesOnlyItsSavedAndRunningLogin(t *testin
 			})
 			server.Start()
 			t.Cleanup(server.Close)
-			if err := app.openKeyPouchRecord(context.Background(), site, "test-ticket", func(int) bool { return true }); err != nil {
+			if err := app.openKeyPouchRecord(context.Background(), site, "create-open", "test-ticket", func(int) bool { return true }); err != nil {
 				t.Fatal(err)
 			}
 			select {

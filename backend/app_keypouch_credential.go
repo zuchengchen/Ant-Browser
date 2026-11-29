@@ -204,23 +204,45 @@ func (a *App) publishOpenedGPTCredential(ctx context.Context, id, site string, c
 }
 
 func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile, paths []string, credential *localGPTCredential) error {
-	if p.DebugPort <= 0 || !a.uniqueGPTProfileDirLocked(p) {
+	dir, err := a.keyPouchGPTExtensionLocked(p, paths)
+	if err != nil {
+		return err
+	}
+	profileDir := a.browserMgr.ResolveUserDataDir(p)
+	if err := rememberGPTSessionExtension(profileDir, dir); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return installGPTSession(ctx, p.DebugPort, profileDir, dir, credential)
+}
+
+func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, email, ticket string) error {
+	m := a.browserMgr
+	m.Mutex.Lock()
+	defer m.Mutex.Unlock()
+	p := m.Profiles[id]
+	if p == nil || p.DeletedAt != "" || !p.Running || p.ProfileName != email {
 		return errGPTCredentialTarget
+	}
+	dir, err := a.keyPouchGPTExtensionLocked(p, m.ProfileExtensionLoadPaths(p))
+	if err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	return launchGPTSession(ctx, p.DebugPort, m.ResolveUserDataDir(p), dir, ticket)
+}
+
+func (a *App) keyPouchGPTExtensionLocked(p *BrowserProfile, paths []string) (string, error) {
+	if p.DebugPort <= 0 || !a.uniqueGPTProfileDirLocked(p) {
+		return "", errGPTCredentialTarget
 	}
 	dir := a.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory))
 	for _, path := range paths {
 		if sameGPTDirectory(path, dir) {
-			if err := browser.VerifyKeyPouchGPTFiles(dir); err != nil {
-				return err
-			}
-			profileDir := a.browserMgr.ResolveUserDataDir(p)
-			if err := rememberGPTSessionExtension(profileDir, dir); err != nil {
-				return err
-			}
-			ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			defer cancel()
-			return installGPTSession(ctx, p.DebugPort, profileDir, dir, credential)
+			return dir, browser.VerifyKeyPouchGPTFiles(dir)
 		}
 	}
-	return errors.New("请为该实例启用内置的「登录 GPT」扩展")
+	return "", errors.New("请为该实例启用内置的「登录 GPT」扩展")
 }

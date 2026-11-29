@@ -3,6 +3,7 @@ export const VAULT_PAGE_SIZE = 30;
 const messages = {
   local_storage: "无法读取此实例的 GPT 凭据，请从 KeyPouch 重新打开实例。",
   local_changed: "此实例的 GPT 凭据已变更，请重新点击「登录 GPT」。",
+  login_request: "无法确认本次 GPT 登录请求，请从 KeyPouch 的记录详情重试。",
   invalid_site: "请输入 KeyPouch 站点的 HTTPS 根地址，本机回环地址也可使用 HTTP。",
   invalid_query: "账号查询参数无效，请重新搜索。",
   network: "无法连接 KeyPouch，请检查站点地址、网络和扩展的站点访问权限。",

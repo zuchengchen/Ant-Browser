@@ -101,6 +101,30 @@ test('toolbar clicks can be consumed once, only by their own extension top-level
   assert.equal(await take(23), false)
 })
 
+test('only the private handoff page can authorize one desktop login in the assigned tab', async () => {
+  const tabs = { onRemoved: event(), create: async () => ({ id: 21 }), update: async () => {} }
+  const runtime = { id: 'fixture', getURL: name => 'chrome-extension://fixture/' + name, onMessage: event() }
+  const chrome = { runtime, tabs, action: { onClicked: event() } }
+  vm.runInNewContext(await readFile(new URL('toolbar.js', assets), 'utf8'), { chrome })
+  const ticket = 'a'.repeat(32)
+  const sender = { id: runtime.id, frameId: 0, url: runtime.getURL('handoff.html'), tab: { id: 20, windowId: 4 } }
+  const message = { type: 'keypouch-start-login', ticket }
+  for (const changes of [{ frameId: 1 }, { url: pickerURL }, { id: 'other' }]) {
+    const responses = await runtime.onMessage.emit(message, { ...sender, ...changes }, () => assert.fail('unexpected handoff'))
+    assert.equal(responses.includes(true), false)
+  }
+  const accepted = new Promise(resolve => runtime.onMessage.emit(message, sender, resolve))
+  assert.equal(await accepted, true)
+  const take = async id => {
+    let value
+    await runtime.onMessage.emit({ type: 'take-toolbar-click' }, { ...sender, url: pickerURL, tab: { id } }, result => { value = result })
+    return value
+  }
+  assert.equal(await take(20), false)
+  assert.equal(await take(21), ticket)
+  assert.equal(await take(21), false)
+})
+
 test('only the extension in a top-level login tab can schedule a bounded typing delay', async () => {
   const runtime = { id: 'fixture', getURL: () => pickerURL, onMessage: event() }
   const chrome = { runtime, tabs: { onRemoved: event() }, action: { onClicked: event() } }
@@ -144,7 +168,7 @@ async function picker(t, options = {}) {
     sendMessage: async () => { const clicked = state.clicked; state.clicked = false; return clicked },
   }
   const state = {
-    entry: options.entry, clicked: options.clicked === true, keyReads: 0, permissionChecks: 0,
+    entry: options.entry, clicked: options.clicked ?? false, keyReads: 0, permissionChecks: 0,
     targets: [], tabUpdates: [], injections: [], storageEvents: event(), runtime,
   }
   replaceGlobal(t, 'chrome', {
@@ -166,7 +190,10 @@ async function picker(t, options = {}) {
   replaceGlobal(t, 'document', { getElementById: element, createElement: uiElement, addEventListener() {} })
   replaceGlobal(t, 'window', { addEventListener() {} })
   replaceGlobal(t, 'navigator', { locks: { request: (_name, _options, task) => task({}) } })
-  replaceGlobal(t, 'fetch', async () => { state.keyReads++; return { ok: true, json: async () => ({ site: source.site }) } })
+  replaceGlobal(t, 'fetch', async url => {
+    state.keyReads++
+    return { ok: true, json: async () => url.endsWith('/local-login-attempt') ? { attempt: options.attempt } : { site: source.site } }
+  })
   await import(new URL('accounts.js?case=' + crypto.randomUUID(), assets))
   await nextTurn()
   return { state, element }
@@ -196,6 +223,30 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
   await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
   await nextTurn()
   assert.equal(state.targets.length, 1)
+})
+
+test('a desktop request only starts with credentials for its ticket and a current server receipt', async t => {
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
+  const { state, element } = await picker(t, { clicked: ticket, entry, attempt: 'a'.repeat(32) })
+  assert.equal(state.targets.length, 1)
+  assert.equal(state.keyReads, 1)
+  await element('choose-again').events.click({ type: 'click' })
+  assert.equal(state.targets.length, 1)
+  assert.equal(element('bound').hidden, false)
+  await assert.rejects(localVault.account('d'.repeat(32)), { code: 'login_request' })
+  const record = await localVault.account(ticket)
+  state.entry = { ...entry, loginBinding: 'd'.repeat(32) + '.' + 'c'.repeat(43) }
+  await assert.rejects(localVault.login(record, new AbortController().signal), { code: 'login_request' })
+})
+
+test('an invalidated desktop request leaves the existing session alone', async t => {
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
+  const { state, element } = await picker(t, { clicked: ticket, entry })
+  assert.equal(state.targets.length, 0)
+  assert.equal(state.keyReads, 1)
+  assert.match(element('status').textContent, /无法确认本次 GPT 登录请求/)
 })
 
 test('a background login result leaves the current tab selected until the user opens ChatGPT', async t => {

@@ -99,17 +99,29 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 	}
 }
 
-func TestGPTCredentialDeliveryChecksProfileAndUnpackedExtension(t *testing.T) {
+func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
-	for _, mode := range []string{"ok", "different profile", "different extension"} {
-		t.Run(mode, func(t *testing.T) {
+	const handoff = "chrome-extension://" + extID + "/handoff.html"
+	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+	for _, tc := range []struct {
+		name, mismatch       string
+		launch, rejectLaunch bool
+	}{
+		{name: "credential delivery"},
+		{name: "credential delivery/wrong profile", mismatch: "profile"},
+		{name: "credential delivery/wrong extension", mismatch: "extension"},
+		{name: "login launch", launch: true},
+		{name: "login launch/wrong profile", launch: true, mismatch: "profile"},
+		{name: "login launch/wrong extension", launch: true, mismatch: "extension"},
+		{name: "login launch/extension refused", launch: true, rejectLaunch: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			profileDir, ext := t.TempDir(), t.TempDir()
 			sample := localGPTCredential{RecordID: 17, Site: "https://vault.example.test", Email: "a@example.test", Password: "synthetic", TOTPSecret: "seed"}
-			var writes atomic.Int32
-			var server *httptest.Server
-			server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			var applied, closed atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/json/version" {
-					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws" + strings.TrimPrefix(server.URL, "http") + "/devtools/browser/test"})
+					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws://" + r.Host + "/devtools/browser/test"})
 					return
 				}
 				upgrader := websocket.Upgrader{}
@@ -126,38 +138,66 @@ func TestGPTCredentialDeliveryChecksProfileAndUnpackedExtension(t *testing.T) {
 					result := map[string]any{}
 					switch command.Method {
 					case "Target.createTarget":
+						if command.Params["url"] != "chrome://version/" || command.Params["background"] != true {
+							t.Error("expected the private inspection tab")
+							return
+						}
 						result["targetId"] = "temporary-tab"
+					case "Target.closeTarget":
+						if command.Params["targetId"] != "temporary-tab" {
+							t.Error("attempted to close an unrelated tab")
+							return
+						}
+						closed.Add(1)
 					case "Extensions.getExtensions":
 						path := ext
-						if mode == "different extension" {
+						if tc.mismatch == "extension" {
 							path = filepath.Join(ext, "different")
 						}
 						result["extensions"] = []map[string]string{{"id": extID, "path": path}}
+					case "Page.navigate":
+						if command.Params["url"] != handoff || tc.mismatch != "" {
+							t.Error("navigated to an unverified extension handoff")
+							return
+						}
 					case "Runtime.evaluate":
 						expr, _ := command.Params["expression"].(string)
 						if strings.Contains(expr, "profile_path") {
 							dir := profileDir
-							if mode == "different profile" {
+							if tc.mismatch == "profile" {
 								dir = filepath.Join(profileDir, "different")
 							}
 							result["result"] = map[string]any{"value": filepath.Join(dir, "Default")}
 						} else {
+							if !strings.Contains(expr, handoff) || !strings.Contains(expr, extID) {
+								t.Error("expected the handoff document to match the verified extension")
+								return
+							}
 							result["result"] = map[string]any{"objectId": "trusted-session"}
 						}
 					case "Runtime.callFunctionOn":
 						args, _ := command.Params["arguments"].([]any)
 						if len(args) != 1 || command.Params["objectId"] != "trusted-session" {
-							t.Error("missing pinned extension storage object or record")
+							t.Error("missing pinned extension storage object or handoff argument")
 							return
 						}
 						arg, _ := args[0].(map[string]any)
-						fields, _ := arg["value"].(map[string]any)
-						if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret {
-							t.Error("unexpected extension snapshot")
-							return
+						if tc.launch {
+							source, _ := command.Params["functionDeclaration"].(string)
+							if len(arg) != 1 || arg["value"] != ticket ||
+								!strings.Contains(source, "chrome.runtime.sendMessage(") || !strings.Contains(source, "'keypouch-start-login'") {
+								t.Error("expected a login message carrying only the ticket")
+								return
+							}
+						} else {
+							fields, _ := arg["value"].(map[string]any)
+							if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret {
+								t.Error("unexpected extension snapshot")
+								return
+							}
 						}
-						writes.Add(1)
-						result["result"] = map[string]any{"value": true}
+						applied.Add(1)
+						result["result"] = map[string]any{"value": !tc.rejectLaunch}
 					}
 					if conn.WriteJSON(map[string]any{"id": command.Id, "result": result}) != nil {
 						return
@@ -167,13 +207,25 @@ func TestGPTCredentialDeliveryChecksProfileAndUnpackedExtension(t *testing.T) {
 			defer server.Close()
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			err := installGPTSession(ctx, server.Listener.Addr().(*net.TCPAddr).Port, profileDir, ext, &sample)
-			if mode == "ok" {
-				if err != nil || writes.Load() != 1 {
-					t.Fatalf("verified delivery: writes=%d error=%v", writes.Load(), err)
-				}
-			} else if err == nil || writes.Load() != 0 {
-				t.Fatal("unverified target reached the write step")
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			var err error
+			if tc.launch {
+				err = launchGPTSession(ctx, port, profileDir, ext, ticket)
+			} else {
+				err = installGPTSession(ctx, port, profileDir, ext, &sample)
+			}
+			if wantErr := tc.mismatch != "" || tc.rejectLaunch; (err != nil) != wantErr {
+				t.Fatalf("handoff error = %v, expected error: %t", err, wantErr)
+			}
+			var wantApplied int32 = 1
+			if tc.mismatch != "" {
+				wantApplied = 0
+			}
+			if calls := applied.Load(); calls != wantApplied {
+				t.Fatalf("handoff calls = %d, want %d", calls, wantApplied)
+			}
+			if closed.Load() != 1 {
+				t.Fatal("expected the temporary handoff tab to be closed")
 			}
 		})
 	}
