@@ -240,11 +240,14 @@ function loginPage(request) {
     const navButtons = shown(document, 'button').filter(el => !el.closest(userContent))
     const sidebar = navButtons.find(el => /^(?:Show sidebar|打开侧边栏|開啟側邊欄)$/i.test(el.getAttribute('aria-label') || label(el)))
     const profile = navButtons.find(profileTrigger)
+    const sidebarStage = request.confirmedEmail ? 'showVerificationSidebar' : 'showSidebar'
+    const retry = guard.sidebarClicks?.[sidebarStage]
+    const sidebarReady = sidebar && (retry?.count ?? 0) < 4 && Date.now() >= (retry?.after ?? 0)
     if (!emailField && request.confirmedEmail && !guard.submitted.has('email')) {
       if (profile) {
         stage = 'settings'
-      } else if (sidebar && !guard.submitted.has('showVerificationSidebar')) {
-        stage = 'showVerificationSidebar'
+      } else if (sidebarReady) {
+        stage = sidebarStage
         button = sidebar
       }
     } else if (!emailField && !request.openedLogin && !request.switchedAccount) {
@@ -276,8 +279,8 @@ function loginPage(request) {
       } else if (profile) {
         stage = 'openAccountMenu'
         button = profile
-      } else if (sidebar && !guard.submitted.has('showSidebar')) {
-        stage = 'showSidebar'
+      } else if (sidebarReady) {
+        stage = sidebarStage
         button = sidebar
       }
     }
@@ -474,6 +477,14 @@ function loginPage(request) {
   if (!enabled(button)) return 'waiting'
   if (form && !form.checkValidity()) return 'unknown'
   if (guard.interrupted) return guard.interrupted
+  if (stage === 'showSidebar' || stage === 'showVerificationSidebar') {
+    // The button may render before its click handler is attached. Recheck
+    // the explicit "Show sidebar" control until the drawer opens.
+    const clicks = guard.sidebarClicks ??= {}
+    clicks[stage] = { count: (clicks[stage]?.count ?? 0) + 1, after: Date.now() + 1000 }
+    button.click()
+    return 'waiting'
+  }
   guard.submitted.add(stage)
   if (stage === 'openAccountMenu') {
     button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))

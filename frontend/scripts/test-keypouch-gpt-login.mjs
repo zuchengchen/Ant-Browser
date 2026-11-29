@@ -183,7 +183,9 @@ test('the configured instance uses Account switcher for the web request and leav
     const b = browser(t, { url: home })
     const main = b.page.main
     const sidebar = main.append('button', { 'aria-label': 'Show sidebar' })
+    let sidebarClicks = 0
     sidebar.onClick = () => {
+      if (++sidebarClicks === 1) return // The site rendered before hydration.
       sidebar.hidden = true
       const profile = main.append('button', { 'aria-label': 'Open profile menu', innerText: 'Current account' })
       profile.onEvent = event => {
@@ -222,6 +224,7 @@ test('the configured instance uses Account switcher for the web request and leav
       }
     }
     const outcome = await b.run(account, undefined, { useAccountSwitcher: true })
+    assert.equal(sidebarClicks, 2)
     if (scenario === 'full') {
       assert.equal(outcome.status, 'manual')
       assert.match(outcome.message, /两个 ChatGPT 账号/)
