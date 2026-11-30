@@ -22,6 +22,9 @@ const messages = {
 }
 
 const signInRedirectPages = ['https://chatgpt.com/auth/login_with', 'https://auth.openai.com/oauth/authorize']
+const loginTimeout = 90_000
+const redirectTimeout = 15_000
+const redirectRetryWindow = 120_000
 
 function result(reason) {
   const [status, message] = messages[reason]
@@ -553,6 +556,30 @@ function pause(signal, milliseconds) {
   })
 }
 
+async function waitForRedirectRetry(tabId, signal, waiting, timeout, onRedirectStalled) {
+  const expiry = AbortSignal.timeout(timeout)
+  const expire = () => waiting.abort('redirectStalled')
+  const stop = () => waiting.abort('interrupted')
+  const removed = closed => { if (closed === tabId) waiting.abort('unavailable') }
+  const activated = tab => { if (tab.tabId === tabId) stop() }
+  expiry.addEventListener('abort', expire, { once: true })
+  signal?.addEventListener('abort', stop, { once: true })
+  chrome.tabs.onRemoved.addListener(removed)
+  chrome.tabs.onActivated.addListener(activated)
+  try {
+    // Bringing the login tab forward during the pause hands it to the user.
+    if (signal?.aborted || (await chrome.tabs.get(tabId)).active) stop()
+    const retry = !waiting.signal.aborted && await onRedirectStalled(waiting.signal)
+    if (waiting.signal.aborted) return waiting.signal.reason
+    return retry ? null : 'redirectStalled'
+  } finally {
+    expiry.removeEventListener('abort', expire)
+    signal?.removeEventListener('abort', stop)
+    chrome.tabs.onRemoved.removeListener(removed)
+    chrome.tabs.onActivated.removeListener(activated)
+  }
+}
+
 // Keep the wait bound to the exact document so user input or navigation can
 // stop it immediately. The extension worker times it even when this tab is hidden.
 function waitForInput({ id, delay }) {
@@ -579,7 +606,7 @@ function waitForInput({ id, delay }) {
   })
 }
 
-export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false } = {}) {
+export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false, onRedirectStalled } = {}) {
   const email = account?.email?.trim()
   if (!Number.isInteger(tabId) || !email) return result('unavailable')
   const id = crypto.randomUUID()
@@ -595,10 +622,13 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   }
   let interrupted = false, documentId, confirmedEmail = false, currentCode
   let typing, delay = 0
-  let redirectDeadline = 0, settingsRetry = 0
+  let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
   const observe = (message, sender) => {
     if (message?.id !== id || sender.tab?.id !== tabId || sender.frameId !== 0) return
-    if (message.type === 'keypouch-login-interaction') interrupted = 'interaction'
+    if (message.type === 'keypouch-login-interaction') {
+      interrupted = 'interaction'
+      redirectPause?.abort(interrupted)
+    }
     // A form can navigate within the same document. An earlier stage's receipt
     // must never end a later field that is still waiting to submit.
     if (message.type === 'keypouch-login-submitted' && sender.documentId === documentId && submitted.has(message.stage)) {
@@ -618,8 +648,27 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   const stoppedResult = () => result(interrupted || 'interrupted')
   chrome.runtime.onMessage.addListener(observe)
   try {
-    const deadline = Date.now() + 90000
-    while (Date.now() < deadline && (!redirectDeadline || Date.now() < redirectDeadline)) {
+    let deadline = Date.now() + loginTimeout
+    while (true) {
+      if (stopped()) return stoppedResult()
+      const now = Date.now()
+      if (now >= deadline || redirectDeadline && now >= redirectDeadline) {
+        if (!redirectDeadline || !onRedirectStalled) break
+        redirectRetryUntil ||= now + redirectRetryWindow
+        if (now >= redirectRetryUntil) break
+        // Keep the same tab, document guards, and submissions across a retry.
+        // An OAuth redirect may have followed a POST and must not be reloaded.
+        redirectPause = new AbortController()
+        const reason = await waitForRedirectRetry(tabId, signal, redirectPause, redirectRetryUntil - now, onRedirectStalled)
+        redirectPause = undefined
+        if (stopped()) return stoppedResult()
+        if (reason) return result(reason)
+        const resumedAt = Date.now()
+        if (resumedAt >= redirectRetryUntil) break
+        deadline = resumedAt + loginTimeout
+        redirectDeadline = 0
+        delay = 0
+      }
       if (delay && typing) {
         // The surrounding AbortSignal lives in the extension. Ending the run
         // also cancels the document's pending timer through the existing guard.
@@ -642,7 +691,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       } else if (delay) await pause(signal, delay)
       delay = 400
       if (stopped()) return stoppedResult()
-      if (Date.now() >= deadline || redirectDeadline && Date.now() >= redirectDeadline) break
+      if (Date.now() >= deadline || redirectDeadline && Date.now() >= redirectDeadline) continue
       const tab = await chrome.tabs.get(tabId)
       const url = tab.pendingUrl || tab.url
       if (!officialTab(url)) {
@@ -651,7 +700,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       }
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
       const info = { id, redirectPages: signInRedirectPages }
-      if (redirectTab) redirectDeadline ||= Date.now() + 15000
+      if (redirectTab) redirectDeadline ||= Date.now() + redirectTimeout
       else {
         const switchedAt = submitted.get('switchAccount')
         Object.assign(info, {
@@ -681,7 +730,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         if (typing) return result('interrupted')
         // Both documents belong to the same redirect chain. No form action
         // runs in either one, even if it has inputs or a Continue button.
-        redirectDeadline ||= Date.now() + 15000
+        redirectDeadline ||= Date.now() + redirectTimeout
         continue
       }
       redirectDeadline = 0

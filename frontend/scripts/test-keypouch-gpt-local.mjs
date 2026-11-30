@@ -157,13 +157,15 @@ async function picker(t, options = {}) {
   const state = {
     entry: options.entry, clicked: options.clicked ?? false, keyReads: 0, storageReads: 0, permissionChecks: 0,
     targets: [], tabUpdates: [], injections: [], storageEvents: event(), runtime,
+    targetURL: options.targetURL || 'https://chatgpt.com/', outcome: options.outcome || 'success',
   }
   replaceGlobal(t, 'chrome', {
     runtime,
     storage: { session: { get: async () => { state.storageReads++; return { [localKey]: state.entry } } }, onChanged: state.storageEvents },
     permissions: { contains: async () => { state.permissionChecks++; return false } },
     tabs: { getCurrent: async () => ({ id: 23, windowId: 2 }),
-      get: async () => ({ id: 38, url: 'https://chatgpt.com/' }),
+      get: async () => ({ id: 38, url: state.targetURL }),
+      onRemoved: event(), onActivated: event(),
       create: async args => { state.targets.push(args); return { id: 38 } },
       update: async (...args) => state.tabUpdates.push(args),
     },
@@ -171,7 +173,7 @@ async function picker(t, options = {}) {
       const [action] = args
       state.injections.push(action)
       if (!action.stage && !action.end && options.hold) await options.hold
-      return [{ frameId: 0, documentId: 'fixture-document', result: action.end ? 'ended' : (options.outcome || 'success') }]
+      return [{ frameId: 0, documentId: 'fixture-document', result: action.end ? 'ended' : state.outcome }]
     } },
   })
   replaceGlobal(t, 'document', { getElementById: element, createElement: uiElement, addEventListener() {} })
@@ -251,6 +253,34 @@ test('a background login result leaves the current tab selected until the user o
   assert.deepEqual(state.tabUpdates, [])
   await element('show-gpt').events.click()
   assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
+})
+
+test('the picker offers a same-tab retry without consuming the KeyPouch request twice', async t => {
+  let now = 0
+  t.mock.method(Date, 'now', () => now)
+  t.mock.method(globalThis, 'setTimeout', (fn, delay) => { now += delay; return setImmediate(fn) })
+  t.mock.method(globalThis, 'clearTimeout', clearImmediate)
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
+  const { state, element, accounts } = await picker(t, {
+    requestPage: true, attempt: 'a'.repeat(32),
+    targetURL: 'https://auth.openai.com/oauth/authorize', outcome: 'signInRedirect',
+  })
+  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
+  for (let turn = 0; element('retry-redirect').hidden && turn < 50; turn++) await nextTurn()
+  assert.equal(element('retry-redirect').hidden, false)
+  assert.equal(element('show-gpt').hidden, false)
+  assert.match(element('status').textContent, /登录跳转未完成/)
+  assert.deepEqual(state.tabUpdates, [])
+  state.targetURL = 'https://chatgpt.com/settings/account'
+  state.outcome = 'success'
+  element('retry-redirect').events.click()
+  await nextTurn()
+  assert.equal(element('retry-redirect').hidden, true)
+  assert.equal(element('status').textContent, '已确认此实例登录的是所选 ChatGPT 账号。')
+  assert.equal(state.targets.length, 1)
+  assert.equal(state.keyReads, 1)
+  assert.deepEqual(state.tabUpdates, [])
 })
 
 test('an unsynced toolbar action keeps the existing KeyPouch connection flow', async t => {

@@ -72,6 +72,15 @@ class TestInputEvent extends Event {
   }
 }
 
+function tabEvent() {
+  const listeners = new Set()
+  return {
+    addListener: listener => listeners.add(listener),
+    removeListener: listener => listeners.delete(listener),
+    emit(...args) { for (const listener of listeners) listener(...args) },
+  }
+}
+
 // Chrome creates a fresh isolated world on navigation, rejects dead document
 // IDs and serializes the injected function without the extension's closures.
 function browser(t, spec) {
@@ -99,6 +108,8 @@ function browser(t, spec) {
       },
     },
     tabs: {
+      onRemoved: tabEvent(),
+      onActivated: tabEvent(),
       get: async id => {
         assert.equal(id, tabId)
         page.onTabPoll?.(page)
@@ -185,6 +196,8 @@ function browser(t, spec) {
   navigate(spec)
   return {
     get page() { return page }, urls, clicks, edits, delays, workerDelays, calls, controller, navigate,
+    activate: () => endpoint.tabs.onActivated.emit({ tabId }),
+    close: () => endpoint.tabs.onRemoved.emit(tabId),
     run: (selected = account, getCurrentCode, options) => loginToChatGPT(tabId, selected, controller.signal, getCurrentCode, options),
   }
 }
@@ -335,6 +348,54 @@ test('redirects reached without a prior email share one timeout and ignore actio
   assert.deepEqual(b.clicks, [])
   assert.deepEqual(b.edits, [])
   assert.ok(!b.calls.some(call => call.stage || call.value || call.hasEmail))
+})
+
+test('an explicit redirect retry continues late navigation with the same account and submission state', async t => {
+  const b = browser(t, { kind: 'email', next: { url: authorize, hidden: true } })
+  const outcome = await b.run(account, undefined, { onRedirectStalled: async signal => {
+    assert.equal(signal.aborted, false)
+    assert.deepEqual(b.clicks.map(click => click.kind), ['email'])
+    b.navigate({ kind: 'totp', text: 'Check your authenticator app', next: verified })
+    return true
+  } })
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.verdict, 'success')
+  assert.deepEqual(b.clicks.map(click => click.kind), ['email', 'totp'])
+  assert.equal(b.urls.filter(url => url === authorize).length, 1)
+  assert.ok(!b.calls.some(call => call.url === authorize && (call.stage || call.hasEmail)))
+})
+
+test('a redirect retry never resends a password when the previous form returns', async t => {
+  const next = { kind: 'password', text: email, next: { url: authorize, hidden: true } }
+  const b = browser(t, next)
+  const outcome = await b.run(account, undefined, { onRedirectStalled: async () => {
+    b.navigate(next)
+    return true
+  } })
+  assert.equal(outcome.status, 'manual')
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
+})
+
+test('a paused redirect ends on manual takeover, tab closure, cancellation or expiry', async t => {
+  for (const [action, expected] of [
+    [b => b.activate(), /已停止自动填写/],
+    [b => b.close(), /无法访问此次登录的标签页/],
+    [b => b.controller.abort(), /已停止自动填写/],
+    [b => b.page.callbacks.pointerdown({ isTrusted: true }), /登录页面收到了输入或点击/],
+    [(_b, expiry) => expiry.abort(), /登录跳转未完成/],
+  ]) {
+    const expiry = new AbortController()
+    t.mock.method(AbortSignal, 'timeout', () => expiry.signal)
+    const b = browser(t, { url: authorize, hidden: true })
+    const outcome = await b.run(account, undefined, { onRedirectStalled: signal => new Promise(resolve => {
+      signal.addEventListener('abort', () => resolve(false), { once: true })
+      action(b, expiry)
+    }) })
+    assert.match(outcome.message, expected)
+    assert.deepEqual(b.clicks, [])
+    assert.deepEqual(b.edits, [])
+    t.mock.restoreAll()
+  }
 })
 
 test('a challenge or trusted user interaction stops the read-only redirects', async t => {

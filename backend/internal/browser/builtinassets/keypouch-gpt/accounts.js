@@ -13,6 +13,7 @@ let searchTimer
 let reading
 let login
 let targetTabId
+let retryRedirect
 let useWebSession = false
 let pairingVault
 let requestUsed = false
@@ -189,6 +190,25 @@ export function startRequestedLogin(ticket, entry) {
   })
 }
 
+function waitForRedirectRetry(signal) {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve(false)
+    const button = el('retry-redirect')
+    const finish = retry => {
+      signal.removeEventListener('abort', stop)
+      retryRedirect = undefined
+      button.hidden = true
+      if (retry) showSection('login', '正在检查原登录标签页…')
+      resolve(retry)
+    }
+    const stop = () => finish(false)
+    signal.addEventListener('abort', stop, { once: true })
+    retryRedirect = () => finish(true)
+    button.hidden = false
+    showSection('login', '登录跳转未完成。可以继续自动登录，或查看原标签页手动完成。')
+  })
+}
+
 async function startLogin(record, vault, onStarted) {
   if (login) return
   const local = requestPage || vault === localVault
@@ -233,7 +253,10 @@ async function startLogin(record, vault, onStarted) {
         if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
         return { value: code, expires }
       } : undefined
-      const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, requestPage ? { useAccountSwitcher: true } : undefined)
+      const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, {
+        useAccountSwitcher: requestPage,
+        onRedirectStalled: waitForRedirectRetry,
+      })
       if (signal.aborted) return
       const needsAttention = result.status === 'failed' || result.status === 'mismatch'
       let message = result.message
@@ -326,6 +349,7 @@ el('cancel').addEventListener('click', () => {
   el('cancel').hidden = true
   showSection('login', '已停止自动填写。')
 })
+el('retry-redirect').addEventListener('click', () => retryRedirect?.())
 el('show-gpt').addEventListener('click', async () => {
   try { await chrome.tabs.update(targetTabId, { active: true }) }
   catch {
