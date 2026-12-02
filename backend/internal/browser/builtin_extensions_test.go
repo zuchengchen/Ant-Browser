@@ -110,6 +110,10 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err != nil || !mofa.Enabled || !mofa.DefaultInstall || mofa.Name != "导入到 MOFA" {
 		t.Fatalf("unexpected built-in MOFA extension: %+v, %v", mofa, err)
 	}
+	apiKeys, err := dao.Get(OpenAIAPIKeysExtensionID)
+	if err != nil || !apiKeys.Enabled || !apiKeys.DefaultInstall || apiKeys.Name != "OpenAI API Keys" {
+		t.Fatalf("unexpected built-in OpenAI API Keys extension: %+v, %v", apiKeys, err)
+	}
 	check := func(profile string, want ...string) {
 		t.Helper()
 		got := m.ProfileExtensionLoadPaths(&Profile{ProfileId: profile})
@@ -119,7 +123,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 			t.Fatalf("%s loads %v, want %v", profile, got, want)
 		}
 	}
-	check("inherit", gpt.InstallDir, mofa.InstallDir)
+	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir)
 	check("empty")
 	if _, err := dao.SetProfileSettings("explicit", []string{KeyPouchGPTExtensionID}, true); err != nil {
 		t.Fatal(err)
@@ -130,14 +134,18 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir)
+	check("inherit", mofa.InstallDir, apiKeys.InstallDir)
 	check("explicit", gpt.InstallDir)
 	if err := dao.SetEnabled(KeyPouchGPTExtensionID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.SetDefaultInstall(OpenAIAPIKeysExtensionID, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
+	check("inherit", mofa.InstallDir)
 	check("explicit")
 }
 

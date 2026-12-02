@@ -255,6 +255,8 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 	if err := app.browserMgr.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
+	const openAIAPIKeysRuntimeID = "cdmldahfpgbmboikkbdkiohcgmohcmhf"
+	openAIAPIKeysDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.OpenAIAPIKeysExtensionID))
 	originalFinder := findBrowserUserDataProcesses
 	findBrowserUserDataProcesses = func(string) ([]browserUserDataProcess, error) { return nil, nil }
 	t.Cleanup(func() { findBrowserUserDataProcesses = originalFinder })
@@ -283,11 +285,27 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		if !slices.Contains(plan.args, wantLang) {
 			t.Fatal("first launch omitted the configured language flag", wantLang)
 		}
+		wantInstalled := id == "target"
+		if slices.Contains(plan.extensionPaths, openAIAPIKeysDir) != wantInstalled {
+			t.Fatalf("unexpected OpenAI API Keys selection for %s: %v", id, plan.extensionPaths)
+		}
 		prefs := readPasswordTestPreferences(t, filepath.Join(plan.userDataDir, "Default", "Preferences"))
 		_, initialized := prefs["ant_gpt_toolbar_pin_default"]
 		_, mofaInitialized := prefs["ant_mofa_toolbar_pin_default"]
-		if initialized != (id == "target") || mofaInitialized != initialized {
+		_, openAIAPIKeysInitialized := prefs["ant_openai_api_keys_toolbar_pin_default"]
+		if initialized != wantInstalled || mofaInitialized != initialized || openAIAPIKeysInitialized != initialized {
 			t.Fatal("start plan did not honor the saved extension selection")
+		}
+		var extensions struct {
+			Pins []string `json:"pinned_extensions"`
+		}
+		if value, ok := prefs["extensions"]; ok {
+			if err := json.Unmarshal(value, &extensions); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if slices.Contains(extensions.Pins, openAIAPIKeysRuntimeID) != wantInstalled {
+			t.Fatalf("unexpected OpenAI API Keys toolbar pin for %s: %v", id, extensions.Pins)
 		}
 		if _, err := os.Stat(filepath.Join(plan.userDataDir, "First Run")); (err == nil) != initialized {
 			t.Fatal("start plan did not protect the selected extension from Chromium's first-run importer")

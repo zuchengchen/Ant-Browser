@@ -22,6 +22,11 @@ func (a *App) prepareMofaToolbarPin(userDataDir string, args, extensionPaths []s
 	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, mofaExtensionDirectory, "ant_mofa_toolbar_pin_default")
 }
 
+func (a *App) prepareOpenAIAPIKeysToolbarPin(userDataDir string, args, extensionPaths []string) error {
+	directory := filepath.Join("extensions", browser.OpenAIAPIKeysExtensionID)
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_openai_api_keys_toolbar_pin_default")
+}
+
 func (a *App) prepareBuiltinToolbarPin(userDataDir string, args, extensionPaths []string, directory, marker string) error {
 	builtin := a.resolveAppPath(filepath.Join("data", directory))
 	for _, path := range extensionPaths {

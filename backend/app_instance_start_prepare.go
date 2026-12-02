@@ -193,6 +193,11 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
 		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
 	}
+	if err := a.prepareOpenAIAPIKeysToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
+		warning := "未能设置「OpenAI API Keys」的默认工具栏位置，可在扩展菜单中手动固定"
+		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
+		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
+	}
 
 	return &browserStartPlan{
 		profile:              profile,
