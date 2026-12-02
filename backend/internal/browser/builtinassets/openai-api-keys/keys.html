@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>OpenAI API Keys · Ant Browser</title>
+  <link rel="stylesheet" href="keys.css">
+  <script type="module" src="keys.js"></script>
+</head>
+<body>
+  <main>
+    <h1>OpenAI API Keys</h1>
+    <p class="description">依次创建 50 个 Key，名称和项目沿用页面默认值，有效期 1 天。</p>
+
+    <div class="actions">
+      <button id="start" class="primary" type="button" disabled>创建 50 个 Key</button>
+      <button id="resume" class="primary" type="button" hidden>继续创建</button>
+      <button id="finish" type="button" hidden>结束本批</button>
+    </div>
+    <p id="status" role="status">正在读取保存的结果…</p>
+
+    <section id="results" hidden>
+      <div class="result-heading">
+        <label for="keys">已保存的 Key</label>
+        <div class="actions">
+          <button id="copy" type="button" disabled>复制全部</button>
+          <button id="download" type="button" disabled>另存为 TXT</button>
+        </div>
+      </div>
+      <textarea id="keys" rows="8" dir="ltr" readonly spellcheck="false" autocomplete="off" translate="no"></textarea>
+      <p id="notice" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

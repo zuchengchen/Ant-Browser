@@ -1,0 +1,143 @@
+:root {
+  color-scheme: light dark;
+  font: 16px/1.55 Inter, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif;
+  --page: #f8fafc;
+  --surface: #fff;
+  --ink: #1e293b;
+  --subtle: #526174;
+  --line: #d3dbe4;
+  --accent: #244e48;
+  --hover: #edf5f3;
+  --error: #a13a32;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --page: #171b20;
+    --surface: #20262c;
+    --ink: #e8edf2;
+    --subtle: #afbac4;
+    --line: #414a54;
+    --accent: #9bcebd;
+    --hover: #283b36;
+    --error: #f4a7a0;
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body {
+  margin: 0;
+  background: var(--page);
+  color: var(--ink);
+}
+
+main {
+  max-width: 42rem;
+  margin: 0 auto;
+  padding: clamp(1.5rem, 8vh, 5rem) clamp(1rem, 4vw, 1.25rem) 2rem;
+}
+
+h1 {
+  margin: 0;
+  font-size: clamp(1.75rem, 4vw, 2.25rem);
+  line-height: 1.25;
+}
+
+p {
+  margin: 0;
+  color: var(--subtle);
+  overflow-wrap: anywhere;
+}
+
+.description {
+  margin: 0.6rem 0 1.25rem;
+}
+
+.actions,
+.result-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+button {
+  padding: 0.45rem 0.85rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+}
+
+button:enabled:hover {
+  border-color: var(--accent);
+  background: var(--hover);
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--surface);
+}
+
+button.primary:enabled:hover {
+  background: color-mix(in srgb, var(--accent) 85%, var(--ink));
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+:focus-visible {
+  outline: 3px solid var(--accent);
+  outline-offset: 3px;
+}
+
+#status:not(:empty),
+#notice:not(:empty) {
+  margin-top: 0.65rem;
+}
+
+[data-tone="error"] {
+  color: var(--error);
+}
+
+#results {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--line);
+}
+
+.result-heading {
+  justify-content: space-between;
+  margin-bottom: 0.65rem;
+}
+
+label {
+  font-weight: 600;
+}
+
+textarea {
+  display: block;
+  width: 100%;
+  min-height: 5rem;
+  padding: 0.65rem 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 0.45rem;
+  background: var(--surface);
+  color: var(--ink);
+  font: 0.875rem/1.65 ui-monospace, monospace;
+  white-space: pre;
+  overflow-x: auto;
+  resize: vertical;
+}

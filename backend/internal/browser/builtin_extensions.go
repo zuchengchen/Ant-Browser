@@ -112,6 +112,7 @@ var builtinExtensionSpecs = []builtinExtensionSpec{
 	{ID: "ababababcdcdcdefefefefghghghgh", Dir: "iso-pro"},
 	{ID: KeyPouchGPTExtensionID, Dir: "keypouch-gpt", DefaultInstall: true},
 	{ID: MofaImportExtensionID, Dir: "mofa-import", DefaultInstall: true},
+	{ID: "jdmhgghofocpcolbgbiooahllecnfmcg", Dir: "openai-api-keys"},
 }
 
 // NormalizeCatalogExtensionID also recognizes Ant's older built-in catalog
