@@ -346,6 +346,11 @@ function loginPage(request) {
     stage = 'usePassword'
     button = passwordOption
   } else if (!chat && (/email[-_/]?(?:verification|otp)|verify[-_]?email|sms/.test(here.pathname) || /check your (?:email|inbox)|(?:code|message).{0,40}(?:sent|emailed)|(?:send|sent|emailed).{0,45}code|text message|SMS code|邮箱验证码|邮件.{0,20}验证码|短信验证码/i.test(text))) {
+    // The email code form can render before Continue with password is ready.
+    if (request.offerPassword && /^\/email-verification\/?$/.test(here.pathname)) {
+      guard.passwordOptionDeadline ??= Date.now() + 6000
+      if (Date.now() < guard.passwordOptionDeadline) return 'waiting'
+    }
     return 'emailCode'
   } else if (!chat && code) {
     if (!authenticator.test(text) && !/\/mfa\/totp(?:\/|$)/i.test(here.pathname)) return 'external'

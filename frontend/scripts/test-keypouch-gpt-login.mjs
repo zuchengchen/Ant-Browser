@@ -474,6 +474,47 @@ test('a paired account requests a fresh code only for its authenticator challeng
   assert.equal(requests, 1)
 })
 
+test('email verification waits for a late password link, then continues through password and TOTP', async t => {
+  const verificationURL = auth + '/email-verification?auth_page=fixture'
+  const passwordURL = auth + '/log-in/password?auth_page=fixture'
+  let polls = 0, selections = 0
+  const b = browser(t, {
+    kind: 'totp', url: verificationURL, text: 'Check your inbox for the code',
+    onTabPoll: ({ main }) => {
+      if (++polls !== 3) return
+      main.append('a', { innerText: 'Continue with password', href: passwordURL }).onClick = () => {
+        selections++
+        b.navigate({ kind: 'password', url: passwordURL, text: email, next: {
+          kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: verified,
+        } })
+      }
+    },
+  })
+  const outcome = await b.run({ email, password }, async () => {
+    assert.equal(b.page.url, auth + '/mfa/totp')
+    return { value: '046128', expires: Date.now() + 30000 }
+  })
+  assert.equal(outcome.status, 'success')
+  assert.equal(selections, 1)
+  assert.deepEqual(b.clicks.map(click => click.value), [password, '046128'])
+  assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
+})
+
+test('email verification after submitting a password stays manual even if the password link is present', async t => {
+  const b = browser(t, { kind: 'password', text: email, next: {
+    kind: 'totp', url: auth + '/email-verification?auth_page=fixture', text: 'Check your inbox for the code',
+    onTabPoll: ({ main }) => {
+      if (main.querySelector('a')) return
+      main.append('a', { innerText: 'Continue with password', href: auth + '/log-in/password' }).onClick = () => {
+        assert.fail('restarted password login after submission')
+      }
+    },
+  } })
+  const outcome = await b.run()
+  assert.match(outcome.message, /完成邮箱或短信验证/)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
+})
+
 test('one normal email, password and authenticator submission, then verify the visible settings email', async t => {
   const b = browser(t, { kind: 'email', url: auth + '/log-in-or-create-account', next: {
     kind: 'password', text: email, next: { kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: verified },
