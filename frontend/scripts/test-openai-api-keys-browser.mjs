@@ -13,7 +13,7 @@ const extensionPath = fileURLToPath(new URL('../../backend/internal/browser/buil
 const origin = 'https://platform.openai.com'
 const fixtureKey = (attempt) => 'sk-proj-fixture-' + String(attempt).padStart(3, '0') + '-' + 'a'.repeat(64)
 
-function fixturePage() {
+function fixturePage(narrow) {
   let attempt = 0
   const open = document.querySelector('#open')
   const dialog = document.querySelector('#dialog')
@@ -23,10 +23,24 @@ function fixturePage() {
     body: JSON.stringify(data),
   })
 
+  if (narrow) {
+    const menu = document.querySelector('#key-actions')
+    const toggle = document.querySelector('#key-actions-trigger')
+    toggle.onpointerdown = event => {
+      if (event.button !== 0 || event.ctrlKey) return
+      menu.hidden = false
+      toggle.setAttribute('aria-expanded', 'true')
+    }
+  }
+
   open.onclick = () => {
+    if (narrow) {
+      document.querySelector('#key-actions').hidden = true
+      document.querySelector('#key-actions-trigger').setAttribute('aria-expanded', 'false')
+    }
     attempt += 1
     dialog.hidden = false
-    const initialExpiration = attempt % 2 === 0 ? '7 days' : '1 day'
+    const initialExpiration = narrow ? 'Select an expiration' : (attempt % 2 === 0 ? '7 days' : '1 day')
     const initialName = attempt % 3 === 0 ? 'My Test Key' : ''
     dialog.innerHTML = `
       <h2>Create new secret key</h2>
@@ -39,8 +53,9 @@ function fixturePage() {
           aria-controls="expiration-options" aria-expanded="false">
         <input class="sr-only" id="project-key-expiration" aria-hidden="true"
             readonly tabindex="-1" value="${initialExpiration}">
+        ${narrow ? '<span class="sr-only">Expiration</span>' : ''}
         <span id="expiration-label">${initialExpiration}</span>
-        <span class="sr-only">Expiration</span>
+        ${narrow ? '' : '<span class="sr-only">Expiration</span>'}
       </span>
       <button id="submit" type="button">Create secret key</button>`
     const field = (id) => dialog.querySelector('#' + id)
@@ -48,9 +63,16 @@ function fixturePage() {
     const edits = { name: 0, project: 0 }
     field('name').oninput = () => edits.name++
     field('project').onclick = () => edits.project++
-    expiration.onclick = () => {
+    const openExpiration = () => {
       popup.hidden = false
       expiration.setAttribute('aria-expanded', 'true')
+    }
+    if (narrow) {
+      expiration.onpointerdown = event => {
+        if (event.button === 0 && !event.ctrlKey) openExpiration()
+      }
+    } else {
+      expiration.onclick = openExpiration
     }
     for (const option of popup.querySelectorAll('[role="option"]')) {
       option.onclick = () => {
@@ -81,19 +103,27 @@ function fixturePage() {
   }
 }
 
-const html = Buffer.from(`<!doctype html><html lang="en"><meta charset="utf-8">
+function fixtureHTML(narrow) {
+  const createAction = narrow ? `
+  <button id="key-actions-trigger" aria-label="API key actions" aria-haspopup="menu"
+      aria-controls="key-actions" aria-expanded="false">…</button>
+  <div id="key-actions" role="menu" hidden>
+    <div id="open" role="menuitem" tabindex="-1">Create new secret key</div>
+  </div>` : '<button id="open">Create new secret key</button>'
+  return Buffer.from(`<!doctype html><html lang="en"><meta charset="utf-8">
   <title>API keys</title>
   <style>
     .sr-only { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
     #expiration { display: inline-block; padding: 8px; cursor: pointer }
   </style>
   <body><h1>API keys</h1>
-  <button id="open">Create new secret key</button>
+  ${createAction}
   <div id="dialog" role="dialog" aria-modal="true" hidden></div>
   <div id="expiration-options" role="dialog" hidden>
     <button role="option">1 day</button><button role="option">7 days</button>
   </div>
-  <script>(${fixturePage.toString()})()</script></body></html>`).toString('base64')
+  <script>(${fixturePage.toString()})(${narrow})</script></body></html>`).toString('base64')
+}
 
 function devTools(browser, onEvent) {
   let serial = 0
@@ -142,8 +172,9 @@ async function waitFor(check, message, signal, timeout) {
   assert.fail(message)
 }
 
-async function withFixture(t, failAt, check) {
+async function withFixture(t, { failAt = 0, narrow = false }, check) {
   const data = await mkdtemp(join(tmpdir(), 'ant-api-keys-browser-'))
+  const html = fixtureHTML(narrow)
   let browser
   let exited
   let send
@@ -295,7 +326,7 @@ async function withFixture(t, failAt, check) {
 const unavailable = spawnSync(chromeBinary, ['--version'], { stdio: 'ignore', timeout: 5000 }).status !== 0
 
 test('Chromium saves fifty 1-day keys in sequence, reloads them after restart and copies or exports them', { skip: unavailable, timeout: 60_000 }, async (t) => {
-  await withFixture(t, 0, async ({ page, send, extensionOrigin, wait, restart, download, counts }) => {
+  await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, restart, download, counts }) => {
     await wait(async () => {
       const state = await page.evaluate(`({
         tone: document.querySelector('#status')?.dataset.tone,
@@ -321,8 +352,8 @@ test('Chromium saves fifty 1-day keys in sequence, reloads them after restart an
   })
 })
 
-test('Chromium stops after a failed submission and keeps the preceding keys', { skip: unavailable, timeout: 60_000 }, async (t) => {
-  await withFixture(t, 4, async ({ page, wait, reopen, counts }) => {
+test('Chromium uses the narrow layout controls and keeps the keys preceding a failed submission', { skip: unavailable, timeout: 60_000 }, async (t) => {
+  await withFixture(t, { failAt: 4, narrow: true }, async ({ page, wait, reopen, counts }) => {
     await wait(() => page.evaluate('document.querySelector("#status")?.dataset.tone === "error"'), 'Submission failure was not reported', 45_000)
     assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
     const expected = Array.from({ length: 3 }, (_, index) => fixtureKey(index + 1)).join('\n')

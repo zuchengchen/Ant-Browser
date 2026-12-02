@@ -33,6 +33,29 @@ export async function platformStep(step, value) {
     });
   }
 
+  function pointerEvent(element, type) {
+    const {left, top, width, height} = element.getBoundingClientRect();
+    element.dispatchEvent(new PointerEvent(type, {
+      bubbles: true, cancelable: true, pointerType: 'mouse', isPrimary: true,
+      pointerId: 1, button: 0, buttons: type === 'pointerdown' ? 1 : 0,
+      clientX: left + width / 2, clientY: top + height / 2,
+    }));
+  }
+
+  async function openPopup(trigger) {
+    if (trigger.getAttribute('aria-expanded') === 'true') return;
+    const settle = () => new Promise(resolve => setTimeout(resolve, 100));
+    pointerEvent(trigger, 'pointerdown');
+    await settle();
+    if (trigger.getAttribute('aria-expanded') !== 'true') trigger.click();
+    await settle();
+    if (trigger.getAttribute('aria-expanded') === 'true') return;
+    trigger.focus();
+    trigger.dispatchEvent(new KeyboardEvent('keydown', {
+      key: ' ', code: 'Space', bubbles: true, cancelable: true,
+    }));
+  }
+
   async function waitFor(read, message, milliseconds = 15000) {
     const deadline = performance.now() + milliseconds;
     do {
@@ -59,9 +82,11 @@ export async function platformStep(step, value) {
   }
 
   async function selectOneDay(form) {
-    const field = expiration(form);
     const message = '无法确认有效期为 1 day。';
-    if (!enabled(field)) throw new PageError(message);
+    const field = await waitFor(() => {
+      const current = expiration(form);
+      return enabled(current) && current;
+    }, message, 5000);
     if (expiresAfterOneDay(field)) return;
 
     if (field.matches('select')) {
@@ -71,12 +96,15 @@ export async function platformStep(step, value) {
       field.dispatchEvent(new Event('input', {bubbles: true}));
       field.dispatchEvent(new Event('change', {bubbles: true}));
     } else {
-      if (field.getAttribute('aria-expanded') !== 'true') field.click();
+      await openPopup(field);
       const option = await waitFor(() => {
+        if (field.getAttribute('aria-expanded') !== 'true') return;
         const menu = document.getElementById(field.getAttribute('aria-controls'));
         return visible(menu) && button(menu, oneDay);
       }, message, 5000);
-      option.click();
+      pointerEvent(option, 'pointerup');
+      await new Promise(resolve => setTimeout(resolve, 100));
+      if (field.getAttribute('aria-expanded') === 'true' && option.isConnected) option.click();
     }
     await waitFor(() => expiresAfterOneDay(expiration(form)), message, 5000);
   }
@@ -113,11 +141,23 @@ export async function platformStep(step, value) {
     if (step === 'prepare') {
       let form = dialog(create);
       if (!form) {
+        const missingEntry = '找不到创建 Key 入口，请检查登录状态或项目权限。';
         const open = await waitFor(() => {
           if (dialogs().length) throw new PageError('请先处理 API Keys 页面上已打开的弹窗。');
-          return button(document, create);
-        }, '找不到创建 Key 入口，请检查登录状态或项目权限。');
-        open.click();
+          return button(document, create) || button(document, /^api key actions$/i);
+        }, missingEntry);
+        if (open.matches('[aria-haspopup="menu"]')) {
+          await openPopup(open);
+          const item = await waitFor(() => {
+            const menu = document.getElementById(open.getAttribute('aria-controls'));
+            const scope = visible(menu) ? menu : document;
+            return Array.from(scope.querySelectorAll('[role="menuitem"]'))
+              .find(element => enabled(element) && create.test(label(element)));
+          }, missingEntry);
+          item.click();
+        } else {
+          open.click();
+        }
         form = await waitFor(() => dialog(create), '创建 Key 表单未打开。');
       }
       await selectOneDay(form);
