@@ -2,6 +2,7 @@
 import { BrowserOpenURL } from '../../../../wailsjs/runtime/runtime'
 import { Button, FormItem, Input, Modal, Select, toast } from '../../../../shared/components'
 import { browserProxyCoreDownloadInfo, browserProxyCoreOpenLocal } from '../../api'
+import { proxyDownloadTargetPrefix } from '../../api/runtime'
 import type { ProxyCoreDownloadInfoResult, ProxyCoreDownloadProgress, ProxyCoreStatusResult } from '../../types'
 
 interface ProxyCoreDownloadModalProps {
@@ -40,6 +41,7 @@ export function ProxyCoreDownloadModal({
   onStart,
 }: ProxyCoreDownloadModalProps) {
   const downloading = !!progress && !['done', 'error'].includes(progress.phase)
+  const selectedNode = downloadProxy.startsWith(proxyDownloadTargetPrefix) ? downloadProxy : ''
   const [manualInfo, setManualInfo] = useState<ProxyCoreDownloadInfoResult | null>(null)
   const [manualLoading, setManualLoading] = useState(false)
 
@@ -156,16 +158,19 @@ export function ProxyCoreDownloadModal({
         <FormItem label="下载代理（可选）">
           <div className="space-y-2">
             <Select
-              value={proxyOptions.some(option => option.value === downloadProxy) ? downloadProxy : ''}
+              value={selectedNode}
               onChange={e => onDownloadProxyChange(e.target.value)}
               disabled={downloading}
               options={[
                 { value: '', label: proxyOptions.length > 0 ? '直连（不使用代理）' : '直连（暂无可用节点）' },
                 ...proxyOptions,
+                ...(selectedNode && !proxyOptions.some(option => option.value === selectedNode)
+                  ? [{ value: selectedNode, label: '当前节点（暂无测速结果）' }]
+                  : []),
               ]}
             />
             <Input
-              value={downloadProxy}
+              value={selectedNode ? '' : downloadProxy}
               onChange={e => onDownloadProxyChange(e.target.value)}
               disabled={downloading}
               placeholder="或手动输入，如 socks5://127.0.0.1:7890"

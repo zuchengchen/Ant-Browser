@@ -1,5 +1,5 @@
 ﻿; Ant Browser NSIS Installer Script
-; Usage: makensis /DVERSION=1.9.1 /DSTAGINGDIR=C:\path\to\staging installer.nsi
+; Usage: makensis /DVERSION=1.9.8 /DSTAGINGDIR=C:\path\to\staging installer.nsi
 
 Unicode True
 !ifdef BESTCOMPRESSION
@@ -9,7 +9,7 @@ Unicode True
 !endif
 
 !ifndef VERSION
-  !define VERSION "1.9.1"
+  !define VERSION "1.9.8"
 !endif
 !ifndef STAGINGDIR
   !define STAGINGDIR "..\publish\staging"
@@ -97,13 +97,15 @@ retry_powershell:
     Goto done
   ${EndIf}
 
-  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到安装目录中仍有运行进程。$\r$\n$\r$\n目录：$INSTDIR$\r$\n$\r$\n请先从窗口或托盘菜单正常退出应用，再点击“重试”重新检查；点击“取消”将终止本次安装。" IDRETRY retry_powershell IDCANCEL install_abort
+  MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "检测到安装目录中仍有运行进程。$\r$\n$\r$\n目录：$INSTDIR$\r$\n$\r$\n请先从窗口或托盘菜单正常退出应用，再点击“重试”重新检查；点击“取消”将终止本次安装。" /SD IDCANCEL IDRETRY retry_powershell IDCANCEL install_abort
 
 install_abort:
+  SetErrorLevel 1
   Abort "安装已取消：安装目录中的旧进程仍未退出。"
 
 fallback_taskkill:
-  MessageBox MB_OK|MB_ICONSTOP "无法安全检查安装目录中的运行进程。为避免强制中断，安装已取消。"
+  MessageBox MB_OK|MB_ICONSTOP "无法安全检查安装目录中的运行进程。为避免强制中断，安装已取消。" /SD IDOK
+  SetErrorLevel 1
   Abort "安装已取消：无法安全检查安装目录中的运行进程。"
 
 done:
@@ -183,7 +185,8 @@ legacy_use_current_install:
   Goto legacy_done
 
 legacy_failed:
-  MessageBox MB_ICONSTOP|MB_OK "Could not preserve the legacy backup credentials. Installation is cancelled to prevent OpenList / S3 Token loss."
+  MessageBox MB_ICONSTOP|MB_OK "Could not preserve the legacy backup credentials. Installation is cancelled to prevent OpenList / S3 Token loss." /SD IDOK
+  SetErrorLevel 1
   Abort "Installation cancelled: legacy backup credential migration failed."
 
 legacy_done:

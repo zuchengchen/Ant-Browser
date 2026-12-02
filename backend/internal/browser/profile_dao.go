@@ -15,6 +15,8 @@ type ProfileDAO interface {
 	ListDeleted() ([]*Profile, error)
 	GetById(profileId string) (*Profile, error)
 	Upsert(profile *Profile) error
+	// UpsertMany saves a batch atomically and updates the supplied profiles after committing.
+	UpsertMany(profiles []*Profile) error
 	Delete(profileId string) error
 	SoftDelete(profileId string, deletedAt string) error
 	Restore(profileId string) error
@@ -134,6 +136,39 @@ func (d *SQLiteProfileDAO) Upsert(profile *Profile) error {
 	return d.saveProfile(profile, nil)
 }
 
+// UpsertMany commits every profile and its group memberships in one transaction.
+func (d *SQLiteProfileDAO) UpsertMany(profiles []*Profile) error {
+	if len(profiles) == 0 {
+		return nil
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return fmt.Errorf("开启实例配置写入事务失败: %w", err)
+	}
+	defer tx.Rollback()
+
+	saved := make([]Profile, len(profiles))
+	for i, profile := range profiles {
+		if profile == nil {
+			continue
+		}
+		saved[i] = *profile
+		saved[i].CoreId = normalizeProfileCoreID(saved[i].CoreId)
+		if err := writeProfileInTx(tx, &saved[i], nil); err != nil {
+			return fmt.Errorf("保存实例 %q 失败: %w", profile.ProfileId, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("提交实例配置写入事务失败: %w", err)
+	}
+	for i, profile := range profiles {
+		if profile != nil {
+			*profile = saved[i]
+		}
+	}
+	return nil
+}
+
 var ErrBoundProfileConflict = errors.New("目标实例已存在或同名实例发生变更")
 
 // The user may have changed the local catalog since the initial KeyPouch
@@ -159,14 +194,28 @@ func checkNewBoundProfile(tx *sql.Tx, profile *Profile) error {
 // A named root is supplied only for a new bound copy. Resolve it inside the
 // insert transaction so a concurrent rename or failed copy cannot misclassify it.
 func (d *SQLiteProfileDAO) saveProfile(profile *Profile, newRootGroup *string) error {
+	if profile == nil {
+		return errors.New("保存实例配置失败：实例为空")
+	}
 	tx, err := d.db.Begin()
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
 	next := *profile
+	if err := writeProfileInTx(tx, &next, newRootGroup); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	*profile = next
+	return nil
+}
+
+func writeProfileInTx(tx *sql.Tx, next *Profile, newRootGroup *string) error {
 	if newRootGroup != nil {
-		if err := checkNewBoundProfile(tx, &next); err != nil {
+		if err := checkNewBoundProfile(tx, next); err != nil {
 			return err
 		}
 		id, err := ensureRootGroup(tx, *newRootGroup)
@@ -175,7 +224,7 @@ func (d *SQLiteProfileDAO) saveProfile(profile *Profile, newRootGroup *string) e
 		}
 		next.GroupId, next.GroupIds = id, []string{id}
 	}
-	ids, err := resolveProfileGroupInput(tx, &next)
+	ids, err := resolveProfileGroupInput(tx, next)
 	if err != nil {
 		return err
 	}
@@ -234,14 +283,7 @@ func (d *SQLiteProfileDAO) saveProfile(profile *Profile, newRootGroup *string) e
 	if err != nil {
 		return fmt.Errorf("保存实例配置失败: %w", err)
 	}
-	if err := WriteProfileGroupMemberships(tx, &next, ids); err != nil {
-		return err
-	}
-	if err := tx.Commit(); err != nil {
-		return err
-	}
-	*profile = next
-	return nil
+	return WriteProfileGroupMemberships(tx, next, ids)
 }
 
 // SoftDelete 将实例移入回收站

@@ -54,9 +54,9 @@ func AcquireProxyHTTPClient(
 		return nil, nil, err
 	}
 	proxyId = strings.TrimSpace(proxyId)
-	src = resolveProxyConfig(src, proxies, proxyId)
-	if src == "" && proxyId != "" {
-		return nil, nil, fmt.Errorf("%w: %s", ErrProxyConfigUnavailable, proxyId)
+	src, err := ResolveSelectedProxyConfig(src, proxies, proxyId)
+	if err != nil {
+		return nil, nil, err
 	}
 	log := logger.New("ProxyHTTPClient")
 	resolution, err := ResolveProxyKernelForConnector(src, proxies, proxyId, connectorType)

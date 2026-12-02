@@ -22,6 +22,7 @@ import {
   Puzzle,
   Tag,
   Info,
+  RefreshCw,
   type LucideIcon,
 } from "lucide-react";
 import clsx from "clsx";
@@ -29,6 +30,10 @@ import { useLayoutStore } from "../../store/layoutStore";
 import { projectConfig, navigationConfig } from "../../config";
 import { useNotificationStore } from "../../store/notificationStore";
 import { GetAppConfig } from "../../wailsjs/go/main/App";
+import { EventsOn } from "../../wailsjs/runtime/runtime";
+import { getAppUpdatePreferences } from "../../modules/profile/api";
+import { UpdateCheckModal } from "../../modules/profile/UpdateCheckModal";
+import type { AppUpdateInfo } from "../../modules/profile/types";
 
 // 导入应用logo
 import logoImage from "../../resources/images/logo.png";
@@ -61,7 +66,7 @@ function getIcon(iconName: string): LucideIcon {
 
 export function Sidebar() {
   const location = useLocation();
-  const { sidebarCollapsed, toggleSidebar } = useLayoutStore();
+  const { sidebarCollapsed, toggleSidebar, updateModalOpen, setUpdateModalOpen, updateChannel, updateResults } = useLayoutStore();
   const [appVersion, setAppVersion] = useState("");
   const { notifications } = useNotificationStore();
   const unreadNotificationCount = notifications.filter((notification) => !notification.read).length;
@@ -78,6 +83,22 @@ export function Sidebar() {
       .catch(() => {
         setAppVersion("");
       });
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const applyResult = (info: AppUpdateInfo) => {
+      if (active && info?.ok) useLayoutStore.getState().setAppUpdateResult(info.channel, info.updateAvailable);
+    };
+    const off = EventsOn("app:update:checked", applyResult);
+    void getAppUpdatePreferences().then((preferences) => {
+      if (!active) return;
+      useLayoutStore.getState().setUpdateChannel(preferences.channel === "preview" ? "preview" : "stable");
+    }).catch(() => {});
+    return () => {
+      active = false;
+      off();
+    };
   }, []);
 
   const isItemActive = (path: string) =>
@@ -201,7 +222,26 @@ export function Sidebar() {
         ))}
       </nav>
 
-      <div className="border-t border-[var(--color-border-muted)] p-3">
+      <div className="space-y-1 border-t border-[var(--color-border-muted)] p-3">
+        <button
+          type="button"
+          title={sidebarCollapsed ? "检测更新" : undefined}
+          aria-label="检测更新"
+          onClick={() => setUpdateModalOpen(true)}
+          className={clsx(
+            "relative flex items-center rounded-lg text-[var(--color-text-secondary)] transition-all duration-150 hover:bg-[var(--color-accent-muted)] hover:text-[var(--color-text-primary)]",
+            sidebarCollapsed ? "mx-auto h-10 w-10 justify-center" : "w-full gap-3 px-3 py-2.5",
+          )}
+        >
+          <RefreshCw className="h-[18px] w-[18px] shrink-0" />
+          {!sidebarCollapsed && <span className="truncate text-sm font-medium">检测更新</span>}
+          {updateResults[updateChannel] && (
+            <span aria-label="有可用更新" className={clsx(
+              "h-2 w-2 shrink-0 rounded-full bg-[var(--color-error)]",
+              sidebarCollapsed ? "absolute right-1 top-1" : "ml-auto",
+            )} />
+          )}
+        </button>
         <Link
           to="/profile"
           title={sidebarCollapsed ? "关于软件" : undefined}
@@ -242,6 +282,7 @@ export function Sidebar() {
           )}
         </button>
       </div>
+      <UpdateCheckModal open={updateModalOpen} onClose={() => setUpdateModalOpen(false)} currentVersion={appVersion} />
     </aside>
   );
 }

@@ -120,6 +120,15 @@ func (a *App) BackupListLocalBackups(directory string) ([]backend.BackupLocalHis
 }
 
 func main() {
+	if bindingsGenerationMode {
+		if err := wails.Run(&options.App{
+			Bind: []interface{}{NewApp("", strings.TrimSpace(embeddedVersion))},
+		}); err != nil {
+			log.Fatal("生成 Wails 绑定失败:", err)
+		}
+		return
+	}
+
 	if goruntime.GOOS == "linux" && len(os.Args) == 2 && os.Args[1] == "--register-protocol" {
 		if err := registerLinuxProtocol(); err != nil {
 			fmt.Fprintln(os.Stderr, err)

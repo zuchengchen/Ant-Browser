@@ -804,7 +804,7 @@ func (a *App) refreshProxySource(sourceID, fetchProxyID string, dueAt time.Time)
 		fetchProxyID = meta.SourceFetchProxy
 	}
 
-	nodes, fetchErr := a.fetchProxySourceNodes(meta.SourceURL, fetchProxyID)
+	nodes, fetchedDNS, fetchErr := a.fetchProxySourceNodes(meta.SourceURL, fetchProxyID)
 	// 拉取期间允许用户保存。持锁重新读池后合并，并检查源和节点是否已变更。
 	a.proxySourceRefreshMu.Lock()
 	defer a.proxySourceRefreshMu.Unlock()
@@ -828,6 +828,15 @@ func (a *App) refreshProxySource(sourceID, fetchProxyID string, dueAt time.Time)
 	}
 
 	meta = latest
+	// 缺失的 DNS 段保留各节点原值；仅实际收到的 DNS 覆盖同源行。
+	if fetchedDNS != "" {
+		meta.DnsServers = fetchedDNS
+		for index := range pool {
+			if proxySourceKey(pool[index]) == key {
+				pool[index].DnsServers = fetchedDNS
+			}
+		}
+	}
 	plan := buildRefreshedProxyPool(pool, meta, nodes, a.proxySourceIgnoredNames(meta.SourceID), generateUUID, time.Now())
 	if err := a.saveBrowserProxiesLocked(plan.merged); err != nil {
 		return plan.result, err
@@ -869,21 +878,22 @@ func (a *App) refreshProxySource(sourceID, fetchProxyID string, dueAt time.Time)
 	return plan.result, nil
 }
 
-func (a *App) fetchProxySourceNodes(sourceURL, fetchProxyID string) ([]clashNode, error) {
+func (a *App) fetchProxySourceNodes(sourceURL, fetchProxyID string) ([]clashNode, string, error) {
 	fetched, err := a.browserProxyFetchClashByURL(sourceURL, fetchProxyID)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	content, _ := fetched["content"].(string)
 	payload, ok := parseClashPayload(content)
 	if !ok {
-		return nil, fmt.Errorf("订阅内容不是有效的 Clash YAML")
+		return nil, "", fmt.Errorf("订阅内容不是有效的 Clash YAML")
 	}
 	nodes := parseClashNodes(payload)
 	if len(nodes) == 0 {
-		return nil, fmt.Errorf("订阅内容未解析到可用代理")
+		return nil, "", fmt.Errorf("订阅内容未解析到可用代理")
 	}
-	return nodes, nil
+	dns, _ := fetched["dnsServers"].(string)
+	return nodes, strings.TrimSpace(dns), nil
 }
 
 func proxySourceNodesChanged(before, after []BrowserProxy, sourceKey string) bool {
@@ -898,7 +908,7 @@ func proxySourceNodesChanged(before, after []BrowserProxy, sourceKey string) boo
 			continue
 		}
 		old, exists := original[row.ProxyId]
-		if !exists || old.ProxyName != row.ProxyName || old.ProxyConfig != row.ProxyConfig || old.PreferredKernel != row.PreferredKernel {
+		if !exists || old.ProxyName != row.ProxyName || old.ProxyConfig != row.ProxyConfig || old.PreferredKernel != row.PreferredKernel || old.DnsServers != row.DnsServers {
 			return true
 		}
 		delete(original, row.ProxyId)

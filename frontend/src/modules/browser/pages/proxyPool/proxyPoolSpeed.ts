@@ -1,5 +1,6 @@
 import { useCallback, useMemo } from 'react'
 
+import { proxyDownloadTarget } from '../../api/runtime'
 import { selectUsableProxies, useProxySpeedStore, type ProxySpeedResult } from '../../proxySpeedStore'
 import type { BrowserProxy } from '../../types'
 import { toLatencyValue } from './storage'
@@ -72,7 +73,7 @@ export function deriveDownloadProxyOptions(proxies: BrowserProxy[], latencyMap: 
     })
     .sort((a, b) => (latencyMap[a.proxyId] || 0) - (latencyMap[b.proxyId] || 0))
     .slice(0, 20)
-    .map(proxy => ({ value: proxy.proxyConfig, label: `${proxy.proxyName} · ${latencyMap[proxy.proxyId]}ms` }))
+    .map(proxy => ({ value: proxyDownloadTarget(proxy.proxyId), label: `${proxy.proxyName} · ${latencyMap[proxy.proxyId]}ms` }))
 }
 
 export function useFetchProxyOptions(proxies: BrowserProxy[]) {

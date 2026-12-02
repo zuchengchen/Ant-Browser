@@ -4,7 +4,10 @@ import { createDefaultBrowserSettings, getBindings } from './runtime'
 export async function fetchBrowserSettings(): Promise<BrowserSettings> {
   const bindings: any = await getBindings()
   if (bindings?.GetBrowserSettings) {
-    return (await bindings.GetBrowserSettings()) || createDefaultBrowserSettings()
+    const settings = await bindings.GetBrowserSettings()
+    if (settings) {
+      return { ...settings, bridgeCustomDns: settings.bridgeCustomDns ?? '' }
+    }
   }
   return createDefaultBrowserSettings()
 }

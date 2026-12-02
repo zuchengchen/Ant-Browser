@@ -18,6 +18,7 @@ import {
   type BrowserExtensionManualInstallGuide,
 } from '../api/extensions'
 import { fetchBrowserProxies } from '../api/proxies'
+import { proxyDownloadTarget } from '../api/runtime'
 import { useProxySpeedStore } from '../proxySpeedStore'
 import { isProxySpeedResultFresh } from './proxyPool/storage'
 import { ProxyPickerModal } from '../components/ProxyPickerModal'
@@ -38,8 +39,7 @@ export function ExtensionManagementPage() {
   const [busyId, setBusyId] = useState('')
   const [busyAction, setBusyAction] = useState<'toggle' | 'delete' | 'default' | ''>('')
   const [proxies, setProxies] = useState<BrowserProxy[]>([])
-  const [useProxy, setUseProxy] = useState(false)
-  const [selectedProxyId, setSelectedProxyId] = useState('')
+  const [{ useProxy, proxyId: selectedProxyId }, setProxyPreference] = useState(loadExtensionDownloadProxyPreference)
   const [proxyModalOpen, setProxyModalOpen] = useState(false)
   const [historyOpen, setHistoryOpen] = useState(false)
   const [historyRecords, setHistoryRecords] = useState<ExtensionHistoryRecord[]>([])
@@ -59,7 +59,7 @@ export function ExtensionManagementPage() {
     () => proxies.find((proxy) => proxy.proxyId === selectedProxyId),
     [proxies, selectedProxyId],
   )
-  const downloadProxyConfig = useProxy ? selectedProxy?.proxyConfig || '' : ''
+  const downloadProxyConfig = useProxy && selectedProxyId ? proxyDownloadTarget(selectedProxyId) : ''
 
   const refresh = async () => {
     setLoading(true)
@@ -78,19 +78,7 @@ export function ExtensionManagementPage() {
   }, [])
 
   useEffect(() => {
-    fetchBrowserProxies().then((items) => {
-      const preference = loadExtensionDownloadProxyPreference()
-      const directProxyId = items.find((item) => item.proxyConfig === 'direct://')?.proxyId || ''
-      const restoredProxy = preference.proxyId ? items.find((item) => item.proxyId === preference.proxyId) : undefined
-      setProxies(items)
-      if (preference.useProxy && restoredProxy && restoredProxy.proxyConfig !== 'direct://') {
-        setUseProxy(true)
-        setSelectedProxyId(restoredProxy.proxyId)
-      } else {
-        setUseProxy(false)
-        setSelectedProxyId(directProxyId)
-      }
-    }).catch(() => {
+    fetchBrowserProxies().then(setProxies).catch(() => {
       setProxies([])
     })
   }, [])
@@ -108,7 +96,7 @@ export function ExtensionManagementPage() {
     })
   }
 
-  const currentProxyLabel = () => (useProxy && selectedProxy ? `使用代理：${selectedProxy.proxyName || selectedProxy.proxyId}` : '直连')
+  const currentProxyLabel = () => (useProxy ? `使用代理：${selectedProxy?.proxyName || selectedProxyId || '未选择'}` : '直连')
 
   const handleLookup = async () => {
     const value = query.trim()
@@ -125,7 +113,7 @@ export function ExtensionManagementPage() {
       const result = await lookupBrowserExtension(value, downloadProxyConfig, useProxy)
       setLookup(result)
       const proxyLabel = currentProxyLabel()
-      setLastLookupProxyLabel(useProxy && selectedProxy ? proxyLabel : '直连查询')
+      setLastLookupProxyLabel(useProxy ? proxyLabel : '直连查询')
       appendHistory({
         action: 'lookup',
         query: value,
@@ -471,22 +459,12 @@ export function ExtensionManagementPage() {
             if (current.some((item) => item.proxyId === proxy.proxyId)) return current
             return [...current, proxy]
           })
-          setSelectedProxyId(proxy.proxyId)
-          const nextUseProxy = proxy.proxyConfig !== 'direct://'
-          setUseProxy(nextUseProxy)
-          saveExtensionDownloadProxyPreference({ useProxy: nextUseProxy, proxyId: proxy.proxyId })
+          const preference = { useProxy: proxy.proxyConfig !== 'direct://', proxyId: proxy.proxyId }
+          setProxyPreference(preference)
+          saveExtensionDownloadProxyPreference(preference)
         }}
         onProxyListUpdated={(nextProxies) => {
           setProxies(nextProxies)
-        }}
-        onProxyDeleted={(deletedProxyId, nextProxies) => {
-          setProxies(nextProxies)
-          if (deletedProxyId === selectedProxyId) {
-            const directProxyId = nextProxies.find((item) => item.proxyConfig === 'direct://')?.proxyId || ''
-            setUseProxy(false)
-            setSelectedProxyId(directProxyId)
-            saveExtensionDownloadProxyPreference({ useProxy: false, proxyId: directProxyId })
-          }
         }}
         onProxyTested={(proxyId, result) => {
           const testedAt = result.testedAt || new Date().toISOString()

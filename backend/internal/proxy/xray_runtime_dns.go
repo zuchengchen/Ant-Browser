@@ -1,135 +1,132 @@
 package proxy
 
 import (
+	"fmt"
+	"net"
 	"strings"
-
-	"gopkg.in/yaml.v3"
 )
 
+const xrayBridgeDNSTag = "bridge-dns"
+
 type DnsDiagnosticSummary struct {
-	HasConfig       bool     `json:"hasConfig"`
-	SourceFormat    string   `json:"sourceFormat"`
-	EnhancedMode    string   `json:"enhancedMode"`
-	NameserverCount int      `json:"nameserverCount"`
-	FallbackCount   int      `json:"fallbackCount"`
-	XrayServerCount int      `json:"xrayServerCount"`
-	Unsupported     []string `json:"unsupported"`
+	HasConfig                  bool     `json:"hasConfig"`
+	SourceFormat               string   `json:"sourceFormat"`
+	EnhancedMode               string   `json:"enhancedMode"`
+	NameserverCount            int      `json:"nameserverCount"`
+	FallbackCount              int      `json:"fallbackCount"`
+	ProxyServerNameserverCount int      `json:"proxyServerNameserverCount"`
+	XrayServerCount            int      `json:"xrayServerCount"`
+	Unsupported                []string `json:"unsupported"`
 }
 
-// parseDnsConfig 解析 DNS 配置，支持两种格式：
-// 1. Clash dns: YAML 块（含 nameserver/fallback 等字段）
-// 2. 逗号分隔的 IP 列表（兼容旧格式）
-// 返回 xray dns 配置 map，若无有效配置则返回 nil
-//
-// 注意：xray dns.servers 只支持纯 IP 或 DoH（https://）地址，
-// 不支持 Clash 的 tls:// 格式（DoT），会被自动过滤。
-func parseDnsConfig(raw string) map[string]interface{} {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return nil
+func parseXrayDNSConfig(raw string) (map[string]interface{}, error) {
+	cfg := parseClashBridgeDNS(raw)
+	if strings.TrimSpace(raw) == "" || cfg.disabled() {
+		return nil, nil
 	}
-
-	type clashDns struct {
-		Enable     bool     `yaml:"enable"`
-		Nameserver []string `yaml:"nameserver"`
-		Fallback   []string `yaml:"fallback"`
+	servers, _ := xrayDNSServers(cfg)
+	if len(servers) == 0 {
+		return nil, fmt.Errorf("Xray 桥接 DNS 没有可用地址，请提供 IP、DoH 或 TCP DNS 地址（Xray 不支持 DoT）")
 	}
-	type clashDnsWrapper struct {
-		Dns clashDns `yaml:"dns"`
-	}
-
-	var wrapper clashDnsWrapper
-	if err := yaml.Unmarshal([]byte(raw), &wrapper); err == nil && len(wrapper.Dns.Nameserver) > 0 {
-		servers := make([]interface{}, 0)
-		for _, s := range wrapper.Dns.Nameserver {
-			if s = strings.TrimSpace(s); s != "" && isXrayDnsAddr(s) {
-				servers = append(servers, s)
-			}
-		}
-		for _, s := range wrapper.Dns.Fallback {
-			if s = strings.TrimSpace(s); s != "" && isXrayDnsAddr(s) {
-				servers = append(servers, s)
-			}
-		}
-		if len(servers) > 0 {
-			return map[string]interface{}{"servers": servers}
-		}
-	}
-
-	var result []string
-	for _, s := range strings.Split(raw, ",") {
-		if s = strings.TrimSpace(s); s != "" && isXrayDnsAddr(s) {
-			result = append(result, s)
-		}
-	}
-	if len(result) == 0 {
-		return nil
-	}
-
-	servers := make([]interface{}, len(result))
-	for i, s := range result {
-		servers[i] = s
-	}
-	return map[string]interface{}{"servers": servers}
+	return map[string]interface{}{"tag": xrayBridgeDNSTag, "servers": servers}, nil
 }
 
-// isXrayDnsAddr 判断 DNS 地址是否为 xray 支持的格式。
-// xray 支持：纯 IP（如 8.8.8.8）、IP:port（如 8.8.8.8:53）、
-// DoH（https://...）、localhost。
-// 不支持：Clash 的 tls:// 格式（DoT）。
-func isXrayDnsAddr(s string) bool {
-	l := strings.ToLower(s)
-	if strings.HasPrefix(l, "tls://") {
-		return false
+func xrayDNSServers(cfg clashBridgeDNS) ([]interface{}, []string) {
+	servers := make([]interface{}, 0)
+	var unsupported []string
+	seen := make(map[string]bool)
+	// The internal resolver queries node addresses, while proxied application
+	// traffic keeps the routing of the existing bridge outbound.
+	for _, list := range [][]string{cfg.ProxyServerNameserver, cfg.Nameserver, cfg.Fallback, cfg.DefaultNameserver} {
+		for _, value := range list {
+			if seen[value] {
+				continue
+			}
+			seen[value] = true
+			if server := xrayDNSServer(value); server != nil {
+				servers = append(servers, server)
+			} else {
+				unsupported = append(unsupported, value)
+			}
+		}
 	}
-	return true
+	return servers, unsupported
+}
+
+func xrayDNSServer(raw string) interface{} {
+	endpoint, ok := parseBridgeDNSEndpoint(raw)
+	if !ok {
+		return nil
+	}
+	switch endpoint.scheme {
+	case "system":
+		return "localhost"
+	case "udp":
+		// Xray expects a bare UDP IP and an optional separate port field.
+		if net.ParseIP(endpoint.host) == nil {
+			return nil
+		}
+		if endpoint.port == 0 {
+			return endpoint.host
+		}
+		return map[string]interface{}{"address": endpoint.host, "port": endpoint.port}
+	case "https", "https+local", "tcp", "tcp+local":
+		return endpoint.url.String()
+	default:
+		return nil
+	}
 }
 
 func buildDnsDiagnosticSummary(raw string) DnsDiagnosticSummary {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
+	if strings.TrimSpace(raw) == "" {
 		return DnsDiagnosticSummary{}
 	}
-	summary := DnsDiagnosticSummary{HasConfig: true, SourceFormat: "list"}
-	type clashDns struct {
-		Enable       bool     `yaml:"enable"`
-		EnhancedMode string   `yaml:"enhanced-mode"`
-		Nameserver   []string `yaml:"nameserver"`
-		Fallback     []string `yaml:"fallback"`
+	cfg := parseClashBridgeDNS(raw)
+	summary := DnsDiagnosticSummary{
+		HasConfig:                  true,
+		SourceFormat:               "list",
+		EnhancedMode:               cfg.EnhancedMode,
+		NameserverCount:            len(cfg.Nameserver),
+		FallbackCount:              len(cfg.Fallback),
+		ProxyServerNameserverCount: len(cfg.ProxyServerNameserver),
 	}
-	type clashDnsWrapper struct {
-		Dns clashDns `yaml:"dns"`
-	}
-	var wrapper clashDnsWrapper
-	if err := yaml.Unmarshal([]byte(raw), &wrapper); err == nil && (len(wrapper.Dns.Nameserver) > 0 || len(wrapper.Dns.Fallback) > 0 || wrapper.Dns.EnhancedMode != "") {
+	if cfg.IsYAML {
 		summary.SourceFormat = "clash"
-		summary.EnhancedMode = strings.TrimSpace(wrapper.Dns.EnhancedMode)
-		summary.NameserverCount = len(wrapper.Dns.Nameserver)
-		summary.FallbackCount = len(wrapper.Dns.Fallback)
-		for _, server := range append(append([]string{}, wrapper.Dns.Nameserver...), wrapper.Dns.Fallback...) {
-			server = strings.TrimSpace(server)
-			if server == "" {
-				continue
-			}
-			if isXrayDnsAddr(server) {
-				summary.XrayServerCount++
-			} else {
-				summary.Unsupported = append(summary.Unsupported, server)
-			}
-		}
-		return summary
 	}
-	for _, server := range strings.Split(raw, ",") {
-		server = strings.TrimSpace(server)
-		if server == "" {
-			continue
-		}
-		summary.NameserverCount++
-		if isXrayDnsAddr(server) {
-			summary.XrayServerCount++
-		} else {
-			summary.Unsupported = append(summary.Unsupported, server)
-		}
+	if !cfg.disabled() {
+		servers, unsupported := xrayDNSServers(cfg)
+		summary.XrayServerCount = len(servers)
+		summary.Unsupported = unsupported
 	}
 	return summary
+}
+
+// applyXrayBridgeDNS configures only the physical proxy hop; chained subsequent
+// hops are reached through their existing outbound routing.
+func applyXrayBridgeDNS(outbounds, rules []interface{}) ([]interface{}, []interface{}) {
+	if len(outbounds) > 0 {
+		if first, ok := outbounds[0].(map[string]interface{}); ok {
+			cloned := cloneStringInterfaceMap(first)
+			stream, _ := cloned["streamSettings"].(map[string]interface{})
+			stream = cloneStringInterfaceMap(stream)
+			if stream == nil {
+				stream = make(map[string]interface{})
+			}
+			cloned["streamSettings"] = stream
+			socket, _ := stream["sockopt"].(map[string]interface{})
+			socket = cloneStringInterfaceMap(socket)
+			if socket == nil {
+				socket = make(map[string]interface{})
+			}
+			stream["sockopt"] = socket
+			socket["domainStrategy"] = "ForceIP"
+			outbounds = append([]interface{}{cloned}, outbounds[1:]...)
+		}
+	}
+	dnsRule := map[string]interface{}{
+		"type":        "field",
+		"inboundTag":  []string{xrayBridgeDNSTag},
+		"outboundTag": "direct",
+	}
+	return outbounds, append([]interface{}{dnsRule}, rules...)
 }

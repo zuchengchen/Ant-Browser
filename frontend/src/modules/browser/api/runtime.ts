@@ -16,6 +16,12 @@ export function nowISOString(): string {
   return new Date().toISOString()
 }
 
+export const proxyDownloadTargetPrefix = 'proxy-id:'
+
+export function proxyDownloadTarget(proxyId: string): string {
+  return proxyDownloadTargetPrefix + proxyId
+}
+
 export function createDefaultBrowserSettings(): BrowserSettings {
   return {
     userDataRoot: 'data',
@@ -28,6 +34,7 @@ export function createDefaultBrowserSettings(): BrowserSettings {
     startStableWindowMs: 1200,
     maxConcurrentInstances: 0,
     defaultConnectorType: 'xray',
+    bridgeCustomDns: '',
   }
 }
 

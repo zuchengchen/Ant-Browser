@@ -133,17 +133,37 @@ func TestSingleProfileFilePersistenceRetainsAllProfilesAndRollsBackFailure(t *te
 	}
 	before := manager.List()
 	previousConfigProfiles := append([]config.BrowserProfileConfig(nil), manager.Config.Browser.Profiles...)
-	if err := os.Rename(filepath.Join(root, "config.yaml"), filepath.Join(root, "saved.yaml")); err != nil {
+	configPath := filepath.Join(root, "config.yaml")
+	previousFile, err := os.ReadFile(configPath)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Mkdir(filepath.Join(root, "config.yaml"), 0o700); err != nil {
+	if err := os.Chmod(configPath, 0o400); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := manager.Update("target", persistenceTestInput("must-not-remain")); err == nil {
-		t.Fatal("expected filesystem write failure")
+	input := persistenceTestInput("must-not-remain")
+	operations := []struct {
+		name string
+		run  func() error
+	}{
+		{"update", func() error { _, err := manager.Update("target", input); return err }},
+		{"create", func() error { _, err := manager.Create(input); return err }},
+		{"copy", func() error { _, err := manager.Copy("target", input.ProfileName); return err }},
+		{"delete", func() error { return manager.Delete("target") }},
 	}
-	if !reflect.DeepEqual(manager.List(), before) || !reflect.DeepEqual(manager.Config.Browser.Profiles, previousConfigProfiles) {
-		t.Fatal("failed file save changed the manager or config snapshot")
+	for _, operation := range operations {
+		t.Run(operation.name, func(t *testing.T) {
+			if err := operation.run(); err == nil {
+				t.Fatal("expected filesystem write failure")
+			}
+			if !reflect.DeepEqual(manager.List(), before) || !reflect.DeepEqual(manager.Config.Browser.Profiles, previousConfigProfiles) {
+				t.Fatal("failed file save changed the manager or config snapshot")
+			}
+			current, err := os.ReadFile(configPath)
+			if err != nil || !reflect.DeepEqual(current, previousFile) {
+				t.Fatalf("failed file save changed the file: %v", err)
+			}
+		})
 	}
 }
 

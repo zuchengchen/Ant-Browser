@@ -7,8 +7,9 @@ import {
 import { useEffect, useState } from 'react'
 import { Badge, Button, Card } from '../../shared/components'
 import { profilePageConfig } from '../../config/profile.config'
-import { checkForUpdates, loadCurrentAppVersion } from './api'
-import type { AppUpdateCheckResult, IconKey } from './types'
+import { useLayoutStore } from '../../store/layoutStore'
+import { loadCurrentAppVersion } from './api'
+import type { IconKey } from './types'
 
 const ICON_MAP = {
   globe: Globe,
@@ -18,8 +19,7 @@ const ICON_MAP = {
 
 export function ProfilePage() {
   const [appVersion, setAppVersion] = useState('')
-  const [updateCheck, setUpdateCheck] = useState<AppUpdateCheckResult | null>(null)
-  const [checkingUpdate, setCheckingUpdate] = useState(false)
+  const setUpdateModalOpen = useLayoutStore((state) => state.setUpdateModalOpen)
 
   useEffect(() => {
     let active = true
@@ -41,25 +41,6 @@ export function ProfilePage() {
     window.open(url, '_blank', 'noopener,noreferrer')
   }
 
-  const handleCheckForUpdates = async () => {
-    if (checkingUpdate) return
-    setCheckingUpdate(true)
-    try {
-      setUpdateCheck(await checkForUpdates())
-    } catch (error: any) {
-      setUpdateCheck({
-        ok: false,
-        currentVersion: appVersion,
-        latestVersion: '',
-        updateAvailable: false,
-        releaseUrl: '',
-        error: error?.message || '检查更新失败',
-      })
-    } finally {
-      setCheckingUpdate(false)
-    }
-  }
-
   const projectInfo = profilePageConfig.project
 
   return (
@@ -75,25 +56,12 @@ export function ProfilePage() {
               <p className="font-semibold text-[var(--color-text-primary)]">
                 当前版本 {appVersion || '未知'}
               </p>
-              {updateCheck?.ok ? (
-                <p className="text-sm text-[var(--color-text-muted)]">
-                  {updateCheck.updateAvailable ? `发现新版本 v${updateCheck.latestVersion}` : '已是最新版本'}
-                </p>
-              ) : updateCheck ? (
-                <p className="text-sm text-[var(--color-error)]">{updateCheck.error || '检查更新失败'}</p>
-              ) : null}
             </div>
             <div className="flex flex-wrap gap-2 sm:justify-end">
-              <Button variant="secondary" size="sm" onClick={() => { void handleCheckForUpdates() }} loading={checkingUpdate}>
+              <Button variant="secondary" size="sm" onClick={() => setUpdateModalOpen(true)}>
                 <RefreshCw className="h-4 w-4" />
                 检查更新
               </Button>
-              {updateCheck?.ok && updateCheck.updateAvailable && updateCheck.releaseUrl ? (
-                <Button variant="ghost" size="sm" onClick={() => openExternal(updateCheck.releaseUrl)}>
-                  打开下载页
-                  <ExternalLink className="h-3.5 w-3.5" />
-                </Button>
-              ) : null}
             </div>
           </div>
           <p>

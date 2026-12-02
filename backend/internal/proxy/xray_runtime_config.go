@@ -37,12 +37,21 @@ func (m *XrayManager) buildRuntimeConfig(key string, outbound map[string]interfa
 }
 
 func (m *XrayManager) buildRuntimeConfigWithRoute(key string, outbounds []interface{}, rules []interface{}, port int, dnsServers string) (string, error) {
+	dnsConfig, err := parseXrayDNSConfig(dnsServers)
+	if err != nil {
+		return "", err
+	}
 	baseDir := m.resolveWorkdir(key)
 	if err := os.MkdirAll(baseDir, 0o755); err != nil {
 		return "", err
 	}
 	outbounds = sanitizeXrayOutbounds(outbounds)
 	outbounds = pinXrayInsecureTLSOutbounds(outbounds)
+	if dnsConfig != nil {
+		outbounds, rules = applyXrayBridgeDNS(outbounds, rules)
+	} else {
+		dnsConfig = defaultXrayDNSConfig()
+	}
 	cfgPath := filepath.Join(baseDir, "xray-config.json")
 	cfg := map[string]interface{}{
 		"log": map[string]interface{}{
@@ -74,11 +83,7 @@ func (m *XrayManager) buildRuntimeConfigWithRoute(key string, outbounds []interf
 		"routing": map[string]interface{}{
 			"rules": rules,
 		},
-	}
-	if dnsCfg := parseDnsConfig(dnsServers); dnsCfg != nil {
-		cfg["dns"] = dnsCfg
-	} else {
-		cfg["dns"] = defaultXrayDNSConfig()
+		"dns": dnsConfig,
 	}
 	data, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

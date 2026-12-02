@@ -11,4 +11,6 @@
 
 实例启动、测速、真实页面连通性、IP 健康、预热、订阅拉取、内核和扩展下载都使用当前连接栈。指定代理 ID 的网络操作应在找不到代理时报告错误，直连需要调用方明确选择。HTTP 操作在响应完成前持有桥接引用，并在结束或取消后释放。
 
+`browser.bridge_custom_dns` 用于覆盖节点或订阅携带的桥接 DNS，留空时沿用节点配置。订阅刷新会同步节点 DNS。可填写用换行或逗号分隔的地址，也可粘贴 Clash 的 `dns:` 配置。Xray 支持 IP、DoH、TCP DNS 和显式指定的系统 DNS。sing-box 和 Mihomo 也支持 DoT。DNS 配置参与桥接复用判断，已运行的浏览器实例重启后使用新设置。Xray 兼容历史节点的 `skip-cert-verify` 选项时，预取证书指纹仍使用系统解析。
+
 相关实现位于 [内核选择](../backend/internal/proxy/kernel_resolver.go) 和 [HTTP 桥接生命周期](../backend/internal/proxy/http_client.go)。历史检查见 [VPN / 代理协议审计报告](audits/vpn-protocol-audit-report.md)。

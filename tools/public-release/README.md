@@ -5,7 +5,7 @@ Public release tools.
 - `publish-public.bat`: one-click publish to public `master`
 - `publish-public.ps1`: manual entrypoint
 
-发布前请确认 `wails.json`、`frontend/package.json` 和 `frontend/package-lock.json` 使用同一个版本号。当前版本为 `1.9.4`。
+发布前请确认 `wails.json`、`frontend/package.json` 和 `frontend/package-lock.json` 使用同一个版本号。当前版本为 `1.9.8`。
 
 Release snapshot safety:
 
@@ -38,3 +38,5 @@ Behavior:
 - the script shows console options for publish scope: `master` / `master+release` / `master+tag` / `master+release+tag`
 - running the script will publish directly; use `-DryRun` only when you explicitly want a no-push preview
 - command line switches are kept only for automation/manual override
+
+应用内更新与本 fork 的发布约定见 [Fork 开发与上游同步](../../docs/upstream-sync.md#独立发布)。

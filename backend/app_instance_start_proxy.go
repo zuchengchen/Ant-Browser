@@ -171,6 +171,10 @@ func (a *App) acquireBrowserProxyBridge(profileID string, profileName string, pr
 	proxyConfig = strings.TrimSpace(proxyConfig)
 	connectorType = config.NormalizeBrowserConnectorType(connectorType)
 
+	proxyConfig, err := proxy.ResolveSelectedProxyConfig(proxyConfig, proxies, proxyID)
+	if err != nil {
+		return "", profileProxyBridgeRef{}, false, fmt.Errorf("实例启动失败：%w", err)
+	}
 	if supported, errorMsg := proxy.ValidateProxyConfigWithConnector(proxyConfig, proxies, proxyID, connectorType); !supported {
 		startErr := fmt.Errorf("实例启动失败：%s", errorMsg)
 		log.Error("代理配置无效",

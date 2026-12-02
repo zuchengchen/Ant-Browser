@@ -86,6 +86,7 @@ git push origin master
 - 现有 GitHub 发布标签使用三段主版本 `czc-vX.Y.Z`，例如 `czc-v1.9.0`。`scripts/resolve-release-version.py` 在三个平台校验标签、`VERSION` 主版本和四处应用版本是否一致，打包时输出三段主版本。已发布的标签保留在原提交上。
 - 发行说明记录完整本地版本 `X.Y.Z-N`。自定义说明写入 `docs/changelogs/czc-vX.Y.Z.md`，缺省说明由 GitHub 生成。工作流从最近一次上游合并追加来源 ref 与提交。
 - 推送单个自有标签触发 `Publish All Platforms`。它调用三端子工作流，等待全部构建成功后在该标签上发布。手动运行聚合工作流或任一子工作流只构建产物，可选 version 用来核对源码内嵌版本。
+- 三端构建完成后，发布任务生成 `update-manifest.json`。清单使用实际 fork 标签的发布页链接，记录各系统与架构的更新包文件名及 SHA256。已有 Release 缺少清单时，应用仍可打开发布页。更新检查默认选择正式通道，预览通道读取仓库标记为预发布的 Release。
 - 工作流通过 `GH_REPO` 明确将 Release 上传到当前仓库。常规发布使用主线的真实提交，不运行 `tools/public-release/` 的聚合快照发布流程。
 
 验证版本并在已通过测试的提交上发布（按实际版本替换示例）：

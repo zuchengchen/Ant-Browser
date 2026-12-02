@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -822,5 +823,54 @@ func TestBuildRefreshedProxyPoolEndpointMatch(t *testing.T) {
 	}
 	if endpointPair == nil || endpointPair.OldName != "自用--old-node" || endpointPair.NewName != "自用--renamed-node" {
 		t.Fatalf("对齐明细应记录端点配对: %+v", plan.result.Pairs)
+	}
+}
+
+func TestProxySourceRefreshPersistsDNSOnlyWhenPresent(t *testing.T) {
+	app := newVirtualGroupHealthTestApp(t)
+	const dnsYAML = "dns:\n  proxy-server-nameserver:\n    - https://doh.example.test/dns-query\n"
+	const proxiesYAML = "proxies:\n  - {name: first, type: http, server: one.example.test, port: 80}\n  - {name: second, type: http, server: two.example.test, port: 80}\n  - {name: new-node, type: http, server: three.example.test, port: 80}\n"
+	var withDNS atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if withDNS.Load() {
+			fmt.Fprint(w, dnsYAML)
+		}
+		fmt.Fprint(w, proxiesYAML)
+	}))
+	defer server.Close()
+	first := BrowserProxy{ProxyId: "first", ProxyName: "first", ProxyConfig: "http://one.example.test:80", DnsServers: "9.9.9.9", SourceID: "dns-source", SourceURL: server.URL}
+	second := BrowserProxy{ProxyId: "second", ProxyName: "second", ProxyConfig: "http://two.example.test:80", DnsServers: "1.1.1.1", SourceID: "dns-source", SourceURL: server.URL}
+	unrelated := BrowserProxy{ProxyId: "other", ProxyName: "other", ProxyConfig: "http://other.example.test:80", DnsServers: "8.8.8.8"}
+	if err := app.SaveBrowserProxies([]BrowserProxy{first, second, unrelated}); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := app.BrowserProxyRefreshSource(first.SourceID, ""); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []BrowserProxy{first, second, unrelated} {
+		row, ok := findRowByID(app.getLatestProxies(), want.ProxyId)
+		if !ok || row.DnsServers != want.DnsServers {
+			t.Fatalf("DNS of %s with omitted section = %q, want %q", want.ProxyId, row.DnsServers, want.DnsServers)
+		}
+	}
+
+	withDNS.Store(true)
+	if _, err := app.BrowserProxyRefreshSource(first.SourceID, ""); err != nil {
+		t.Fatal(err)
+	}
+	sourceRows := 0
+	for _, row := range app.getLatestProxies() {
+		if row.SourceID == first.SourceID {
+			sourceRows++
+			if !strings.Contains(row.DnsServers, "https://doh.example.test/dns-query") {
+				t.Fatalf("DNS for refreshed node %s = %q", row.ProxyId, row.DnsServers)
+			}
+		} else if row.ProxyId == unrelated.ProxyId && row.DnsServers != unrelated.DnsServers {
+			t.Fatalf("unrelated node DNS changed to %q", row.DnsServers)
+		}
+	}
+	if sourceRows != 3 {
+		t.Fatalf("refreshed node count = %d, want 3", sourceRows)
 	}
 }

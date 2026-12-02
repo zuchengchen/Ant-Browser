@@ -163,17 +163,18 @@ func (m *Manager) copyProfile(profileId string, newName string, dest *copyDestin
 			return nil, err
 		}
 	}
-	m.Profiles[newId] = profile
 	var err error
 	if dest == nil {
-		err = m.SaveProfile(profile)
+		err = m.addProfile(profile)
 	} else if dao, ok := m.ProfileDAO.(*SQLiteProfileDAO); ok {
 		err = dao.saveProfile(profile, &dest.rootGroupName)
+		if err == nil {
+			m.Profiles[newId] = profile
+		}
 	} else {
 		err = fmt.Errorf("当前存储不支持实例分组")
 	}
 	if err != nil {
-		delete(m.Profiles, newId)
 		if copyGPTCredential {
 			err = errors.Join(err, keypouch.RemoveLocalGPTCredential(m.AppRoot, newId))
 		}

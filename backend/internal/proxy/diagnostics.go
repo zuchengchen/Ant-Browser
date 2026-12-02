@@ -15,6 +15,8 @@ type BuildDiagnosticOptions struct {
 	ClashMgr      *ClashManager
 	MieruMgr      *MieruManager
 	ConnectorType string
+	// Config supplies the bridge DNS override used by the running kernels.
+	Config *config.Config
 }
 
 // ProxyBuildDiagnostic 是不启动桥接进程的代理构建诊断结果。
@@ -54,23 +56,21 @@ type ProxyRuntimeDiagnostic struct {
 func BuildProxyDiagnostic(proxyConfig string, proxies []config.BrowserProxy, proxyId string, options BuildDiagnosticOptions) ProxyBuildDiagnostic {
 	proxyId = strings.TrimSpace(proxyId)
 	item, found := findProxyForDiagnostic(proxies, proxyId)
-	src := strings.TrimSpace(proxyConfig)
-	if proxyId != "" && found {
-		src = strings.TrimSpace(item.ProxyConfig)
-	}
+	src, selectErr := ResolveSelectedProxyConfig(proxyConfig, proxies, proxyId)
+	dnsServers := BridgeDNSServers(options.Config, src, proxies, proxyId)
 
 	result := ProxyBuildDiagnostic{
 		ProxyId:         proxyId,
-		Found:           found || proxyId == "",
+		Found:           found || proxyId == "" || proxyId == "__direct__",
 		RawConfigMasked: maskProxyConfig(src),
-		DnsServers:      item.DnsServers,
-		DnsSummary:      buildDnsDiagnosticSummary(item.DnsServers),
+		DnsServers:      dnsServers,
+		DnsSummary:      buildDnsDiagnosticSummary(dnsServers),
 	}
 	if found {
 		result.ProxyName = item.ProxyName
 	}
-	if proxyId != "" && !found && src == "" {
-		result.Errors = append(result.Errors, fmt.Sprintf("代理池节点已不存在: %s", proxyId))
+	if selectErr != nil {
+		result.Errors = append(result.Errors, selectErr.Error())
 		return result
 	}
 	if src == "" {
@@ -94,13 +94,13 @@ func BuildProxyDiagnostic(proxyConfig string, proxies []config.BrowserProxy, pro
 	}
 	switch resolution.Kernel {
 	case ProxyKernelMihomo:
-		buildMihomoDiagnostic(src, options.ClashMgr, &result)
+		buildMihomoDiagnostic(src, dnsServers, options.ClashMgr, &result)
 		return result
 	case ProxyKernelSingBox:
-		buildSingBoxDiagnostic(src, options.SingBoxMgr, &result)
+		buildSingBoxDiagnostic(src, dnsServers, options.SingBoxMgr, &result)
 		return result
 	case ProxyKernelXray:
-		buildXrayDiagnostic(src, proxies, proxyId, options.XrayMgr, &result)
+		buildXrayDiagnostic(src, dnsServers, options.XrayMgr, &result)
 		return result
 	case ProxyKernelMieru:
 		buildMieruDiagnostic(src, options.MieruMgr, &result)
@@ -142,15 +142,19 @@ func buildMieruDiagnostic(src string, manager *MieruManager, result *ProxyBuildD
 	result.Runtime = buildRuntimeDiagnostic(manager.resolveWorkdir(result.NodeKey), "client.json", "mieru-stderr.log", "", "")
 }
 
-func buildMihomoDiagnostic(src string, manager *ClashManager, result *ProxyBuildDiagnostic) {
+func buildMihomoDiagnostic(src string, dnsServers string, manager *ClashManager, result *ProxyBuildDiagnostic) {
 	result.Engine = "mihomo"
 	node, err := buildMihomoNode(src)
 	if err != nil {
 		result.Errors = append(result.Errors, err.Error())
 		return
 	}
+	if err := validateBridgeDNSConfig(dnsServers, "Mihomo", buildMihomoDNSConfig(dnsServers) != nil); err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		return
+	}
 	result.Ok = true
-	result.NodeKey = computeNodeKey(src + "\x00mihomo")
+	result.NodeKey = ComputeBridgeKey(src, dnsServers, ProxyKernelMihomo)
 	result.Outbound = sanitizeDiagnosticMap(node)
 	if manager != nil {
 		workDir := manager.resolveMihomoWorkdir(result.NodeKey)
@@ -159,15 +163,24 @@ func buildMihomoDiagnostic(src string, manager *ClashManager, result *ProxyBuild
 	}
 }
 
-func buildSingBoxDiagnostic(src string, manager *SingBoxManager, result *ProxyBuildDiagnostic) {
+func buildSingBoxDiagnostic(src string, dnsServers string, manager *SingBoxManager, result *ProxyBuildDiagnostic) {
 	result.Engine = "sing-box"
 	outbound, err := BuildSingBoxOutbound(src)
 	if err != nil {
 		result.Errors = append(result.Errors, err.Error())
 		return
 	}
+	_, resolverTag := buildSingBoxDNSConfig(dnsServers)
+	if err := validateBridgeDNSConfig(dnsServers, "sing-box", resolverTag != ""); err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		return
+	}
+	if resolverTag != "" {
+		outbound = cloneStringInterfaceMap(outbound)
+		outbound["domain_resolver"] = resolverTag
+	}
 	result.Ok = true
-	result.NodeKey = computeNodeKey(src)
+	result.NodeKey = ComputeBridgeKey(src, dnsServers, ProxyKernelSingBox)
 	result.Outbound = sanitizeDiagnosticMap(outbound)
 	if manager != nil {
 		workDir := manager.resolveWorkdir(result.NodeKey)
@@ -176,9 +189,8 @@ func buildSingBoxDiagnostic(src string, manager *SingBoxManager, result *ProxyBu
 	}
 }
 
-func buildXrayDiagnostic(src string, proxies []config.BrowserProxy, proxyId string, manager *XrayManager, result *ProxyBuildDiagnostic) {
+func buildXrayDiagnostic(src string, dnsServers string, manager *XrayManager, result *ProxyBuildDiagnostic) {
 	result.Engine = "xray"
-	var preferredKeySource string
 	if IsChainSocks5Proxy(src) {
 		chainCfg, err := ParseChainSocks5Config(src)
 		if err != nil {
@@ -216,10 +228,17 @@ func buildXrayDiagnostic(src string, proxies []config.BrowserProxy, proxyId stri
 		result.Routes = []interface{}{map[string]interface{}{"type": "field", "inboundTag": []string{"socks-in"}, "outboundTag": "proxy-out"}}
 	}
 
+	dnsConfig, err := parseXrayDNSConfig(dnsServers)
+	if err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		return
+	}
+	if dnsConfig != nil {
+		result.Outbounds, result.Routes = applyXrayBridgeDNS(result.Outbounds, result.Routes)
+	}
 	result.Ok = true
 	result.Inbound = buildXrayDiagnosticInbound()
-	preferredKeySource = src + "\x00" + dnsServersForDiagnostic(proxies, proxyId)
-	result.NodeKey = computeNodeKey(preferredKeySource)
+	result.NodeKey = ComputeBridgeKey(src, dnsServers, ProxyKernelXray)
 	if manager != nil {
 		workDir := manager.resolveWorkdir(result.NodeKey)
 		result.Runtime = buildRuntimeDiagnostic(workDir, "xray-config.json", "xray-stderr.log", "", "xray-error.log")
@@ -312,14 +331,6 @@ func findProxyForDiagnostic(proxies []config.BrowserProxy, proxyId string) (conf
 		}
 	}
 	return config.BrowserProxy{}, false
-}
-
-func dnsServersForDiagnostic(proxies []config.BrowserProxy, proxyId string) string {
-	item, ok := findProxyForDiagnostic(proxies, proxyId)
-	if !ok {
-		return ""
-	}
-	return item.DnsServers
 }
 
 func sanitizeDiagnosticMap(src map[string]interface{}) map[string]interface{} {

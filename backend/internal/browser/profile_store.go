@@ -1,6 +1,7 @@
 package browser
 
 import (
+	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/logger"
 	"os/exec"
 	"strings"
@@ -101,40 +102,45 @@ func (m *Manager) loadProfiles() {
 // SaveProfile persists one changed profile. The caller must hold Mutex, as for
 // SaveProfiles. File-backed configurations still require a complete snapshot.
 func (m *Manager) SaveProfile(profile *Profile) error {
+	if profile == nil {
+		return nil
+	}
 	if m.ProfileDAO != nil {
-		profile.CoreId = normalizeProfileCoreID(profile.CoreId)
-		if err := m.ProfileDAO.Upsert(profile); err != nil {
+		next := *profile
+		next.CoreId = normalizeProfileCoreID(next.CoreId)
+		if err := m.ProfileDAO.Upsert(&next); err != nil {
 			logger.New("Browser").Error("实例配置持久化失败", logger.F("profile_id", profile.ProfileId), logger.F("error", err))
 			return err
 		}
+		*profile = next
 		return nil
 	}
-
-	previous := m.Config.Browser.Profiles
-	if err := m.SaveProfiles(); err != nil {
-		m.Config.Browser.Profiles = previous
-		return err
-	}
-	return nil
+	return m.SaveProfiles()
 }
 
-// SaveProfiles 保存所有实例配置（DAO 模式：逐条 upsert）
+// SaveProfiles persists all instance configurations. The caller must hold Mutex.
 func (m *Manager) SaveProfiles() error {
 	log := logger.New("Browser")
 	if m.ProfileDAO != nil {
+		batch := make([]*Profile, 0, len(m.Profiles))
 		for _, profile := range m.Profiles {
-			profile.CoreId = normalizeProfileCoreID(profile.CoreId)
-			if err := m.ProfileDAO.Upsert(profile); err != nil {
-				log.Error("实例配置持久化失败", logger.F("profile_id", profile.ProfileId), logger.F("error", err))
-				return err
+			if profile != nil {
+				batch = append(batch, profile)
 			}
 		}
-		log.Info("实例配置持久化成功", logger.F("count", len(m.Profiles)))
+		if err := m.ProfileDAO.UpsertMany(batch); err != nil {
+			log.Error("实例配置持久化失败", logger.F("count", len(batch)), logger.F("error", err))
+			return err
+		}
+		log.Info("实例配置持久化成功", logger.F("count", len(batch)))
 		return nil
 	}
 
 	profiles := make([]ProfileConfig, 0, len(m.Profiles))
 	for _, profile := range m.Profiles {
+		if profile == nil {
+			continue
+		}
 		profiles = append(profiles, ProfileConfig{
 			ProfileId:          profile.ProfileId,
 			ProfileName:        profile.ProfileName,
@@ -159,11 +165,32 @@ func (m *Manager) SaveProfiles() error {
 			UpdatedAt:          profile.UpdatedAt,
 		})
 	}
-	m.Config.Browser.Profiles = profiles
-	if err := m.Config.Save(m.ResolveRelativePath("config.yaml")); err != nil {
+	unlock := config.LockConfigWrite()
+	defer unlock()
+	next := *m.Config
+	next.Browser.Profiles = profiles
+	if err := next.SaveLocked(m.ResolveRelativePath("config.yaml")); err != nil {
 		log.Error("浏览器配置持久化失败", logger.F("error", err))
 		return err
 	}
+	m.Config.Browser.Profiles = profiles
 	log.Info("浏览器配置持久化成功（文件）", logger.F("count", len(profiles)))
+	return nil
+}
+
+func (m *Manager) addProfile(profile *Profile) error {
+	if m.ProfileDAO != nil {
+		if err := m.SaveProfile(profile); err != nil {
+			return err
+		}
+		m.Profiles[profile.ProfileId] = profile
+		return nil
+	}
+
+	m.Profiles[profile.ProfileId] = profile
+	if err := m.SaveProfiles(); err != nil {
+		delete(m.Profiles, profile.ProfileId)
+		return err
+	}
 	return nil
 }

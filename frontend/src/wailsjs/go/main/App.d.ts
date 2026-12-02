@@ -10,6 +10,10 @@ import {logger} from '../models';
 import {launchcode} from '../models';
 import {time} from '../models';
 
+export function ApplyAppUpdate(arg1:string,arg2:string):Promise<void>;
+
+export function ApplyPendingAppUpdate():Promise<void>;
+
 export function AutomationDemoCreateProfile():Promise<Record<string, any>>;
 
 export function AutomationDemoCreateProfileWithOptions(arg1:string):Promise<Record<string, any>>;
@@ -236,6 +240,8 @@ export function BrowserProfileExtensionGet(arg1:string):Promise<browser.ProfileE
 
 export function BrowserProfileExtensionSave(arg1:string,arg2:Array<string>,arg3:boolean):Promise<browser.ProfileExtensionSettings>;
 
+export function BrowserProfileFingerprintCapabilityTable(arg1:string,arg2:string):Promise<backend.BrowserFingerprintCapabilityTable>;
+
 export function BrowserProfileFingerprintCheck(arg1:string):Promise<backend.BrowserFingerprintCheckResult>;
 
 export function BrowserProfileFingerprintMatrix(arg1:string,arg2:string,arg3:Array<string>):Promise<backend.BrowserFingerprintCapabilityReport>;
@@ -276,6 +282,8 @@ export function BrowserProfileUpdate(arg1:string,arg2:browser.ProfileInput):Prom
 
 export function BrowserProxyAlignRecords(arg1:string):Promise<Array<config.SourceAlignRecord>>;
 
+export function BrowserProxyApplyChanges(arg1:Array<config.BrowserProxy>,arg2:Array<config.BrowserProxy>,arg3:string):Promise<void>;
+
 export function BrowserProxyBatchCheckIPHealth(arg1:Array<string>,arg2:number):Promise<Array<backend.ProxyIPHealthResult>>;
 
 export function BrowserProxyBatchTestSpeed(arg1:Array<string>,arg2:number):Promise<Array<backend.ProxyTestResult>>;
@@ -285,8 +293,6 @@ export function BrowserProxyBatchWarmupBridge(arg1:Array<string>,arg2:number):Pr
 export function BrowserProxyBuildDiagnostic(arg1:string,arg2:string):Promise<proxy.ProxyBuildDiagnostic>;
 
 export function BrowserProxyCheckIPHealth(arg1:string):Promise<backend.ProxyIPHealthResult>;
-
-export function BrowserProxyApplyChanges(arg1:Array<config.BrowserProxy>,arg2:Array<config.BrowserProxy>,arg3:string):Promise<void>;
 
 export function BrowserProxyCleanupMissing(arg1:string,arg2:boolean):Promise<backend.ProxyMissingCleanupResult>;
 
@@ -344,15 +350,35 @@ export function BrowserSnapshotList(arg1:string):Promise<Array<backend.SnapshotI
 
 export function BrowserSnapshotRestore(arg1:string,arg2:string):Promise<void>;
 
+export function CheckAppUpdate():Promise<backend.AppUpdateInfo>;
+
+export function CheckAppUpdateVersion(arg1:string,arg2:string,arg3:string,arg4:string):Promise<backend.AppUpdateInfo>;
+
+export function CheckAppUpdateWithChannel(arg1:string,arg2:string,arg3:string):Promise<backend.AppUpdateInfo>;
+
+export function CheckAppUpdateWithProxySelection(arg1:string,arg2:string):Promise<backend.AppUpdateInfo>;
+
 export function CheckForUpdates():Promise<Record<string, any>>;
 
 export function ClearAppLogs():Promise<void>;
+
+export function ClearDownloadedAppUpdate():Promise<void>;
+
+export function ClearPendingAppUpdate():Promise<void>;
 
 export function CreateGroup(arg1:browser.GroupInput):Promise<browser.Group>;
 
 export function DeleteBrowserProxyVirtualGroup(arg1:string):Promise<void>;
 
 export function DeleteGroup(arg1:string):Promise<void>;
+
+export function DownloadAppUpdate(arg1:string,arg2:string):Promise<void>;
+
+export function DownloadAppUpdateWithChannel(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<void>;
+
+export function DownloadAppUpdateWithProxy(arg1:string,arg2:string,arg3:string):Promise<void>;
+
+export function DownloadAppUpdateWithProxySelection(arg1:string,arg2:string,arg3:string,arg4:string):Promise<void>;
 
 export function FetchRemoteAuthorProfile(arg1:string,arg2:number):Promise<Record<string, any>>;
 
@@ -364,6 +390,8 @@ export function GetAppConfig():Promise<Record<string, any>>;
 
 export function GetAppLogs():Promise<Array<logger.MemoryLogEntry>>;
 
+export function GetAppUpdatePreferences():Promise<backend.AppUpdatePreferences>;
+
 export function GetAutomationState():Promise<Record<string, any>>;
 
 export function GetBackupFileInfo(arg1:string):Promise<Record<string, any>>;
@@ -372,7 +400,9 @@ export function GetBrowserSettings():Promise<browser.Settings>;
 
 export function GetDashboardStats():Promise<Record<string, any>>;
 
-export function GetDatabaseRecoveryNotice():Promise<Record<string, string> | null>;
+export function GetDatabaseRecoveryNotice():Promise<Record<string, string>>;
+
+export function GetDownloadedAppUpdate():Promise<backend.AppDownloadedUpdate>;
 
 export function GetInterceptor():Promise<logger.MethodInterceptor>;
 
@@ -390,6 +420,8 @@ export function GetMofaSettings():Promise<Record<string, string>>;
 
 export function GetMofaSite():Promise<string>;
 
+export function GetPendingAppUpdate():Promise<backend.UpdatePendingInfo>;
+
 export function GetProxyCheckSettings():Promise<config.ProxyCheckConfig>;
 
 export function GetRunningInstances():Promise<Array<browser.Profile>>;
@@ -402,11 +434,15 @@ export function ListGroups():Promise<Array<browser.GroupWithCount>>;
 
 export function MoveInstancesToGroup(arg1:Array<string>,arg2:string):Promise<void>;
 
+export function NotifyPendingAppUpdate():Promise<void>;
+
 export function OpenBackupPath(arg1:string):Promise<void>;
 
 export function OpenCorePath(arg1:string):Promise<void>;
 
 export function OpenProjectRoot():Promise<void>;
+
+export function OpenUpdatePackageLocation():Promise<void>;
 
 export function OpenUserDataDir(arg1:string):Promise<void>;
 
@@ -419,6 +455,8 @@ export function ReconcileProxyReferences():Promise<backend.ProxyReferenceHealRep
 export function ReloadConfig():Promise<void>;
 
 export function ResetManagedSettings():Promise<void>;
+
+export function SaveAppUpdatePreferences(arg1:string,arg2:string,arg3:string):Promise<void>;
 
 export function SaveAutomationRuntimeSettings(arg1:string,arg2:string):Promise<Record<string, any>>;
 

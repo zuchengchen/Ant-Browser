@@ -180,18 +180,28 @@ func (a *App) migrateToSQLite() error {
 	if err != nil {
 		return fmt.Errorf(`读取实例数据失败: %w`, err)
 	}
-	if len(profiles) == 0 {
+	emptyProfileTable := len(profiles) == 0
+	if emptyProfileTable {
+		deleted, err := a.browserMgr.ProfileDAO.ListDeleted()
+		if err != nil {
+			return fmt.Errorf("读取实例回收站失败: %w", err)
+		}
+		emptyProfileTable = len(deleted) == 0
+	}
+	if emptyProfileTable {
 		if len(a.config.Browser.Profiles) > 0 {
+			legacyProfiles := make([]*browser.Profile, 0, len(a.config.Browser.Profiles))
 			for _, pc := range a.config.Browser.Profiles {
 				coreId := strings.TrimSpace(pc.CoreId)
 				if strings.EqualFold(coreId, "default") {
 					coreId = ""
 				}
-				p := &browser.Profile{
+				legacyProfiles = append(legacyProfiles, &browser.Profile{
 					ProfileId:          pc.ProfileId,
 					ProfileName:        pc.ProfileName,
 					UserDataDir:        pc.UserDataDir,
 					CoreId:             coreId,
+					RestoreLastSession: pc.RestoreLastSession,
 					FingerprintArgs:    pc.FingerprintArgs,
 					ProxyMode:          pc.ProxyMode,
 					ProxyId:            pc.ProxyId,
@@ -201,18 +211,19 @@ func (a *App) migrateToSQLite() error {
 					ProxyBindSourceURL: pc.ProxyBindSourceURL,
 					ProxyBindName:      pc.ProxyBindName,
 					ProxyBindUpdatedAt: pc.ProxyBindUpdatedAt,
+					MemoryLimitMB:      pc.MemoryLimitMB,
 					LaunchArgs:         pc.LaunchArgs,
 					Tags:               pc.Tags,
 					GroupIds:           browser.CloneGroupIDs(pc.GroupIds),
 					Keywords:           pc.Keywords,
 					CreatedAt:          pc.CreatedAt,
 					UpdatedAt:          pc.UpdatedAt,
-				}
-				if err := a.browserMgr.ProfileDAO.Upsert(p); err != nil {
-					return fmt.Errorf(`迁移实例 %q 失败: %w`, pc.ProfileId, err)
-				}
+				})
 			}
-			log.Info("实例数据已迁移", logger.F("count", len(a.config.Browser.Profiles)))
+			if err := a.browserMgr.ProfileDAO.UpsertMany(legacyProfiles); err != nil {
+				return fmt.Errorf("迁移实例失败: %w", err)
+			}
+			log.Info("实例数据已迁移", logger.F("count", len(legacyProfiles)))
 		} else {
 			log.Info("实例表为空，自动创建默认实例")
 			defaultProfile := &browser.Profile{

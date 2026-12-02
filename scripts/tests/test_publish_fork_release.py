@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,6 +10,18 @@ import unittest
 
 SCRIPTS = Path(__file__).resolve().parents[1]
 TAG = "czc-v2.3.4"
+PACKAGES = {
+    "windows-amd64": "AntBrowser-Setup-2.3.4.exe",
+    "darwin-amd64": "AntBrowser-2.3.4-macos-amd64.zip",
+    "darwin-arm64": "AntBrowser-2.3.4-macos-arm64.zip",
+    "linux-amd64": "ant-browser_2.3.4_amd64.deb",
+    "linux-arm64": "ant-browser_2.3.4_arm64.deb",
+}
+PORTABLE = (
+    "AntBrowser-2.3.4-windows-amd64-portable.zip",
+    "AntBrowser-2.3.4-linux-amd64.tar.gz",
+    "AntBrowser-2.3.4-linux-arm64.tar.gz",
+)
 MOCK_GH = """#!/usr/bin/env python3
 from pathlib import Path
 import json, os, sys
@@ -46,9 +59,10 @@ class PublishForkReleaseTests(unittest.TestCase):
         self.write("frontend/package.json", {"version": "2.3.4"})
         self.write("frontend/package-lock.json", {"version": "2.3.4", "packages": {"": {"version": "2.3.4"}}})
         (self.root / "VERSION").write_text("2.3.4-27\n")
-        self.asset = self.root / "release-artifacts/package.zip"
-        self.asset.parent.mkdir()
-        self.asset.write_text("asset")
+        self.artifacts = self.root / "release-artifacts"
+        self.artifacts.mkdir()
+        for name in (*PACKAGES.values(), *PORTABLE):
+            (self.artifacts / name).write_bytes(name.encode())
         gh = self.root / "gh"
         gh.write_text(MOCK_GH)
         gh.chmod(0o755)
@@ -100,10 +114,20 @@ class PublishForkReleaseTests(unittest.TestCase):
         self.assertIn("--verify-tag", calls[1])
         self.assertIn("--draft", calls[1])
         self.assertNotIn("--target", calls[1])
-        self.assertIn("release-artifacts/package.zip", calls[2])
+        for name in (*PACKAGES.values(), *PORTABLE, "update-manifest.json"):
+            self.assertIn("release-artifacts/" + name, calls[2])
         self.assertIn("--draft=false", calls[3])
         self.assertIn("--generate-notes", calls[1])
         self.assertIn("2.3.4-27", (self.root / "release-body").read_text())
+        manifest = json.loads((self.artifacts / "update-manifest.json").read_text())
+        self.assertEqual(manifest["version"], "2.3.4")
+        self.assertEqual(manifest["notesUrl"], "https://github.com/example/fork/releases/tag/" + TAG)
+        self.assertFalse(manifest["force"])
+        self.assertNotIn("--prerelease", calls[1])
+        self.assertEqual(manifest["assets"], {
+            platform: {"name": name, "sha256": hashlib.sha256((self.artifacts / name).read_bytes()).hexdigest()}
+            for platform, name in PACKAGES.items()
+        })
 
     def test_retry_continues_draft_and_skips_published_release(self):
         self.assertNotEqual(self.publish(FAIL_UPLOAD="1").returncode, 0)
@@ -115,10 +139,14 @@ class PublishForkReleaseTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual([args[1] for args in self.calls()][-2:], ["edit", "view"])
 
-    def test_no_asset_does_not_create_release(self):
-        self.asset.unlink()
-        self.assertNotEqual(self.publish().returncode, 0)
+    def test_partial_or_wrong_version_assets_do_not_create_release(self):
+        (self.artifacts / PACKAGES["linux-arm64"]).unlink()
+        (self.artifacts / "ant-browser_2.3.3_arm64.deb").write_bytes(b"stale")
+        result = self.publish()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Missing or empty release package for linux-arm64", result.stderr)
         self.assertEqual([args[1] for args in self.calls()], ["view"])
+        self.assertFalse((self.artifacts / "update-manifest.json").exists())
 
     def test_notes_use_fork_tag_and_incorporate_actual_upstream_merge(self):
         self.git("switch", "-c", "upstream")

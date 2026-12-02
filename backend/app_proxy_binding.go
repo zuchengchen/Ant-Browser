@@ -86,9 +86,7 @@ func (a *App) reconcileProfileProxyBindings(pool []BrowserProxy) int {
 		return 0
 	}
 	if len(fileChanges) > 0 {
-		previousConfig := a.browserMgr.Config.Browser.Profiles
 		if err := a.browserMgr.SaveProfiles(); err != nil {
-			a.browserMgr.Config.Browser.Profiles = previousConfig
 			for _, previous := range fileChanges {
 				*a.browserMgr.Profiles[previous.ProfileId] = previous
 			}

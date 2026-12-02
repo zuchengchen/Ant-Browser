@@ -822,7 +822,6 @@ func (a *App) importProfilePackageFromPathWithModeAndPortableSession(zipPath str
 	batchID := uuid.NewString()
 	stagingRoot := a.profilePackageImportStagingRoot(batchID)
 	swaps := make([]profilePackageDirectorySwap, 0, len(contents.Profiles))
-	originalProfiles := make(map[string]*browser.Profile, len(contents.Profiles))
 	createdExtensionPaths := make([]string, 0)
 	createdCredentialIDs := make([]string, 0, len(portableCredentials))
 	committed := false
@@ -838,19 +837,6 @@ func (a *App) importProfilePackageFromPathWithModeAndPortableSession(zipPath str
 			_ = os.RemoveAll(createdExtensionPaths[index])
 		}
 		rollbackProfilePackageDirectorySwaps(swaps)
-		if len(originalProfiles) == 0 {
-			return
-		}
-		a.browserMgr.Mutex.Lock()
-		for profileID, original := range originalProfiles {
-			if original == nil {
-				delete(a.browserMgr.Profiles, profileID)
-				continue
-			}
-			copyProfile := *original
-			a.browserMgr.Profiles[profileID] = &copyProfile
-		}
-		a.browserMgr.Mutex.Unlock()
 	}()
 
 	seenSourceIDs := make(map[string]struct{}, len(contents.Profiles))
@@ -989,22 +975,6 @@ func (a *App) importProfilePackageFromPathWithModeAndPortableSession(zipPath str
 		mappings[oldID] = newID
 	}
 
-	for _, item := range prepared {
-		a.browserMgr.Mutex.Lock()
-		for _, profileID := range []string{item.Profile.ProfileId, item.ReplacedProfileID} {
-			profileID = strings.TrimSpace(profileID)
-			if profileID == "" {
-				continue
-			}
-			if current, exists := a.browserMgr.Profiles[profileID]; exists && current != nil {
-				copyProfile := *current
-				originalProfiles[profileID] = &copyProfile
-			} else if _, recorded := originalProfiles[profileID]; !recorded {
-				originalProfiles[profileID] = nil
-			}
-		}
-		a.browserMgr.Mutex.Unlock()
-	}
 	if contents.DatabaseSnapshot != nil {
 		created, err := a.materializeProfilePackageExtensionArtifacts(contents.Reader.File, contents.DatabaseSnapshot, stagingRoot, &warnings)
 		createdExtensionPaths = append(createdExtensionPaths, created...)
@@ -1042,13 +1012,36 @@ func (a *App) importProfilePackageFromPathWithModeAndPortableSession(zipPath str
 			return ProfilePackageImportResult{}, err
 		}
 	}
+	saveProfileSnapshot := contents.DatabaseSnapshot == nil && !legacyDatabaseRestore
+	originalProfiles := make(map[string]*browser.Profile)
 	a.browserMgr.Mutex.Lock()
 	for i := range prepared {
 		profile := &prepared[i].Profile
 		if replacedID := strings.TrimSpace(prepared[i].ReplacedProfileID); replacedID != "" {
 			delete(a.browserMgr.Profiles, replacedID)
 		}
+		// File-backed imports use fresh IDs. Capture the previous entry under
+		// the same lock as the snapshot write and rollback.
+		if saveProfileSnapshot {
+			originalProfiles[profile.ProfileId] = a.browserMgr.Profiles[profile.ProfileId]
+		}
 		a.browserMgr.Profiles[profile.ProfileId] = profile
+	}
+	if saveProfileSnapshot {
+		if err := a.browserMgr.SaveProfiles(); err != nil {
+			for profileID, previous := range originalProfiles {
+				if previous == nil {
+					delete(a.browserMgr.Profiles, profileID)
+				} else {
+					a.browserMgr.Profiles[profileID] = previous
+				}
+			}
+			a.browserMgr.Mutex.Unlock()
+			return ProfilePackageImportResult{}, err
+		}
+	}
+	for i := range prepared {
+		profile := &prepared[i].Profile
 		if a.launchCodeSvc != nil {
 			if code, err := a.launchCodeSvc.EnsureCode(profile.ProfileId); err == nil {
 				profile.LaunchCode = code
@@ -1056,11 +1049,6 @@ func (a *App) importProfilePackageFromPathWithModeAndPortableSession(zipPath str
 		}
 	}
 	a.browserMgr.Mutex.Unlock()
-	if contents.DatabaseSnapshot == nil && !legacyDatabaseRestore {
-		if err := a.browserMgr.SaveProfiles(); err != nil {
-			return ProfilePackageImportResult{}, err
-		}
-	}
 	if len(portableSessions) > 0 {
 		a.restorePortableProfileSessions(prepared, portableSessions, &warnings)
 	}

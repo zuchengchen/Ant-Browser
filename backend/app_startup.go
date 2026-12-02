@@ -89,6 +89,8 @@ func (a *App) startup(ctx context.Context) error {
 	a.startupInitRuntimeCleanup()
 	a.restoreKeyPouchRuntime()
 	a.startupReady.Store(true)
+	a.NotifyPendingAppUpdate()
+	a.startupInitAutoUpdateCheck()
 	a.emitRuntimeEvent("app:ready")
 
 	log.Info("应用启动成功")

@@ -36,10 +36,9 @@ func (m *Manager) Delete(profileId string) error {
 			return err
 		}
 	} else {
-		profile.DeletedAt = deletedAt
-		profile.UpdatedAt = deletedAt
 		delete(m.Profiles, profileId)
 		if err := m.SaveProfiles(); err != nil {
+			m.Profiles[profileId] = profile
 			return err
 		}
 	}

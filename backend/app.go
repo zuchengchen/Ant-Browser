@@ -46,6 +46,8 @@ type App struct {
 	forceQuit                   bool
 	quitMode                    quitMode
 	quitMu                      sync.RWMutex
+	updateMu                    sync.Mutex
+	updateDownloading           bool
 	runtimeMu                   sync.RWMutex
 	runtimeStopped              bool
 	startupReady                atomic.Bool

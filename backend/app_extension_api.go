@@ -2,9 +2,7 @@ package backend
 
 import (
 	"ant-chrome/backend/internal/browser"
-	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/logger"
-	"ant-chrome/backend/internal/proxy"
 	"context"
 	"database/sql"
 	"errors"
@@ -229,18 +227,11 @@ func (a *App) extensionDownloadHTTPClient(ctx context.Context, useProxy bool, pr
 	if useProxy && proxyConfig == "" {
 		return nil, nil, fmt.Errorf("已启用下载代理，但代理配置为空，请重新选择代理节点")
 	}
-	if proxyConfig == "" || strings.EqualFold(proxyConfig, "direct://") {
-		log.Info("Chrome 插件下载使用直连")
-		client := &http.Client{Timeout: browser.ExtensionDownloadTimeout(), Transport: proxyCoreDirectTransport()}
-		return client, client.CloseIdleConnections, nil
+	client, release, mode, err := a.unifiedProxyCoreHTTPClient(ctx, browser.ExtensionDownloadTimeout(), proxyConfig)
+	if err == nil {
+		log.Info("已选择 Chrome 插件下载连接", logger.F("mode", mode))
 	}
-	proxies := a.getLatestProxies()
-	connectorType := config.BrowserConnectorXray
-	if a != nil && a.config != nil {
-		connectorType = a.config.Browser.DefaultConnectorType
-	}
-	log.Info("Chrome 插件下载使用代理", logger.F("connector", connectorType), logger.F("protocol", proxy.DetectProxyProtocol(proxyConfig)))
-	return proxy.AcquireProxyHTTPClient(ctx, proxyConfig, "", proxies, a.xrayMgr, a.singboxMgr, a.clashMgr, a.mieruMgr, connectorType, browser.ExtensionDownloadTimeout())
+	return client, release, err
 }
 
 func (a *App) BrowserExtensionInstallLocalFile() (BrowserExtension, error) {

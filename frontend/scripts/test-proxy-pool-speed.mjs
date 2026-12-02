@@ -62,7 +62,7 @@ test('fetch and download candidates retain their deliberately different semantic
   assert.deepEqual(fetchOptions(proxies, results).map(p => [p.proxyId, p.lastLatencyMs]),
     [['D', 5], ['C', 10], ['A', 30]], 'Fetch uses raw positive latency, not toLatencyValue or persisted fallback')
   assert.deepEqual(downloadOptions(proxies, maps(results, { D: true }).latencyMap),
-    [{ value: 'http://A:80', label: 'A · 30ms' }], 'Download excludes failures, testing and zero')
+    [{ value: 'proxy-id:A', label: 'A · 30ms' }], 'Download retains the pool ID and excludes failures, testing and zero')
   assert.equal(proxies[0].lastLatencyMs, undefined, 'Fetch projection must not modify catalog rows')
 })
 
@@ -73,7 +73,7 @@ test('download keeps fastest twenty and stable input order for equal latency', (
   assert.equal(options.length, 20)
   assert.equal(options[0].label, '23 · 1ms')
   assert.equal(options[19].label, '4 · 20ms')
-  const tie = [proxy('second'), proxy('first')]
+  const tie = [proxy('second', { proxyConfig: 'http://same:80' }), proxy('first', { proxyConfig: 'http://same:80' })]
   assert.deepEqual(downloadOptions(tie, { second: 9, first: 9 }).map(item => item.value),
-    ['http://second:80', 'http://first:80'])
+    ['proxy-id:second', 'proxy-id:first'])
 })

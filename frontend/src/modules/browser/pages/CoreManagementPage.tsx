@@ -4,6 +4,7 @@ import { Badge, Button, Card, ConfirmModal, Table, toast } from '../../../shared
 import type { TableColumn } from '../../../shared/components/Table'
 import type { BrowserCore, BrowserCoreInput, BrowserCoreValidateResult, BrowserSettings, BrowserCoreExtended, BrowserProxy } from '../types'
 import { fetchBrowserCores, saveBrowserCore, deleteBrowserCore, setDefaultBrowserCore, validateBrowserCorePath, openCorePath, fetchBrowserSettings, saveBrowserSettings, fetchCoreExtendedInfo, scanBrowserCores, importLocalBrowserCore, BrowserCoreDownload, fetchBrowserProxies, redownloadBrowserCore } from '../api'
+import { proxyDownloadTarget } from '../api/runtime'
 import { Environment, EventsOn, EventsOff } from '../../../wailsjs/runtime/runtime'
 import { CoreDownloadModal } from './coreManagement/CoreDownloadModal'
 import { CoreEditModal } from './coreManagement/CoreEditModal'
@@ -32,6 +33,7 @@ export function CoreManagementPage() {
     startReadyTimeoutMs: 3000,
     startStableWindowMs: 1200,
     defaultConnectorType: 'xray',
+    bridgeCustomDns: '',
   })
   const [settingsModalOpen, setSettingsModalOpen] = useState(false)
   const [settingsForm, setSettingsForm] = useState<CoreSettingsForm>({
@@ -43,6 +45,7 @@ export function CoreManagementPage() {
     restoreLastSession: false,
     startReadyTimeoutMs: 3000,
     startStableWindowMs: 1200,
+    bridgeCustomDns: '',
   })
   const [savingSettings, setSavingSettings] = useState(false)
 
@@ -423,20 +426,17 @@ export function CoreManagementPage() {
       toast.error('缺少内核ID')
       return
     }
+    if (downloadForm.proxyMode === 'custom' && !downloadForm.proxyId.trim()) {
+      toast.error('请选择代理池节点')
+      return
+    }
     setDownloadProgress({ phase: 'starting', progress: 0, message: '准备下载...' })
     try {
-      // 在这儿我们需要从 proxies 中寻找匹配到的代理设定，如果有则传过去的 url
-      let targetProxy = ''
+      let targetProxy = '__direct__'
       if (downloadForm.proxyMode === 'system') {
         targetProxy = '__system__'
-      } else if (downloadForm.proxyMode === 'direct') {
-        targetProxy = '__direct__'
-      } else {
-        const proxyProfile = proxies.find(p => p.proxyId === downloadForm.proxyId)
-        targetProxy = downloadForm.proxyId
-        if (proxyProfile && proxyProfile.proxyConfig) {
-          targetProxy = proxyProfile.proxyConfig
-        }
+      } else if (downloadForm.proxyMode === 'custom') {
+        targetProxy = proxyDownloadTarget(downloadForm.proxyId)
       }
 
       if (downloadForm.mode === 'redownload') {
@@ -461,6 +461,7 @@ export function CoreManagementPage() {
       restoreLastSession: settings.restoreLastSession,
       startReadyTimeoutMs: settings.startReadyTimeoutMs,
       startStableWindowMs: settings.startStableWindowMs,
+      bridgeCustomDns: settings.bridgeCustomDns,
     })
     setSettingsModalOpen(true)
   }
@@ -480,6 +481,7 @@ export function CoreManagementPage() {
         startReadyTimeoutMs: Math.max(1000, Number(settingsForm.startReadyTimeoutMs) || 3000),
         startStableWindowMs: Math.max(0, Number(settingsForm.startStableWindowMs) || 1200),
         defaultConnectorType: settings.defaultConnectorType || 'xray',
+        bridgeCustomDns: settingsForm.bridgeCustomDns,
       }
       await saveBrowserSettings(newSettings)
       setSettings(newSettings)

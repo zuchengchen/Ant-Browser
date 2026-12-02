@@ -3,10 +3,12 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
 	"ant-chrome/backend/internal/logger"
+	"ant-chrome/backend/internal/proxy"
 )
 
 func TestBrowserStartLogsOmitProxyCredentials(t *testing.T) {
@@ -48,5 +50,14 @@ func TestBrowserStartLogsOmitProxyCredentials(t *testing.T) {
 		if strings.Contains(string(body), keyword) {
 			t.Fatal("proxy credentials were written to application logs")
 		}
+	}
+}
+
+func TestBrowserStartRejectsDeletedSelectedProxyWithDirectSnapshot(t *testing.T) {
+	app := newVirtualGroupHealthTestApp(t)
+	profile := &BrowserProfile{ProfileId: "profile", ProxyId: "deleted", ProxyConfig: "direct://"}
+	address, ref, release, err := app.resolveBrowserStartProxy(browserStartInput{ProfileID: profile.ProfileId}, profile)
+	if !errors.Is(err, proxy.ErrProxyConfigUnavailable) || address != "" || ref.valid() || release {
+		t.Fatalf("start address=%q ref=%+v release=%t err=%v", address, ref, release, err)
 	}
 }

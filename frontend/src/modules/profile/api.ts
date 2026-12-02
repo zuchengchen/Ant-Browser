@@ -1,53 +1,26 @@
-import type { AppUpdateCheckResult } from './types'
-
-const getBindings = async () => {
-  try {
-    return await import('../../wailsjs/go/main/App')
-  } catch {
-    return null
-  }
-}
+import * as bindings from '../../wailsjs/go/main/App'
+import type { AppUpdatePreferences } from './types'
 
 export async function loadCurrentAppVersion(): Promise<string> {
-  const bindings: any = await getBindings()
-  const goApp = (window as any).go?.main?.App
-  if (bindings?.GetAppConfig) {
-    const config = await bindings.GetAppConfig()
-    return typeof config?.version === 'string' ? config.version.trim() : ''
-  }
-  if (goApp?.GetAppConfig) {
-    const config = await goApp.GetAppConfig()
-    return typeof config?.version === 'string' ? config.version.trim() : ''
-  }
-  return ''
+  const config = await bindings.GetAppConfig()
+  return typeof config?.version === 'string' ? config.version.trim() : ''
 }
 
-export async function checkForUpdates(): Promise<AppUpdateCheckResult> {
-  const fallback: AppUpdateCheckResult = {
-    ok: false,
-    currentVersion: '',
-    latestVersion: '',
-    updateAvailable: false,
-    releaseUrl: '',
-    error: '当前环境不支持更新检查',
-  }
-  const bindings: any = await getBindings()
-  const goApp = (window as any).go?.main?.App
-  let rawResult: any
-  if (bindings?.CheckForUpdates) {
-    rawResult = await bindings.CheckForUpdates()
-  } else if (goApp?.CheckForUpdates) {
-    rawResult = await goApp.CheckForUpdates()
-  } else {
-    return fallback
-  }
+export const checkAppUpdateVersion = (preferences: AppUpdatePreferences, version: string) =>
+  bindings.CheckAppUpdateVersion(preferences.proxyConfig, preferences.proxyId, preferences.channel, version)
 
-  return {
-    ok: rawResult?.ok === true,
-    currentVersion: typeof rawResult?.currentVersion === 'string' ? rawResult.currentVersion.trim() : '',
-    latestVersion: typeof rawResult?.latestVersion === 'string' ? rawResult.latestVersion.trim() : '',
-    updateAvailable: rawResult?.updateAvailable === true,
-    releaseUrl: typeof rawResult?.releaseUrl === 'string' ? rawResult.releaseUrl.trim() : '',
-    error: typeof rawResult?.error === 'string' ? rawResult.error.trim() : '',
-  }
-}
+export const getAppUpdatePreferences = bindings.GetAppUpdatePreferences
+export const saveAppUpdatePreferences = (preferences: AppUpdatePreferences) =>
+  bindings.SaveAppUpdatePreferences(preferences.proxyConfig, preferences.proxyId, preferences.channel)
+
+export const getDownloadedAppUpdate = bindings.GetDownloadedAppUpdate
+export const getPendingAppUpdate = bindings.GetPendingAppUpdate
+export const clearDownloadedAppUpdate = bindings.ClearDownloadedAppUpdate
+export const clearPendingAppUpdate = bindings.ClearPendingAppUpdate
+export const openUpdatePackageLocation = bindings.OpenUpdatePackageLocation
+export const applyAppUpdate = (version: string) => bindings.ApplyAppUpdate(version, '')
+export const applyPendingAppUpdate = bindings.ApplyPendingAppUpdate
+export const quitForAppUpdate = bindings.ForceQuit
+
+export const downloadAppUpdate = (version: string, preferences: AppUpdatePreferences) =>
+  bindings.DownloadAppUpdateWithChannel(version, '', preferences.proxyConfig, preferences.proxyId, preferences.channel)

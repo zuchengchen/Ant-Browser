@@ -111,6 +111,7 @@ func (a *App) BrowserProxyCoreDownloadInfo(input ProxyCoreDownloadRequest) Proxy
 	ctx := context.Background()
 	client, releaseClient, _, err := a.unifiedProxyCoreHTTPClient(ctx, 30*time.Second, input.ProxyConfig)
 	if err != nil {
+		info.ReleaseURL = ""
 		info.Message = manualProxyCoreDownloadMessage(spec, target, "下载代理配置错误: "+err.Error())
 		return info
 	}

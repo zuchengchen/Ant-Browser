@@ -136,6 +136,10 @@ func (a *App) warmupProxyBridge(proxyId string, proxyConfig string, proxies []Br
 	}
 	result := ProxyBridgeWarmupResult{ProxyId: requestedProxyId}
 	proxyId = strings.TrimSpace(proxyId)
+	if _, err := proxy.ResolveSelectedProxyConfig("", proxies, proxyId); err != nil {
+		result.Error = err.Error()
+		return result
+	}
 	src := strings.TrimSpace(resolveProxyConfigForApp(proxyConfig, proxies, proxyId))
 	if src == "" {
 		result.Error = "代理配置为空"

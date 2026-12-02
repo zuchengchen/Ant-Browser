@@ -286,7 +286,7 @@ export async function runProxyPoolSpeedHookChecks() {
       useLayoutEffect(() => { optionsParentCommits += 1 })
       const props: ComponentProps<typeof ConnectedProxyCoreDownloadModal> = {
         proxies: catalog, open: optionsOpen, core: 'xray', goos: 'linux', goarch: 'amd64',
-        downloadProxy: catalog[0].proxyConfig, progress: null, status: null, statusLoading: false,
+        downloadProxy: 'proxy-id:' + catalog[0].proxyId, progress: null, status: null, statusLoading: false,
         onCoreChange: noop, onGOOSChange: noop, onGOARCHChange: noop, onDownloadProxyChange: noop,
         onClose: noop, onStart: noop,
       }

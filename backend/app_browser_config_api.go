@@ -4,6 +4,7 @@ import (
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/logger"
+	"ant-chrome/backend/internal/proxy"
 	"context"
 	"fmt"
 	"os"
@@ -25,11 +26,18 @@ func (a *App) GetBrowserSettings() BrowserSettings {
 		StartStableWindowMs:    browserStartStableWindowMillis(a.config),
 		DefaultConnectorType:   config.NormalizeBrowserConnectorType(a.config.Browser.DefaultConnectorType),
 		MaxConcurrentInstances: a.config.Browser.MaxConcurrentInstances,
+		BridgeCustomDNS:        config.BridgeCustomDNSValue(a.config),
 	}
 }
 
 func (a *App) SaveBrowserSettings(settings BrowserSettings) error {
 	log := logger.New("Browser")
+	customDNS := strings.TrimSpace(settings.BridgeCustomDNS)
+	if customDNS != "" && !proxy.HasUsableDNS(customDNS) {
+		return fmt.Errorf("自定义桥接 DNS 未包含可用地址，请填写 IP、DoH 或完整 dns: YAML（DoT 适用于 sing-box 和 Mihomo）")
+	}
+	configPath := a.resolveAppPath("config.yaml")
+	unlock := config.LockConfigWrite()
 	previousConnectorType := config.NormalizeBrowserConnectorType(a.config.Browser.DefaultConnectorType)
 	a.config.Browser.UserDataRoot = strings.TrimSpace(settings.UserDataRoot)
 	a.config.Browser.DefaultFingerprintArgs = append([]string{}, settings.DefaultFingerprintArgs...)
@@ -55,9 +63,16 @@ func (a *App) SaveBrowserSettings(settings BrowserSettings) error {
 	} else if a.config.Browser.StartStableWindowMs <= 0 {
 		a.config.Browser.StartStableWindowMs = browserStartStableWindowMillis(nil)
 	}
-	if err := a.config.Save(a.resolveAppPath("config.yaml")); err != nil {
-		log.Error("浏览器配置保存失败", logger.F("error", err))
-		return err
+	settingsToSave := *a.config
+	settingsToSave.Browser.BridgeCustomDNS = customDNS
+	saveErr := settingsToSave.SaveLocked(configPath)
+	if saveErr == nil {
+		a.config.Browser.BridgeCustomDNS = customDNS
+	}
+	unlock()
+	if saveErr != nil {
+		log.Error("浏览器配置保存失败", logger.F("error", saveErr))
+		return saveErr
 	}
 	if previousConnectorType != connectorType {
 		if err := a.invalidateProxyConnectorRuntimeState(); err != nil {

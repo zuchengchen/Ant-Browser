@@ -57,6 +57,14 @@ export function CoreSettingsModal({ open, form, saving, setForm, onClose, onSave
             placeholder="启动 URL"
           />
         </FormItem>
+        <FormItem label="自定义桥接 DNS" hint="留空沿用节点或订阅 DNS。地址可用换行或逗号分隔，也可粘贴 Clash DNS 配置。Xray 节点需要 IP、DoH 或 TCP DNS，sing-box 和 Mihomo 也支持 DoT。已运行的实例重启后生效。">
+          <Textarea
+            value={form.bridgeCustomDns}
+            onChange={e => setForm(prev => ({ ...prev, bridgeCustomDns: e.target.value }))}
+            rows={4}
+            placeholder="留空沿用节点或订阅 DNS"
+          />
+        </FormItem>
         <FormItem label="轻启动模式" hint="先起空白页，实例就绪后再打开默认页面">
           <div className="flex items-center justify-between rounded-lg border border-[var(--color-border-default)] px-3 py-2">
             <span className="text-sm text-[var(--color-text-primary)]">延后打开启动页</span>
