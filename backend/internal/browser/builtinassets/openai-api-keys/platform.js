@@ -1,6 +1,11 @@
 // Chrome serializes this function when it injects it into the platform tab.
 export async function platformStep(step, value) {
-  class PageError extends Error {}
+  class PageError extends Error {
+    constructor(message, recovery = {}) {
+      super(message);
+      this.recovery = recovery;
+    }
+  }
 
   const create = /^create new secret key$/i;
   const submit = /^create secret key$/i;
@@ -11,6 +16,15 @@ export async function platformStep(step, value) {
   const popupTrigger = '[aria-controls][aria-haspopup], [role="combobox"]';
   const oneDay = /^1\s*day$/i;
   const token = /^sk-[a-z\d_-]{20,}$/i;
+  const alertSelector = '[role="alert"], [data-sonner-toast][data-type="error"]';
+  const throttled = /\b(?:rate[- ]limited|rate[- ]limits? (?:exceeded|reached)|too many requests)\b/i;
+  const rejectedKey = /\b(?:(?:could not|failed to|unable to|cannot) create(?: \w+){0,3} (?:api|secret) key|(?:api|secret) key creation failed)\b/i;
+  const restrictions = [
+    /\b(?:unauthorized|forbidden|access denied|not (?:authorized|allowed)|sign in|log in|session expired)\b/i,
+    /\b(?:permission denied|(?:missing|insufficient|do not have|don't have|lack) (?:the )?(?:required )?permissions?)\b/i,
+    /\b(?:quota|(?:api|secret) keys? limit|maximum (?:number of )?(?:(?:api|secret) )?keys)\b/i,
+    /\b(?:(?:project|organization) (?:is )?(?:invalid|disabled|unavailable)|(?:invalid|unsupported) expiration)\b/i,
+  ];
 
   const text = value => (value ?? '').replace(/\s+/g, ' ').trim();
   const visible = element => !!element?.getClientRects().length &&
@@ -19,6 +33,9 @@ export async function platformStep(step, value) {
   const enabled = element => visible(element) && !element.matches(':disabled, [aria-disabled="true"]');
   const button = (root, pattern) => Array.from(root.querySelectorAll(controls))
     .find(element => enabled(element) && pattern.test(label(element)));
+  const alerts = () => Array.from(document.querySelectorAll(alertSelector));
+  const isBlocked = message => restrictions.some(pattern => pattern.test(message));
+  const blockedError = () => new PageError('OpenAI 暂不能创建 Key，请检查登录状态、项目权限、有效期或额度。');
 
   function dialogs() {
     return Array.from(document.querySelectorAll('[role="dialog"], dialog[open], [aria-modal="true"]'))
@@ -56,14 +73,14 @@ export async function platformStep(step, value) {
     }));
   }
 
-  async function waitFor(read, message, milliseconds = 15000) {
+  async function waitFor(read, message, milliseconds = 15000, recovery) {
     const deadline = performance.now() + milliseconds;
-    do {
+    for (;;) {
       const value = read();
       if (value) return value;
+      if (performance.now() >= deadline) throw new PageError(message, recovery);
       await new Promise(resolve => setTimeout(resolve, 100));
-    } while (performance.now() < deadline);
-    throw new PageError(message);
+    }
   }
 
   function expiration(form) {
@@ -86,7 +103,7 @@ export async function platformStep(step, value) {
     const field = await waitFor(() => {
       const current = expiration(form);
       return enabled(current) && current;
-    }, message, 5000);
+    }, message, 5000, {retry: 'safe'});
     if (expiresAfterOneDay(field)) return;
 
     if (field.matches('select')) {
@@ -101,12 +118,12 @@ export async function platformStep(step, value) {
         if (field.getAttribute('aria-expanded') !== 'true') return;
         const menu = document.getElementById(field.getAttribute('aria-controls'));
         return visible(menu) && button(menu, oneDay);
-      }, message, 5000);
+      }, message, 5000, {retry: 'safe'});
       pointerEvent(option, 'pointerup');
       await new Promise(resolve => setTimeout(resolve, 100));
       if (field.getAttribute('aria-expanded') === 'true' && option.isConnected) option.click();
     }
-    await waitFor(() => expiresAfterOneDay(expiration(form)), message, 5000);
+    await waitFor(() => expiresAfterOneDay(expiration(form)), message, 5000, {retry: 'safe'});
   }
 
   function revealedKey(modal) {
@@ -125,61 +142,105 @@ export async function platformStep(step, value) {
     return matches.size === 1 ? Array.from(matches)[0] : '';
   }
 
-  function readKey() {
+  function readKey(submission) {
+    if (submission.key) return submission.key;
     const modal = dialog(save);
-    if (modal) return revealedKey(modal);
-    const errors = Array.from(document.querySelectorAll('[role="alert"], [data-sonner-toast][data-type="error"]'));
-    if (errors.some(element => visible(element) &&
-        /error|fail|limit|too many|could not|try again|denied|unable/i.test(label(element)))) {
-      throw new PageError('OpenAI 页面返回错误，请检查该页面。');
+    if (modal) {
+      const key = revealedKey(modal);
+      if (key && typeof submission === 'object') submission.key = key;
+      return key;
+    }
+    if (!submission.alerts) return '';
+    for (const element of alerts().filter(visible)) {
+      const message = label(element);
+      if (submission.alerts.has(message.toLowerCase())) continue;
+      if (isBlocked(message)) throw blockedError();
+      // A rate-limit notice may also come from another request on the page.
+      if (throttled.test(message) &&
+          ((visible(submission.form) && submission.form.contains(element)) || rejectedKey.test(message))) {
+        throw new PageError('OpenAI 暂时限制请求频率。', {retry: 'safe', reload: true});
+      }
     }
     return '';
   }
 
+  const submission = globalThis.antOpenAIKeySubmission;
+  const matchesSubmission = () => typeof value === 'string' &&
+    globalThis.antOpenAIKeySubmission === submission && (submission === value || submission?.id === value);
+  const unknownResult = () => new PageError('原提交页面已关闭或刷新，请在 OpenAI 页面确认本次提交结果。');
+  let beforeSubmit = false;
   try {
     if (!target) throw new PageError('请在当前实例登录 OpenAI 并打开 API Keys 页面。');
     if (step === 'prepare') {
+      if (dialog(save)) throw new PageError('请先处理 API Keys 页面上待保存的 Key。');
+      const checkAvailability = () => {
+        if (alerts().some(element => visible(element) && isBlocked(label(element)))) throw blockedError();
+      };
+      checkAvailability();
       let form = dialog(create);
       if (!form) {
         const missingEntry = '找不到创建 Key 入口，请检查登录状态或项目权限。';
         const open = await waitFor(() => {
+          checkAvailability();
           if (dialogs().length) throw new PageError('请先处理 API Keys 页面上已打开的弹窗。');
           return button(document, create) || button(document, /^api key actions$/i);
-        }, missingEntry);
+        }, missingEntry, 15000, {retry: 'safe'});
         if (open.matches('[aria-haspopup="menu"]')) {
           await openPopup(open);
           const item = await waitFor(() => {
+            checkAvailability();
             const menu = document.getElementById(open.getAttribute('aria-controls'));
             const scope = visible(menu) ? menu : document;
             return Array.from(scope.querySelectorAll('[role="menuitem"]'))
               .find(element => enabled(element) && create.test(label(element)));
-          }, missingEntry);
+          }, missingEntry, 15000, {retry: 'safe'});
           item.click();
         } else {
           open.click();
         }
-        form = await waitFor(() => dialog(create), '创建 Key 表单未打开。');
+        form = await waitFor(() => {
+          checkAvailability();
+          return dialog(create);
+        }, '创建 Key 表单未打开。', 15000, {retry: 'safe'});
       }
       await selectOneDay(form);
-      await waitFor(() => button(form, submit), '创建按钮不可用，请检查默认项目和表单。');
+      await waitFor(() => {
+        checkAvailability();
+        return button(form, submit);
+      }, '创建按钮暂不可用，请检查默认项目和表单。', 15000, {retry: 'safe'});
+      if (typeof value === 'string' && value) {
+        globalThis.antOpenAIKeySubmission = {id: value, submitted: false};
+      }
       return {};
     }
 
-    if (step === 'submit') {
-      const form = dialog(create);
-      const confirm = form && button(form, submit);
-      if (!confirm || !expiresAfterOneDay(expiration(form))) {
-        return {error: '表单已变化，请重新确认有效期。', beforeSubmit: true};
-      }
-      globalThis.antOpenAIKeySubmission = value;
-      confirm.click();
-    }
-
     if (step === 'submit' || step === 'read') {
-      if (globalThis.antOpenAIKeySubmission !== value) {
-        throw new PageError('原提交页面已关闭或刷新，请在 OpenAI 页面确认本次提交结果。');
+      if (!matchesSubmission()) throw unknownResult();
+      if (submission.failure) return submission.failure;
+      if (submission.submitted === false) {
+        beforeSubmit = true;
+        if (step === 'read') throw new PageError('表单尚未提交。', {retry: 'safe'});
+        if (dialog(save)) throw new PageError('请先处理 API Keys 页面上待保存的 Key。');
+        const form = dialog(create);
+        if (!form) throw new PageError('创建 Key 表单已关闭。', {retry: 'safe'});
+        const confirm = button(form, submit);
+        if (!confirm || !expiresAfterOneDay(expiration(form))) {
+          throw new PageError('表单已变化，请检查默认项目和有效期。');
+        }
+        submission.form = form;
+        submission.alerts = new Set(alerts().map(element => label(element).toLowerCase()));
+        submission.submitted = true;
+        beforeSubmit = false;
+        confirm.click();
       }
-      return {key: await waitFor(readKey, '尚未读到本次提交的完整 Key，请检查 OpenAI 页面。')};
+      return {key: await waitFor(
+        () => {
+          if (!matchesSubmission()) throw unknownResult();
+          return readKey(submission);
+        },
+        '尚未读到本次提交的完整 Key。',
+        15000, {retry: 'read'},
+      )};
     }
 
     if (step === 'close') {
@@ -187,14 +248,24 @@ export async function platformStep(step, value) {
       if (!modal) return {};
       if (revealedKey(modal) !== value) throw new PageError('当前弹窗与已保存的 Key 不一致。');
       const done = button(modal, /^(?:done|close)$/i);
-      if (!done) throw new PageError('Key 已保存，请手动关闭 OpenAI 页面上的弹窗。');
+      const closing = 'Key 已保存，OpenAI 页面上的弹窗尚未关闭。';
+      if (!done) throw new PageError(closing, {retry: 'safe'});
       done.click();
-      await waitFor(() => !visible(modal), 'Key 已保存，请手动关闭 OpenAI 页面上的弹窗。');
+      await waitFor(() => !visible(modal), closing, 15000, {retry: 'safe'});
+      if (submission?.key === value) delete submission.key;
       return {};
     }
 
     throw new PageError('无法执行当前步骤。');
   } catch (error) {
-    return {error: error instanceof PageError ? error.message : '无法操作 OpenAI 页面，请检查该页面。'};
+    const failure = error instanceof PageError
+      ? {error: error.message, ...error.recovery}
+      : {error: '无法操作 OpenAI 页面，请检查该页面。'};
+    if (beforeSubmit) failure.beforeSubmit = true;
+    // Preserve proof that no key was created until the worker clears pending.
+    if ((beforeSubmit || failure.reload) && matchesSubmission() && typeof submission === 'object') {
+      submission.failure = failure;
+    }
+    return failure;
   }
 }

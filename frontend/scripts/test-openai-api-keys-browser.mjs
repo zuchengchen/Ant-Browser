@@ -11,10 +11,11 @@ import { fileURLToPath } from 'node:url'
 const chromeBinary = process.env.CHROMIUM_BIN || 'chromium'
 const extensionPath = fileURLToPath(new URL('../../backend/internal/browser/builtinassets/openai-api-keys', import.meta.url))
 const origin = 'https://platform.openai.com'
+const storageName = 'openaiApiKeys'
 const fixtureKey = (attempt) => 'sk-proj-fixture-' + String(attempt).padStart(3, '0') + '-' + 'a'.repeat(64)
 
 function fixturePage(narrow) {
-  let attempt = 0
+  let forms = 0
   const open = document.querySelector('#open')
   const dialog = document.querySelector('#dialog')
   const popup = document.querySelector('#expiration-options')
@@ -38,10 +39,10 @@ function fixturePage(narrow) {
       document.querySelector('#key-actions').hidden = true
       document.querySelector('#key-actions-trigger').setAttribute('aria-expanded', 'false')
     }
-    attempt += 1
+    const form = ++forms
     dialog.hidden = false
-    const initialExpiration = narrow ? 'Select an expiration' : (attempt % 2 === 0 ? '7 days' : '1 day')
-    const initialName = attempt % 3 === 0 ? 'My Test Key' : ''
+    const initialExpiration = narrow ? 'Select an expiration' : (form % 2 === 0 ? '7 days' : '1 day')
+    const initialName = form % 3 === 0 ? 'My Test Key' : ''
     dialog.innerHTML = `
       <h2>Create new secret key</h2>
       <label for="name">Name</label>
@@ -85,14 +86,14 @@ function fixturePage(narrow) {
     field('submit').onclick = async () => {
       field('submit').disabled = true
       const response = await post('create', {
-        attempt, edits, name: field('name').value, project: field('project').textContent,
+        form, edits, name: field('name').value, project: field('project').textContent,
         expiration: field('project-key-expiration').value,
       })
       if (!response.ok) {
         dialog.insertAdjacentHTML('beforeend', '<p role="alert">Could not create the API key. Rate limit reached.</p>')
         return
       }
-      const { key } = await response.json()
+      const { key, attempt } = await response.json()
       dialog.innerHTML = '<h2>Save your key</h2><input id="secret" readonly><button id="done">Done</button>'
       field('secret').value = key
       field('done').onclick = async () => {
@@ -172,12 +173,14 @@ async function waitFor(check, message, signal, timeout) {
   assert.fail(message)
 }
 
-async function withFixture(t, { failAt = 0, narrow = false }, check) {
+async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, check) {
   const data = await mkdtemp(join(tmpdir(), 'ant-api-keys-browser-'))
   const html = fixtureHTML(narrow)
   let browser
   let exited
   let send
+  let extensionId
+  let storagePage
   const stop = () => browser?.kill('SIGTERM')
   t.signal.addEventListener('abort', stop, { once: true })
   const syntheticKeys = []
@@ -185,7 +188,17 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
   let closed = 0
   let visits = 0
   let fixtureError
-  let initialPage
+
+  async function readBatch() {
+    // The static extension resource gives access to the test profile's storage
+    // without opening the results UI or attaching to the background worker.
+    storagePage ??= openPage(`chrome-extension://${extensionId}/keys.css`, true).then(async page => {
+      await waitFor(() => page.evaluate('!!globalThis.chrome?.storage?.local'), 'Storage observer did not load', t.signal, 5000)
+      return page
+    })
+    const page = await storagePage
+    return page.evaluate(`chrome.storage.local.get('${storageName}').then(stored => stored.${storageName})`)
+  }
 
   async function fulfill({ params: { request, requestId }, sessionId }) {
     const path = new URL(request.url).pathname
@@ -201,24 +214,25 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
     if (path === '/favicon.ico') return response(204)
     const body = JSON.parse(request.postData || '{}')
     if (path === '/_fixture/create' && request.method === 'POST') {
-      assert.equal(closed, attempted, 'a new submission needs the previous result to be saved and closed')
+      assert.equal(closed, syntheticKeys.length, 'a new submission needs the previous result to be saved and closed')
+      assert.ok(Number.isInteger(body.form) && body.form > 0)
       assert.deepEqual(body, {
-        attempt: ++attempted, edits: { name: 0, project: 0 },
-        name: attempted % 3 === 0 ? 'My Test Key' : '',
+        form: body.form, edits: { name: 0, project: 0 },
+        name: body.form % 3 === 0 ? 'My Test Key' : '',
         project: 'Default project', expiration: '1 day',
       })
-      if (attempted === failAt) return response(429)
-      const key = fixtureKey(attempted)
+      const attempt = ++attempted
+      if (rateLimitAt.includes(attempt)) return response(429)
+      // Keep the request in flight until the test closes its tab.
+      if (attempt === holdAt) return
+      const key = fixtureKey(attempt)
       syntheticKeys.push(key)
-      return response(200, Buffer.from(JSON.stringify({ key })).toString('base64'))
+      return response(200, Buffer.from(JSON.stringify({ key, attempt })).toString('base64'))
     }
     if (path === '/_fixture/done' && request.method === 'POST') {
       assert.equal(body.attempt, attempted)
-      assert.equal(closed + 1, attempted)
-      const persisted = await initialPage.evaluate(
-        'chrome.storage.local.get("openaiApiKeys").then(state => state.openaiApiKeys?.keys)',
-      )
-      assert.deepEqual(persisted, syntheticKeys, 'each key must be persisted before Done')
+      assert.equal(closed + 1, syntheticKeys.length)
+      assert.deepEqual((await readBatch())?.keys, syntheticKeys, 'each key must be persisted before Done')
       closed += 1
       return response(200)
     }
@@ -236,6 +250,7 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
   }
 
   async function openBrowser() {
+    storagePage = undefined
     browser = spawn(chromeBinary, [
       '--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
       '--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
@@ -248,11 +263,12 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
     const { extensions } = await send('Extensions.getExtensions')
     const loaded = extensions.find((item) => item.path === extensionPath)
       ?? await send('Extensions.loadUnpacked', { path: extensionPath })
-    return 'chrome-extension://' + loaded.id
+    extensionId = loaded.id
+    return 'chrome-extension://' + extensionId
   }
 
-  async function resultsPage(extensionOrigin) {
-    const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+  async function openPage(url, background = false) {
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank', background })
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
     const command = (method, params) => send(method, params, sessionId)
     const evaluate = async (expression) => {
@@ -264,9 +280,10 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
       }
       return evaluation.result.value
     }
-    await command('Page.navigate', { url: extensionOrigin + '/keys.html' })
+    await command('Page.navigate', { url })
     return {
       evaluate,
+      close: () => send('Target.closeTarget', { targetId }),
       async click(id) {
         await send('Target.activateTarget', { targetId })
         const { x, y } = await evaluate(`(() => {
@@ -285,20 +302,26 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
   }, message, t.signal, timeout)
   try {
     const extensionOrigin = await openBrowser()
-    initialPage = await resultsPage(extensionOrigin)
+    const reopen = () => openPage(extensionOrigin + '/keys.html')
+    const initialPage = await reopen()
     await wait(() => initialPage.evaluate(`document.querySelector("#start")?.disabled === false
       && !document.querySelector("#status").textContent.includes("正在读取保存的结果")`), 'Start did not become available')
     assert.equal(visits, 0, 'opening the extension must not load the API keys page')
     await initialPage.click('start')
     await check({
-      page: initialPage, extensionOrigin, wait,
+      page: initialPage, extensionOrigin, wait, readBatch,
       send: (...args) => send(...args),
-      reopen: () => resultsPage(extensionOrigin),
+      reopen,
       async restart() {
         await send('Browser.close')
         assert.equal(await exited, 0, 'Chromium did not shut down cleanly')
         assert.equal(await openBrowser(), extensionOrigin)
-        return resultsPage(extensionOrigin)
+      },
+      async closePlatform() {
+        const { targetInfos } = await send('Target.getTargets')
+        const tab = targetInfos.find(info => info.type === 'page' && info.url === origin + '/api-keys')
+        assert.ok(tab, 'the in-flight submission needs an API Keys tab')
+        await send('Target.closeTarget', { targetId: tab.targetId })
       },
       async download(page) {
         const path = join(data, 'fixture-downloads')
@@ -326,7 +349,7 @@ async function withFixture(t, { failAt = 0, narrow = false }, check) {
 const unavailable = spawnSync(chromeBinary, ['--version'], { stdio: 'ignore', timeout: 5000 }).status !== 0
 
 test('Chromium saves fifty 1-day keys in sequence, reloads them after restart and copies or exports them', { skip: unavailable, timeout: 60_000 }, async (t) => {
-  await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, restart, download, counts }) => {
+  await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, restart, reopen, download, counts }) => {
     await wait(async () => {
       const state = await page.evaluate(`({
         tone: document.querySelector('#status')?.dataset.tone,
@@ -340,7 +363,8 @@ test('Chromium saves fifty 1-day keys in sequence, reloads them after restart an
     assert.deepEqual(counts(), { attempted: 50, closed: 50, visits: 1 })
     const expected = Array.from({ length: 50 }, (_, index) => fixtureKey(index + 1)).join('\n')
     assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected)
-    const persisted = await restart()
+    await restart()
+    const persisted = await reopen()
     await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'Saved batch was not available after restarting Chromium')
     assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), expected)
     await persisted.click('copy')
@@ -352,14 +376,55 @@ test('Chromium saves fifty 1-day keys in sequence, reloads them after restart an
   })
 })
 
-test('Chromium uses the narrow layout controls and keeps the keys preceding a failed submission', { skip: unavailable, timeout: 60_000 }, async (t) => {
-  await withFixture(t, { failAt: 4, narrow: true }, async ({ page, wait, reopen, counts }) => {
-    await wait(() => page.evaluate('document.querySelector("#status")?.dataset.tone === "error"'), 'Submission failure was not reported', 45_000)
+test('Chromium retries temporary rate limits with the results tab closed and resumes after restarting', { skip: unavailable, timeout: 120_000 }, async (t) => {
+  const rejected = [4, 9]
+  await withFixture(t, { rateLimitAt: rejected, narrow: true }, async ({ page, wait, readBatch, restart, reopen, counts }) => {
+    const waitForRetry = attempt => wait(async () => {
+      if (counts().attempted !== attempt) return false
+      const batch = await readBatch()
+      return batch?.retryAt > Date.now() && batch
+    }, `Submission ${attempt} did not schedule a retry`, 30_000)
+    const firstRetry = await waitForRetry(rejected[0])
     assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
-    const expected = Array.from({ length: 3 }, (_, index) => fixtureKey(index + 1)).join('\n')
-    assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected)
+    assert.equal(firstRetry.pending, null, 'the rejected request should be cleared before retrying')
+    assert.deepEqual(firstRetry.keys, [1, 2, 3].map(fixtureKey))
+    await page.close()
+    const secondRetry = await waitForRetry(rejected[1])
+    assert.deepEqual(counts(), { attempted: 9, closed: 7, visits: 2 })
+    assert.equal(secondRetry.pending, null)
+    assert.deepEqual(secondRetry.keys, [1, 2, 3, 5, 6, 7, 8].map(fixtureKey))
+    await restart()
+    await wait(() => counts().attempted > rejected[1], 'The background worker did not resume without the results tab', 45_000)
+    await wait(async () => {
+      const batch = await readBatch()
+      return batch?.active === false && counts().closed === 50
+    }, 'Chromium did not automatically finish the saved batch after restarting', 75_000)
+    assert.deepEqual(counts(), { attempted: 52, closed: 50, visits: 3 })
+    const expected = Array.from({ length: 52 }, (_, index) => index + 1)
+      .filter(attempt => !rejected.includes(attempt)).map(fixtureKey)
+    assert.deepEqual((await readBatch()).keys, expected)
     const persisted = await reopen()
-    await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'Saved partial batch was not available after reopening')
-    assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), expected)
+    await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'The resumed batch was not available after reopening')
+    assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), expected.join('\n'))
+  })
+})
+
+test('Chromium keeps an unconfirmed submission after its tab closes', { skip: unavailable, timeout: 60_000 }, async (t) => {
+  await withFixture(t, { holdAt: 4 }, async ({ page, wait, readBatch, closePlatform, counts }) => {
+    await wait(() => counts().attempted === 4, 'The in-flight submission did not start', 25_000)
+    const submitted = await readBatch()
+    assert.ok(submitted.pending)
+    const expected = [1, 2, 3].map(fixtureKey)
+    assert.deepEqual(submitted.keys, expected)
+    await closePlatform()
+    const paused = await wait(async () => {
+      const batch = await readBatch()
+      return batch?.paused && batch
+    }, 'The interrupted submission was not paused', 25_000)
+    assert.equal(paused.pending, submitted.pending)
+    assert.deepEqual(paused.keys, expected)
+    assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
+    await wait(() => page.evaluate('document.querySelector("#resume")?.matches(":not([hidden]):enabled")'), 'The paused batch did not expose a continue control')
+    assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected.join('\n'))
   })
 })
