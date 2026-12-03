@@ -1158,6 +1158,141 @@ test('explicit password rejection is distinct from network, rate limit and chall
   assert.equal(awaiting.verdict, undefined)
 })
 
+const passwordPage = auth + '/log-in/password?auth_page=fixture'
+const timeoutText = 'Oops, an error occurred!\nOperation timed out'
+
+test('a password timeout can restore and submit the form in the same document', async t => {
+  const b = browser(t, { kind: 'password', url: passwordPage, text: email })
+  const { main, form, field } = b.page
+  const submit = form.querySelector('button')
+  const normalClick = submit.onClick
+  let retries = 0
+  submit.onClick = () => {
+    normalClick()
+    if (retries) return b.navigate(verified)
+    main.children = []
+    main.innerText = ''
+    const error = main.append('div', { role: 'alert', innerText: timeoutText })
+    error.append('button', { type: 'button', innerText: 'Try again' }).onClick = () => {
+      retries++
+      main.children = [form]
+      main.innerText = email
+      field.value = ''
+    }
+  }
+
+  assert.equal((await b.run()).verdict, 'success')
+  assert.equal(retries, 1)
+  assert.deepEqual(b.clicks.map(click => [click.kind, click.value]), [['password', password], ['password', password]])
+  assert.equal(b.calls.find(call => call.stage === 'retryPassword').value, undefined)
+  assert.deepEqual(b.urls, [passwordPage, settings, 'https://chatgpt.com/'])
+})
+
+test('a timeout retry can restart the login form even when navigation loses its script reply', async t => {
+  let retries = 0
+  const recovered = { kind: 'email', next: { kind: 'password', text: email, next: verified } }
+  const failure = {
+    url: passwordPage, text: timeoutText, loseSubmit: true,
+    onTabPoll({ main }) {
+      if (main.querySelector('a')) return
+      main.append('a', { href: auth + '/log-in', innerText: 'Try again' }).onClick = () => {
+        retries++
+        b.navigate(recovered)
+      }
+    },
+  }
+  const b = browser(t, { kind: 'email', next: { kind: 'password', text: email, next: failure } })
+  assert.equal((await b.run()).verdict, 'success')
+  assert.equal(retries, 1)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['email', 'password', 'email', 'password'])
+})
+
+test('a password receipt from before the retry cannot release the restored form from its document', async t => {
+  let retried = false, progress, oldReceipt
+  const b = browser(t, { kind: 'password', url: passwordPage, text: email, onInject(answer, payload) {
+    const { main, field } = b.page
+    if (retried && answer === 'password' && field.value && !progress) {
+      progress = main.append('div', { role: 'progressbar' })
+    } else if (progress && answer === 'waiting' && payload.stage === 'password') {
+      assert.ok(oldReceipt)
+      void deliver(oldReceipt)
+      b.navigate({ kind: 'password', text: email, next: verified })
+    }
+  } })
+  const runtime = globalThis.chrome.runtime
+  const deliver = runtime.sendMessage
+  runtime.sendMessage = async message => {
+    if (message.type === 'keypouch-login-submitted' && message.stage === 'password' && !retried) oldReceipt = message
+    else return deliver(message)
+  }
+  const { main, form, field, callbacks } = b.page
+  const submit = form.querySelector('button')
+  submit.onClick = () => {
+    callbacks.submit({ target: form, submitter: submit })
+    main.children = []
+    main.innerText = timeoutText
+    main.append('button', { innerText: 'Try again' }).onClick = () => {
+      retried = true
+      main.children = [form]
+      main.innerText = email
+      field.value = ''
+    }
+  }
+
+  assert.equal((await b.run()).status, 'manual')
+  assert.ok(retried && oldReceipt)
+  assert.ok(b.urls.includes(auth + '/log-in/password'))
+  assert.ok(!b.calls.some(call => call.stage === 'password' && call.url !== passwordPage))
+})
+
+test('a persistent password timeout waits for the retry control and stops after two attempts', async t => {
+  const retryTimes = []
+  const b = browser(t, { url: passwordPage, text: timeoutText })
+  const retry = b.page.main.append('button', { innerText: 'Try again', disabled: true })
+  let polls = 0
+  b.page.onTabPoll = () => { if (++polls === 3) retry.disabled = false }
+  retry.onClick = () => retryTimes.push(Date.now())
+
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'manual')
+  assert.match(outcome.message, /密码登录页请求超时/)
+  assert.equal(outcome.verdict, undefined)
+  assert.equal(retryTimes.length, 2)
+  assert.ok(retryTimes[1] - retryTimes[0] >= 2000)
+  assert.deepEqual(b.urls, [passwordPage])
+  assert.deepEqual(b.edits, [])
+})
+
+test('retry ignores other errors, other routes and untrusted controls, and rechecks the original document', async t => {
+  const b = browser(t, {})
+  let retries = 0
+  for (const [page, button] of [
+    [{ url: passwordPage, text: 'Oops, an error occurred!\nToo many requests' }],
+    [{ url: auth + '/email-verification', text: timeoutText }],
+    [{ url: passwordPage, text: timeoutText, title: 'Security verification' }],
+    [{ url: passwordPage, text: timeoutText, alert: 'Incorrect password.' }],
+    [{ url: passwordPage, text: timeoutText }, { href: 'https://example.test/' }],
+  ]) {
+    const current = b.navigate(page)
+    current.main.append(button?.href ? 'a' : 'button', { innerText: 'Try again', ...button }).onClick = () => { retries++ }
+    await b.run()
+  }
+
+  const error = b.navigate({ url: passwordPage, text: timeoutText })
+  const form = error.main.append('form', { action: passwordPage, method: 'get' })
+  form.append('input', { type: 'password', value: password, hidden: true })
+  form.append('button', { innerText: 'Try again', type: 'submit' }).onClick = () => { retries++ }
+  assert.match((await b.run()).message, /密码登录页请求超时/)
+
+  const current = b.navigate({ url: passwordPage, text: timeoutText, onInject: outcome => {
+    if (outcome === 'retryPassword') b.navigate(verified)
+  } })
+  current.main.append('button', { innerText: 'Try again' }).onClick = () => { retries++ }
+  assert.equal((await b.run()).status, 'success')
+  assert.equal(retries, 0)
+  assert.deepEqual(b.edits, [])
+})
+
 test('manual challenge completion reads only account identity in a background tab and closes it', async t => {
   const b = browser(t, verified)
   const inspected = []

@@ -30,7 +30,10 @@ const auth = 'https://auth.openai.com'
 const mfaPath = '/mfa-challenge/fixture'
 const keyOrigin = fixture.site ? new URL(fixture.site).origin : undefined
 const marker = 'AntFixture' + randomUUID()
-const counts = { home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, password: 0, totp: 0, verified: 0, keyRequests: 0 }
+const counts = {
+  home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0,
+  passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, keyRequests: 0,
+}
 const checkedHandoffs = new Set()
 let authenticated = false
 let failure
@@ -227,11 +230,19 @@ async function intercept({ requestId, request }) {
     }
     if (url.origin === auth && url.pathname === '/log-in/password' && request.method === 'GET') {
       assert(checkedHandoffs.has(auth), '须先经过已渲染的 OAuth 授权中转页')
-      // Leave the extension's progress tab before the password receives its first edit.
       const loginTabs = context.pages().filter(tab => !initialPages.has(tab)
         && [auth, chat].includes(new URL(tab.url()).origin))
       assert.equal(loginTabs.length, 1, '应有本次登录发起的唯一官方标签页')
-      await stub.bringToFront()
+      if (url.searchParams.get('fixture') === '1') {
+        // Switch away before the retry and keep the original tab in the background.
+        await stub.bringToFront()
+        counts.passwordTimeouts++
+        return await html(page(`<h1>Oops, an error occurred!</h1>
+          <p>Operation timed out</p><button id="retry" type="button">Try again</button>
+          <script>document.getElementById('retry').addEventListener('click', () => location.replace('?fixture=retry'));</script>`))
+      }
+      assert.equal(url.searchParams.get('fixture'), 'retry')
+      counts.passwordRetries++
       await html(page(form('Enter your password', mfaPath, `
         <label id="email-label" for="display-email">Email address</label>
         <input id="display-email" type="text" readonly aria-labelledby="email-label" value="${fixture.email}">
@@ -306,7 +317,10 @@ try {
   if (failure) throw failure
   assert(status === success, '扩展未确认登录成功')
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
-  assert.deepEqual(counts, { home: 1, logIn: 1, email: 1, loginWith: 1, authorize: 1, password: 1, totp: 1, verified: 1, keyRequests: 0 })
+  assert.deepEqual(counts, {
+    home: 1, logIn: 1, email: 1, loginWith: 1, authorize: 1,
+    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, keyRequests: 0,
+  })
   console.log(JSON.stringify({ nativeToolbarClicks: 1, ...counts, selectedAccountMatched: true }))
 } finally {
   for (const page of context.pages()) {

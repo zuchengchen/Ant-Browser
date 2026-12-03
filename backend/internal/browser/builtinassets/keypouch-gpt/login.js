@@ -14,6 +14,7 @@ const messages = {
   external: ['manual', '请在登录标签页中完成当前身份验证。'],
   unknown: ['manual', '未能确认登录表单或当前账号，请在登录标签页中继续。'],
   redirectStalled: ['manual', '登录跳转未完成，请在登录标签页查看当前页面后继续。'],
+  passwordTimeout: ['manual', 'OpenAI 的密码登录页请求超时，请在登录标签页中继续。'],
   stalled: ['manual', '登录页面未继续，请在实例中查看网页提示。'],
   interrupted: ['manual', '已停止自动填写，可在登录标签页中继续。'],
   interaction: ['manual', '登录页面收到了输入或点击，已停止自动填写。请在该标签页继续。'],
@@ -25,6 +26,9 @@ const signInRedirectPages = ['https://chatgpt.com/auth/login_with', 'https://aut
 const loginTimeout = 90_000
 const redirectTimeout = 15_000
 const redirectRetryWindow = 120_000
+const passwordRetryLimit = 2
+const passwordRetryDelay = 2000
+const passwordRetryStages = ['email', 'usePassword', 'password']
 
 function result(reason) {
   const [status, message] = messages[reason]
@@ -90,7 +94,7 @@ function loginPage(request) {
       if (fill?.complete && fill.form === event.target) {
         const submitted = () => {
           guard.submitted.add(fill.stage)
-          chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage: fill.stage }).catch(() => {})
+          chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage: fill.stage, retry: fill.retry }).catch(() => {})
         }
         // The authenticator form dispatches a separate field-validation
         // submit during input. Its normal Continue button submits the code.
@@ -240,10 +244,24 @@ function loginPage(request) {
   const alerts = shown(authScope, '[role="alert"],[aria-live="assertive"],[data-error],.error-message')
   const invalidCredential = /^(?:(?:incorrect|invalid|wrong) (?:email(?: address)? (?:or|and) password|username or password|password|credentials)|(?:your |the )?password (?:is (?:incorrect|invalid|wrong)|isn['’]t correct)|(?:邮箱或密码|电子邮件或密码|账号或密码|密码)(?:不正确|错误|有误)|(?:電子郵件或密碼|密碼)(?:不正確|錯誤))[.!。！]?$/i
   if (!chat && alerts.some(el => !el.closest(userContent) && invalidCredential.test(el.innerText.trim()))) return 'credentialRejected'
-  if (alerts.some(el => /incorrect|invalid|too many|expired|wrong|unable to|try again|不正确|不正確|无效|無效|错误|錯誤|过期|過期|次数过多/i.test(el.innerText))) return 'rejected'
+  const passwordTimedOut = !chat && /^\/log-in\/password\/?$/.test(here.pathname)
+    && /^\s*Oops, an error occurred!\s*$/im.test(text) && /^\s*Operation timed out[.!]?\s*$/im.test(text)
+  if (alerts.some(el => /incorrect|invalid|too many|expired|wrong|unable to|不正确|不正確|无效|無效|错误|錯誤|过期|過期|次数过多/i.test(el.innerText)
+    || !passwordTimedOut && /try again/i.test(el.innerText))) return 'rejected'
   if (shown(authScope, '[aria-busy="true"],[role="progressbar"]').length) return 'waiting'
 
   let stage, field, button, slots
+  if (passwordTimedOut) {
+    const retry = controls.filter(el => el.matches('button,a,input[type="submit"]') && /^Try again$/i.test(label(el)))
+    if (password || emailField || retry.length > 1) return 'passwordTimeout'
+    if (!retry[0] || !enabled(retry[0])) {
+      guard.passwordRetryControlDeadline ??= Date.now() + 4000
+      return Date.now() < guard.passwordRetryControlDeadline ? 'waiting' : 'passwordTimeout'
+    }
+    delete guard.passwordRetryControlDeadline
+    stage = 'retryPassword'
+    button = retry[0]
+  }
   const retryableMenuAction = new Set(['showSidebar', 'showVerificationSidebar', 'openAccountMenu', 'openWorkspaceMenu'])
   const menuReady = action => (guard.menuClicks?.[action]?.count ?? 0) < 4 && Date.now() >= (guard.menuClicks?.[action]?.after ?? 0)
   // Keep account changes in ChatGPT's own switcher. Adding an account can
@@ -438,7 +456,9 @@ function loginPage(request) {
   }
   if (button?.href) {
     const link = new URL(button.href, here)
-    if (!official(link) || unsafePath(link.pathname) || (button.target && button.target !== '_self')) return 'external'
+    const target = button.target || (stage === 'retryPassword' && document.querySelector('base[target]')?.target)
+    if (!official(link) || unsafePath(link.pathname) || (target && target !== '_self')) return 'external'
+    if (stage === 'retryPassword' && button.hasAttribute('download')) return 'passwordTimeout'
   }
   form ||= button?.form
   if (form) {
@@ -447,6 +467,7 @@ function loginPage(request) {
     const method = button?.getAttribute('formmethod') || form.method
     const emailHandoff = stage === 'email' && chat && action.origin === 'https://auth.openai.com'
     if (!official(action) || (action.origin !== here.origin && !emailHandoff) || unsafePath(action.pathname) || (target && target !== '_self')) return 'unknown'
+    if (stage === 'retryPassword' && button.type === 'submit' && [...form.elements].some(el => el.type === 'password' || /^password$/i.test(el.name) || codeField(el))) return 'passwordTimeout'
     // Native GET submission would include credentials in history and request logs.
     if ((stage === 'password' || stage === 'totp') && method.toLowerCase() !== 'post') return 'unknown'
   }
@@ -482,7 +503,7 @@ function loginPage(request) {
     const matches = (node, value) => emailInput(node) ? node.value.trim().toLowerCase() === value.toLowerCase() : node.value === value
     if (guard.fill?.stage !== stage) {
       if (entries.some(([node, value]) => !value || (node.value && !matches(node, value)))) return 'interrupted'
-      guard.fill = { stage, form, field, companion, slots, index: 0, written: '', node: null, complete: false }
+      guard.fill = { stage, form, field, companion, slots, retry: request.retry, index: 0, written: '', node: null, complete: false }
     }
     const fill = guard.fill
     for (let i = 0; i < fill.index; i++) {
@@ -536,7 +557,17 @@ function loginPage(request) {
     }
     return 'waiting'
   }
-  guard.submitted.add(stage)
+  if (stage === 'retryPassword') {
+    // The error page can return to an earlier form without a new document.
+    for (const step of request.retryStages) guard.submitted.delete(step)
+    if (request.retryStages.includes(guard.fill?.stage)) guard.fill = undefined
+    delete guard.passwordOptionDeadline
+    delete guard.passwordIdentityDeadline
+    // Navigation can destroy the document before the script returns.
+    chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage, retry: request.retry }).catch(() => {})
+  } else {
+    guard.submitted.add(stage)
+  }
   button.click()
   return 'submitted'
 }
@@ -628,15 +659,28 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   let interrupted = false, documentId, confirmedEmail = false, currentCode
   let typing, delay = 0
   let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
+  let passwordRetries = 0, passwordRetryAfter = 0, confirmedPasswordRetry = 0, pendingPasswordRetry
+  const confirmPasswordRetry = retry => {
+    if (!pendingPasswordRetry || pendingPasswordRetry.retry !== retry) return
+    for (const step of passwordRetryStages) {
+      if (submitted.get(step) <= pendingPasswordRetry.startedAt) submitted.delete(step)
+    }
+    confirmedPasswordRetry = retry
+    pendingPasswordRetry = undefined
+  }
   const observe = (message, sender) => {
     if (message?.id !== id || sender.tab?.id !== tabId || sender.frameId !== 0) return
     if (message.type === 'keypouch-login-interaction') {
       interrupted = 'interaction'
       redirectPause?.abort(interrupted)
     }
-    // A form can navigate within the same document. An earlier stage's receipt
-    // must never end a later field that is still waiting to submit.
-    if (message.type === 'keypouch-login-submitted' && sender.documentId === documentId && submitted.has(message.stage)) {
+    if (message.type !== 'keypouch-login-submitted') return
+    if (message.stage === 'retryPassword') {
+      if (sender.documentId === pendingPasswordRetry?.documentId) confirmPasswordRetry(message.retry)
+      return
+    }
+    // A same-document navigation or retry can replace the form while an older receipt is in flight.
+    if (sender.documentId === documentId && message.retry === confirmedPasswordRetry && submitted.has(message.stage)) {
       if (message.stage === 'password' || message.stage === 'totp') usedSavedCredential = true
       if (typing?.stage === message.stage && typing.documentId === sender.documentId) typing = undefined
       if (message.stage === 'email' || message.stage === 'password') confirmedEmail = true
@@ -765,11 +809,27 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       }
       if (stage === 'credentialRejected' || Object.hasOwn(messages, stage)) return finishResult(stage)
       if (!stage || stage === 'waiting') continue
+      if (stage === 'retryPassword') {
+        if (typing) return result('interrupted')
+        const startedAt = Date.now()
+        if (startedAt >= deadline) break
+        if (tab.pendingUrl || tab.status === 'loading' || startedAt < passwordRetryAfter) continue
+        if (passwordRetries >= passwordRetryLimit) return result('passwordTimeout')
+        const retry = ++passwordRetries
+        passwordRetryAfter = startedAt + passwordRetryDelay
+        pendingPasswordRetry = { documentId, retry, startedAt }
+        const action = { ...info, stage, retry, retryStages: passwordRetryStages }
+        const outcome = (await inject({ documentIds: [documentId] }, action).catch(() => null))?.result
+        if (stopped()) return stoppedResult()
+        if (outcome === 'submitted') confirmPasswordRetry(retry)
+        if (outcome === 'credentialRejected' || Object.hasOwn(messages, outcome)) return finishResult(outcome)
+        continue
+      }
       if (submitted.has(stage)) {
         if (Date.now() - submitted.get(stage) > 12000) return result(stage === 'selectSignOut' ? 'accountLimit' : 'stalled')
         continue
       }
-      const action = { ...info, stage }
+      const action = { ...info, stage, retry: confirmedPasswordRetry }
       if (stage === 'email') action.value = email
       if (stage === 'password') {
         if (!account.password) return result('passwordRequired')
