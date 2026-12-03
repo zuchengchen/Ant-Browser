@@ -87,6 +87,12 @@ func (d *SQLiteBookmarkDAO) ReplaceAll(bookmarks []config.BrowserBookmark) error
 	if _, err := tx.Exec(`DELETE FROM browser_bookmarks`); err != nil {
 		return fmt.Errorf("清空书签失败: %w", err)
 	}
+	if _, restored := keptURLs[OutlookBookmarkURL]; restored {
+		if _, err := tx.Exec(`DELETE FROM browser_bookmark_deletions WHERE LOWER(TRIM(url)) IN (?, ?)`,
+			legacyOutlookBookmarkURL, legacyOutlookBookmarkURL+"/"); err != nil {
+			return fmt.Errorf("清除旧 Outlook 书签删除标记失败: %w", err)
+		}
+	}
 	for i, b := range bookmarks {
 		if strings.TrimSpace(b.Name) == "" || strings.TrimSpace(b.URL) == "" {
 			continue
@@ -168,7 +174,7 @@ func (d *SQLiteBookmarkDAO) SyncDeletedURLs(urls []string) error {
 }
 
 func NormalizeBookmarkURL(rawURL string) string {
-	trimmedURL := strings.TrimSpace(rawURL)
+	trimmedURL := UpgradeOutlookBookmarkURL(strings.TrimSpace(rawURL))
 	if trimmedURL == "" {
 		return ""
 	}

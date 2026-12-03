@@ -12,9 +12,17 @@ import (
 )
 
 const (
-	ChatGPTBookmarkURL = "https://chatgpt.com/"
-	OutlookBookmarkURL = "https://outlook.live.com/mail/"
+	ChatGPTBookmarkURL       = "https://chatgpt.com/"
+	OutlookBookmarkURL       = "https://outlook.live.com/mail/?prompt=select_account"
+	legacyOutlookBookmarkURL = "https://outlook.live.com/mail"
 )
+
+func UpgradeOutlookBookmarkURL(rawURL string) string {
+	if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(rawURL), "/"), legacyOutlookBookmarkURL) {
+		return OutlookBookmarkURL
+	}
+	return rawURL
+}
 
 // chromiumEpoch 是 Chrome FILETIME 的起始时间（1601-01-01 UTC）
 var chromiumEpoch = time.Date(1601, 1, 1, 0, 0, 0, 0, time.UTC)
@@ -36,18 +44,28 @@ func EnsureDefaultBookmarks(userDataDir string, bookmarks []config.BrowserBookma
 
 	bookmarksPath := filepath.Join(profileDir, "Bookmarks")
 
-	// 尝试读取已有书签文件
 	var root map[string]interface{}
-	if data, err := os.ReadFile(bookmarksPath); err == nil {
-		_ = json.Unmarshal(data, &root)
-	}
-
 	now := toChromiumTime(time.Now())
-
-	// 初始化空结构
-	if root == nil {
+	data, err := os.ReadFile(bookmarksPath)
+	if os.IsNotExist(err) {
 		root = newEmptyBookmarkRoot(now)
+	} else if err != nil {
+		return err
+	} else if err := json.Unmarshal(data, &root); err != nil {
+		return fmt.Errorf("解析书签失败: %w", err)
+	} else if root == nil {
+		return fmt.Errorf("书签文件缺少根对象")
 	}
+
+	upgraded := replaceBookmarkURLs(root, now, func(node map[string]interface{}) bool {
+		oldURL, _ := node["url"].(string)
+		newURL := UpgradeOutlookBookmarkURL(oldURL)
+		if newURL == oldURL {
+			return false
+		}
+		node["url"] = newURL
+		return true
+	})
 
 	// 取出 bookmark_bar children，按整个书签树收集已有 URL 集合
 	barChildren := extractBarChildren(root)
@@ -62,6 +80,7 @@ func EnsureDefaultBookmarks(userDataDir string, bookmarks []config.BrowserBookma
 		if b.Name == "" || b.URL == "" {
 			continue
 		}
+		b.URL = UpgradeOutlookBookmarkURL(b.URL)
 		key := bookmarkMergeURL(b.URL)
 		if existingURLs[key] {
 			continue
@@ -93,30 +112,24 @@ func EnsureDefaultBookmarks(userDataDir string, bookmarks []config.BrowserBookma
 		added = true
 	}
 
-	if !added {
+	if !added && !upgraded {
 		return nil
 	}
 
-	// 写回
-	roots := root["roots"].(map[string]interface{})
-	bar := roots["bookmark_bar"].(map[string]interface{})
-	bar["children"] = barChildren
-	bar["date_modified"] = now
-	roots["bookmark_bar"] = bar
-	root["roots"] = roots
-
-	out, err := json.MarshalIndent(root, "", "   ")
-	if err != nil {
-		return fmt.Errorf("序列化书签失败: %w", err)
+	if added {
+		roots := root["roots"].(map[string]interface{})
+		bar := roots["bookmark_bar"].(map[string]interface{})
+		bar["children"] = barChildren
+		bar["date_modified"] = now
 	}
-	return os.WriteFile(bookmarksPath, out, 0644)
+	return writeBookmarks(bookmarksPath, root)
 }
 
 func bookmarkMergeURL(rawURL string) string {
 	switch strings.TrimSuffix(NormalizeBookmarkURL(rawURL), "/") {
 	case strings.TrimSuffix(ChatGPTBookmarkURL, "/"):
 		return ChatGPTBookmarkURL
-	case strings.TrimSuffix(OutlookBookmarkURL, "/"):
+	case OutlookBookmarkURL:
 		return OutlookBookmarkURL
 	default:
 		return rawURL
@@ -130,13 +143,6 @@ func ReplaceBookmarkURL(userDataDir string, oldURL string, newURL string) (bool,
 	if oldURL == "" || newURL == "" || strings.EqualFold(oldURL, newURL) {
 		return false, nil
 	}
-	return replaceBookmarkURL(userDataDir, newURL, func(node map[string]interface{}) bool {
-		urlValue, _ := node["url"].(string)
-		return strings.EqualFold(strings.TrimSpace(urlValue), oldURL)
-	})
-}
-
-func replaceBookmarkURL(userDataDir string, newURL string, match func(map[string]interface{}) bool) (bool, error) {
 	bookmarksPath := filepath.Join(userDataDir, "Default", "Bookmarks")
 	data, err := os.ReadFile(bookmarksPath)
 	if err != nil {
@@ -149,9 +155,24 @@ func replaceBookmarkURL(userDataDir string, newURL string, match func(map[string
 	if err := json.Unmarshal(data, &root); err != nil {
 		return false, fmt.Errorf("解析书签失败: %w", err)
 	}
+	if !replaceBookmarkURLs(root, toChromiumTime(time.Now()), func(node map[string]interface{}) bool {
+		urlValue, _ := node["url"].(string)
+		if !strings.EqualFold(strings.TrimSpace(urlValue), oldURL) {
+			return false
+		}
+		node["url"] = newURL
+		node["guid"] = bookmarkGUID(newURL)
+		return true
+	}) {
+		return false, nil
+	}
+	return true, writeBookmarks(bookmarksPath, root)
+}
+
+func replaceBookmarkURLs(root map[string]interface{}, now string, replace func(map[string]interface{}) bool) bool {
 	roots, ok := root["roots"].(map[string]interface{})
 	if !ok {
-		return false, nil
+		return false
 	}
 	changed := false
 	for _, item := range roots {
@@ -160,23 +181,16 @@ func replaceBookmarkURL(userDataDir string, newURL string, match func(map[string
 			continue
 		}
 		if children, ok := folder["children"].([]interface{}); ok {
-			if replaceBookmarkURLInNodes(children, newURL, match) {
-				folder["date_modified"] = toChromiumTime(time.Now())
+			if replaceBookmarkURLInNodes(children, now, replace) {
+				folder["date_modified"] = now
 				changed = true
 			}
 		}
 	}
-	if !changed {
-		return false, nil
-	}
-	out, err := json.MarshalIndent(root, "", "   ")
-	if err != nil {
-		return false, fmt.Errorf("序列化书签失败: %w", err)
-	}
-	return true, os.WriteFile(bookmarksPath, out, 0644)
+	return changed
 }
 
-func replaceBookmarkURLInNodes(nodes []interface{}, newURL string, match func(map[string]interface{}) bool) bool {
+func replaceBookmarkURLInNodes(nodes []interface{}, now string, replace func(map[string]interface{}) bool) bool {
 	changed := false
 	for _, item := range nodes {
 		node, ok := item.(map[string]interface{})
@@ -184,23 +198,50 @@ func replaceBookmarkURLInNodes(nodes []interface{}, newURL string, match func(ma
 			continue
 		}
 		if node["type"] == "url" {
-			if match(node) {
-				node["url"] = newURL
-				node["guid"] = bookmarkGUID(newURL)
+			if replace(node) {
 				changed = true
 			}
 			continue
 		}
 		if node["type"] == "folder" {
 			if children, ok := node["children"].([]interface{}); ok {
-				if replaceBookmarkURLInNodes(children, newURL, match) {
-					node["date_modified"] = toChromiumTime(time.Now())
+				if replaceBookmarkURLInNodes(children, now, replace) {
+					node["date_modified"] = now
 					changed = true
 				}
 			}
 		}
 	}
 	return changed
+}
+
+func writeBookmarks(bookmarksPath string, root map[string]interface{}) error {
+	data, err := json.MarshalIndent(root, "", "   ")
+	if err != nil {
+		return fmt.Errorf("序列化书签失败: %w", err)
+	}
+	mode := os.FileMode(0644)
+	if info, err := os.Stat(bookmarksPath); err == nil {
+		mode = info.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(bookmarksPath), ".Bookmarks-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(tmp.Name())
+	defer tmp.Close()
+	if err := tmp.Chmod(mode); err != nil {
+		return err
+	}
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), bookmarksPath)
 }
 
 // newEmptyBookmarkRoot 构建一个空的书签根结构

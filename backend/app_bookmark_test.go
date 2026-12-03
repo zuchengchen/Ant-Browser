@@ -5,6 +5,7 @@ import (
 	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/database"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -31,7 +32,7 @@ func TestMigrateToSQLiteFiltersDeletedDefaultBookmarks(t *testing.T) {
 	app.db = db
 	app.config = config.DefaultConfig()
 	app.config.Browser.DefaultBookmarks = nil
-	app.config.Browser.DeletedBookmarkURLs = []string{"https://www.google.com/"}
+	app.config.Browser.DeletedBookmarkURLs = []string{"https://www.google.com/", "https://OUTLOOK.live.com/MAIL"}
 	app.browserMgr = browser.NewManager(app.config, app.appRoot)
 	app.browserMgr.CoreDAO = browser.NewSQLiteCoreDAO(db.GetConn())
 	app.browserMgr.ProxyDAO = browser.NewSQLiteProxyDAO(db.GetConn())
@@ -39,7 +40,12 @@ func TestMigrateToSQLiteFiltersDeletedDefaultBookmarks(t *testing.T) {
 	app.browserMgr.BookmarkDAO = bookmarkDAO
 	app.browserMgr.ProxyVirtualGroupDAO = browser.NewSQLiteProxyVirtualGroupDAO(db.GetConn())
 
-	app.migrateToSQLite()
+	if err := app.migrateToSQLite(); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.migrateToSQLite(); err != nil {
+		t.Fatal(err)
+	}
 	bookmarks, err := bookmarkDAO.List()
 	if err != nil {
 		t.Fatal(err)
@@ -50,6 +56,9 @@ func TestMigrateToSQLiteFiltersDeletedDefaultBookmarks(t *testing.T) {
 	if containsBookmarkURL(bookmarks, "https://ping0.cc/") {
 		t.Fatalf("SQLite-deleted default bookmark was initialized: %#v", bookmarks)
 	}
+	if containsBookmarkURL(bookmarks, browser.OutlookBookmarkURL) {
+		t.Fatalf("legacy Outlook deletion marker was ignored: %#v", bookmarks)
+	}
 	if !containsBookmarkURL(bookmarks, fingerprintCheckBookmarkURL) {
 		t.Fatalf("protected fingerprint bookmark was not initialized: %#v", bookmarks)
 	}
@@ -58,8 +67,44 @@ func TestMigrateToSQLiteFiltersDeletedDefaultBookmarks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(deletedURLs) != 2 || !containsStringValue(deletedURLs, "https://ping0.cc/") || !containsStringValue(deletedURLs, "https://www.google.com/") {
+	if len(deletedURLs) != 3 || !containsStringValue(deletedURLs, "https://ping0.cc/") ||
+		!containsStringValue(deletedURLs, "https://www.google.com/") || !containsStringValue(deletedURLs, browser.OutlookBookmarkURL) {
 		t.Fatalf("deletion markers after migration = %#v", deletedURLs)
+	}
+}
+
+func TestMigrateToSQLiteUpdatesLegacyOutlookBookmarkInPlace(t *testing.T) {
+	app, db := newProfileMigrationTestApp(t, t.TempDir(), config.DefaultConfig())
+	bookmarkDAO := browser.NewSQLiteBookmarkDAO(db.GetConn())
+	initial := []BrowserBookmark{
+		{Name: "My Outlook", URL: "https://outlook.live.com/mail/", OpenOnStart: true},
+		{Name: "ChatGPT", URL: browser.ChatGPTBookmarkURL},
+		{Name: "Custom Outlook", URL: "https://outlook.live.com/mail/?prompt=login"},
+	}
+	if err := bookmarkDAO.ReplaceAll(initial); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.GetConn().Exec(`INSERT INTO browser_bookmark_deletions (url) VALUES (?)`, "https://outlook.live.com/MAIL"); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.migrateToSQLite(); err != nil {
+		t.Fatal(err)
+	}
+	bookmarks, err := bookmarkDAO.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := slices.Clone(initial)
+	want[0].URL = browser.OutlookBookmarkURL
+	if !slices.Equal(bookmarks, want) {
+		t.Fatalf("migrated bookmarks = %#v, want %#v", bookmarks, want)
+	}
+	deletedURLs, err := bookmarkDAO.DeletedURLs()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(deletedURLs) != 0 {
+		t.Fatalf("deletion markers for the active Outlook bookmark = %#v, want none", deletedURLs)
 	}
 }
 

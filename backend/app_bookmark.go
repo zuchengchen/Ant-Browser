@@ -38,7 +38,6 @@ var protectedBookmarkList = []BrowserBookmark{
 
 func addDefaultOutlookBookmark(items []BrowserBookmark, deletedURLs []string) []BrowserBookmark {
 	chatGPT := strings.TrimSuffix(browser.ChatGPTBookmarkURL, "/")
-	outlook := strings.TrimSuffix(browser.OutlookBookmarkURL, "/")
 	chatGPTIndex := -1
 	for i, item := range items {
 		switch strings.TrimSuffix(bookmarkURLKey(item.URL), "/") {
@@ -46,7 +45,7 @@ func addDefaultOutlookBookmark(items []BrowserBookmark, deletedURLs []string) []
 			if chatGPTIndex == -1 {
 				chatGPTIndex = i
 			}
-		case outlook:
+		case browser.OutlookBookmarkURL:
 			return items
 		}
 	}
@@ -54,7 +53,7 @@ func addDefaultOutlookBookmark(items []BrowserBookmark, deletedURLs []string) []
 		return items
 	}
 	for _, url := range deletedURLs {
-		if strings.TrimSuffix(bookmarkURLKey(url), "/") == outlook {
+		if bookmarkURLKey(url) == browser.OutlookBookmarkURL {
 			return items
 		}
 	}
@@ -143,7 +142,7 @@ func mergeBookmarksByURL(items []BrowserBookmark, required []BrowserBookmark) []
 	seen := make(map[string]struct{}, len(items)+len(required))
 	appendOne := func(item BrowserBookmark) {
 		name := strings.TrimSpace(item.Name)
-		url := strings.TrimSpace(item.URL)
+		url := browser.UpgradeOutlookBookmarkURL(strings.TrimSpace(item.URL))
 		if name == "" || url == "" {
 			return
 		}

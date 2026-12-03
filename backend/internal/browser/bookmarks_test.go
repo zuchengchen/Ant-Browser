@@ -69,10 +69,20 @@ func TestEnsureDefaultBookmarksInsertsOutlookAfterExistingChatGPT(t *testing.T) 
 		t.Fatal("other bookmarks changed")
 	}
 
-	// A user may move Outlook or use its URL without a trailing slash.
-	outlook["url"] = strings.TrimSuffix(OutlookBookmarkURL, "/")
+	// A user may rename Outlook and move an older URL into a folder.
+	outlook["name"] = "My Outlook"
+	outlook["url"] = "HTTPS://OUTLOOK.LIVE.COM/MAIL"
 	roots := after["roots"].(map[string]interface{})
-	roots["bookmark_bar"].(map[string]interface{})["children"] = append(remaining, outlook)
+	roots["bookmark_bar"].(map[string]interface{})["children"] = remaining
+	other := roots["other"].(map[string]interface{})
+	mailBookmarks := []interface{}{
+		outlook,
+		map[string]interface{}{"id": "12", "type": "url", "name": "Inbox link", "url": "https://outlook.live.com/mail/0/inbox"},
+		map[string]interface{}{"id": "13", "type": "url", "name": "Custom sign-in", "url": "https://outlook.live.com/mail/?prompt=login"},
+	}
+	other["children"] = append(other["children"].([]interface{}), map[string]interface{}{
+		"id": "11", "type": "folder", "name": "Mail", "children": mailBookmarks,
+	})
 	reordered, err := json.Marshal(after)
 	if err != nil {
 		t.Fatal(err)
@@ -87,8 +97,27 @@ func TestEnsureDefaultBookmarksInsertsOutlookAfterExistingChatGPT(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if string(final) != string(reordered) {
-		t.Fatal("merging defaults again changed the user's bookmark order or duplicated Outlook")
+	if err := json.Unmarshal(final, &after); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(extractBarChildren(after), remaining) {
+		t.Fatal("merging defaults changed the bookmark bar or duplicated Outlook")
+	}
+	finalOther := after["roots"].(map[string]interface{})["other"].(map[string]interface{})
+	finalFolder := finalOther["children"].([]interface{})[1].(map[string]interface{})
+	outlook["url"] = OutlookBookmarkURL
+	if !reflect.DeepEqual(finalFolder["children"], mailBookmarks) {
+		t.Fatalf("mail folder bookmarks = %#v, want %#v", finalFolder["children"], mailBookmarks)
+	}
+	if err := EnsureDefaultBookmarks(userDataDir, defaults); err != nil {
+		t.Fatal(err)
+	}
+	again, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(again) != string(final) {
+		t.Fatal("repeating the Outlook migration changed the bookmarks again")
 	}
 }
 

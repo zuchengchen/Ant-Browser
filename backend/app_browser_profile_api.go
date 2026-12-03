@@ -5,6 +5,7 @@ import (
 	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/logger"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -274,8 +275,12 @@ func (a *App) migrateToSQLite() error {
 			}
 		}
 	}
-	updated := addDefaultOutlookBookmark(bookmarks, deletedURLs)
-	if !seeding && len(updated) == len(bookmarks) {
+	updated := slices.Clone(bookmarks)
+	for i := range updated {
+		updated[i].URL = browser.UpgradeOutlookBookmarkURL(updated[i].URL)
+	}
+	updated = addDefaultOutlookBookmark(updated, deletedURLs)
+	if !seeding && slices.Equal(updated, bookmarks) {
 		return nil
 	}
 	if err := a.browserMgr.BookmarkDAO.ReplaceAll(updated); err != nil {
