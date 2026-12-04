@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"testing"
 )
@@ -141,7 +142,15 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 			t.Errorf("Outlook extension %s = %v, want %v: %v", field, got, want, err)
 		}
 	}
-	for _, field := range []string{"optional_permissions", "optional_host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"} {
+	var scripts []map[string][]string
+	wantScripts := []map[string][]string{{
+		"matches": {"https://account.live.com/interrupt/credentialaction*"},
+		"js":      {"recovery-email.js"},
+	}}
+	if err := json.Unmarshal(manifest["content_scripts"], &scripts); err != nil || !reflect.DeepEqual(scripts, wantScripts) {
+		t.Errorf("Outlook extension content scripts = %v, want %v: %v", scripts, wantScripts, err)
+	}
+	for _, field := range []string{"optional_permissions", "optional_host_permissions", "externally_connectable", "web_accessible_resources"} {
 		if _, present := manifest[field]; present {
 			t.Errorf("unexpected Outlook extension manifest field %q", field)
 		}

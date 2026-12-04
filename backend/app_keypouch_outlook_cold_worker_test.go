@@ -286,6 +286,7 @@ func coldOutlookLegacyBundle(t *testing.T, extension, version string) func() {
 		t.Fatal(err)
 	}
 	manifest["version"] = version
+	delete(manifest, "content_scripts")
 	background := map[string]string{"service_worker": "toolbar.js"}
 	script := `chrome.action.onClicked.addListener(({ windowId }) => {
   chrome.tabs.create({ windowId, url: 'https://outlook.live.com/mail/?prompt=select_account' })
