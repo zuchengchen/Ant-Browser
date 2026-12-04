@@ -53,7 +53,7 @@ function signInDocument(kind, options = {}) {
   const consumer = location.origin === 'https://login.live.com'
   const form = {
     method: 'post',
-    target: '',
+    target: options.formTarget ?? '',
     action: options.formAction ?? (consumer ? 'https://login.live.com/ppsecure/post.srf' : microsoftLogin),
     matches: selector => consumer && kind === 'password' && selector === 'form#i0281[data-testid="passwordForm"]',
     querySelector: selector => selector === 'input[type="hidden"][name="loginfmt"]' && options.formEmail
@@ -76,6 +76,7 @@ function signInDocument(kind, options = {}) {
   const submitted = []
   const button = element({
     form,
+    getAttribute: name => name === 'formtarget' ? options.submitTarget ?? null : null,
     hasAttribute: () => false,
     click() {
       const input = kind === 'email' ? username : pwd
@@ -84,6 +85,9 @@ function signInDocument(kind, options = {}) {
   })
   const document = {
     querySelector(selector) {
+      if (selector === 'base[target]') {
+        return options.baseTarget === undefined ? null : element({ getAttribute: () => options.baseTarget })
+      }
       if (selector === 'input#i0116[name="loginfmt"][type="email"]') return kind === 'email' ? username : null
       if (selector === 'input#usernameEntry[type="email"][autocomplete~="username"]') return null
       if (selector === 'input#i0118[name="passwd"][type="password"]') return pwd
@@ -325,10 +329,36 @@ test('a lookalike origin gets no injection', { timeout: 5000 }, async t => {
   assert.deepEqual(browser.injections, [])
 })
 
+test('top-level Microsoft email and password forms can submit to _top', () => {
+  const usernamePage = signInDocument('email', { formTarget: '_top' })
+  const passwordPage = signInDocument('password', { formTarget: '_blank', submitTarget: '_top' })
+  for (const [doc, kind, value] of [[usernamePage, 'email', email], [passwordPage, 'password', password]]) {
+    assert.equal(doc.run(outlookSignInPage, [kind, email]), kind)
+    assert.deepEqual(doc.submitted, [])
+    assert.equal(doc.run(outlookSignInPage, [kind, email, value]), 'submitted')
+    assert.deepEqual(doc.submitted, [{ kind, value, events: ['input', 'change'] }])
+  }
+})
+
+test('a form with a new or named browsing context as its effective target gets no credentials', () => {
+  for (const options of [
+    { formTarget: '_blank' },
+    { formTarget: '_top', submitTarget: 'different-window' },
+    { baseTarget: '_blank' },
+    { formTarget: '_top', submitTarget: '', baseTarget: 'different-window' },
+  ]) {
+    const doc = signInDocument('password', options)
+    assert.equal(doc.run(outlookSignInPage, ['password', email, password]), 'waiting')
+    assert.deepEqual(doc.submitted, [])
+  }
+})
+
 test('an OAuth form for a different redirect, a different POST origin and non-top frames get no credentials', () => {
-  const wrongRedirect = signInDocument('email', { url: microsoftAuthorize.replace(encodeURIComponent(outlookMail), 'https://example.test') })
-  const wrongPost = signInDocument('password', { formAction: 'https://example.test/common/login' })
-  const frame = signInDocument('password', { frame: true })
+  const wrongRedirect = signInDocument('email', {
+    url: microsoftAuthorize.replace(encodeURIComponent(outlookMail), 'https://example.test'), formTarget: '_top',
+  })
+  const wrongPost = signInDocument('password', { formAction: 'https://example.test/common/login', formTarget: '_top' })
+  const frame = signInDocument('password', { frame: true, formTarget: '_top' })
   assert.equal(wrongRedirect.run(outlookSignInPage, ['email', email, email]), 'continue')
   assert.equal(wrongPost.run(outlookSignInPage, ['password', email, password]), 'waiting')
   assert.equal(frame.run(outlookSignInPage, ['password', email, password]), 'continue')

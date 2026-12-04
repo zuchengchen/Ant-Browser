@@ -443,7 +443,7 @@ func (fixture *coldOutlookWeb) serve(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, coldOutlookAuthorize, http.StatusSeeOther)
 	case r.Host == "login.microsoftonline.com" && r.URL.Path == "/common/oauth2/v2.0/authorize" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "authorize")
-		_, _ = io.WriteString(w, `<!doctype html><form method="post" action="/common/login">
+		_, _ = io.WriteString(w, `<!doctype html><form method="post" action="/common/login" target="_top">
 <input id="i0116" name="loginfmt" type="email" autocomplete="username" required>
 <input id="i0118" name="passwd" type="password" aria-hidden="true" style="opacity:0;position:absolute;left:-1000px">
 <input id="idSIButton9" type="submit" value="Next"></form>`)
@@ -456,7 +456,7 @@ func (fixture *coldOutlookWeb) serve(w http.ResponseWriter, r *http.Request) {
 		switch r.Form.Get("passwd") {
 		case "":
 			fixture.visits = append(fixture.visits, "email")
-			_, _ = fmt.Fprintf(w, `<!doctype html><p id="displayName">%s</p><form method="post" action="/common/login">
+			_, _ = fmt.Fprintf(w, `<!doctype html><p id="displayName">%s</p><form method="post" action="/common/login" target="_top">
 <input name="loginfmt" type="hidden" value="%s">
 <input id="i0118" name="passwd" type="password" required>
 <input id="idSIButton9" type="submit" value="Sign in"></form>`, coldOutlookMailEmail, coldOutlookMailEmail)

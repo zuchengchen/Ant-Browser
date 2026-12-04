@@ -66,10 +66,12 @@ export function outlookSignInPage(step, email, value) {
   const button = buttons[0]
   function safeSubmit() {
     if (!visible(button) || button.matches(':disabled') || button.getAttribute('aria-disabled') === 'true') return false
-    const target = button.getAttribute('formtarget') ?? form.target
+    const target = (button.getAttribute('formtarget') ?? form.target) ||
+      document.querySelector('base[target]')?.getAttribute('target')
     const method = button.getAttribute('formmethod') ?? form.method
     const action = new URL(button.hasAttribute('formaction') ? button.formAction : form.action)
-    if ((target && target !== '_self') || method.toLowerCase() !== 'post' ||
+    // This function runs in the top frame, where _top submits in the same tab.
+    if ((target && target !== '_self' && target !== '_top') || method.toLowerCase() !== 'post' ||
         action.origin !== address.origin || action.username || action.password) return false
     return aad ? action.pathname === loginPath
       : action.pathname === consumerPost || (step === 'email' && action.pathname === address.pathname)
