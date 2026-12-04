@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Outlook 登录",
   "description": "在当前 Ant 实例中打开 Outlook，并使用 KeyPouch 交付的凭据登录。",
-  "version": "1.1.4",
+  "version": "1.1.5",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv050HiDK3yHb39jzA/N7MZNfLs+PfsF2qJXtdTkLBiY3ATZFktgyczL7Y/iu8BZEnFhP/hKvO8CnG5ESp3LRRzi55MMEO7zc547ljpt9QyFP2VxTgf13XPmhcoadNFnyn3QImpJUx8eHDws0U7ugiLJw4q1nm47sX6+Y4r1pNGIZjhhXhAOKYBQK7Gf6ag3dAiNazbbfC2kgBx5k0D8AwlGQwn5vTEHC8dj1RYv9LRAn+5XA0YtRuBouSMxnrZFpq+fTUdyorc3DOVye58NB8mpumQYiu63gHw9gHkOyilisZHJwgOMID5S2Z6lgpesgGAEwPCCKcYvIHaEtkpXhtwIDAQAB",
   "icons": {
     "16": "icon-16.png",
@@ -16,6 +16,7 @@
       "32": "icon-32.png"
     }
   },
+  "options_page": "options.html",
   "background": {
     "service_worker": "outlook-worker-1.1.4.js",
     "type": "module"

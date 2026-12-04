@@ -1,0 +1,27 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Outlook 登录 · 插件选项</title>
+  <link rel="icon" href="icon-32.png">
+  <link rel="stylesheet" href="options.css">
+  <script type="module" src="options.js"></script>
+</head>
+<body>
+  <main>
+    <h1>Outlook 登录设置</h1>
+    <form id="settings">
+      <fieldset id="controls" disabled>
+        <label for="email">此实例的备用邮箱</label>
+        <input id="email" type="email" maxlength="254" autocomplete="off" spellcheck="false">
+        <div class="actions">
+          <button id="save" type="submit">保存</button>
+          <button id="copy" type="button" disabled>复制邮箱</button>
+        </div>
+      </fieldset>
+    </form>
+    <p id="status" role="status"></p>
+  </main>
+</body>
+</html>
