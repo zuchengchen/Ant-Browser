@@ -55,6 +55,74 @@ func (d *SQLiteBookmarkDAO) List() ([]config.BrowserBookmark, error) {
 	return list, rows.Err()
 }
 
+// MigrateOutlookBookmarks updates the saved default without replacing its row.
+func (d *SQLiteBookmarkDAO) MigrateOutlookBookmarks() error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+
+	// Keep an existing /mail entry first, otherwise keep the first visible alias.
+	urls, err := storedOutlookBookmarkURLs(tx, `SELECT url FROM browser_bookmarks
+		ORDER BY (url = ?) DESC, sort_order, id`, OutlookBookmarkURL)
+	if err != nil || len(urls) == 0 {
+		return err
+	}
+	keep := urls[0]
+	for _, duplicate := range urls[1:] {
+		if _, err := tx.Exec(`UPDATE browser_bookmarks SET open_on_start = 1
+			WHERE url = ? AND open_on_start = 0 AND EXISTS (
+				SELECT 1 FROM browser_bookmarks WHERE url = ? AND open_on_start <> 0)`, keep, duplicate); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(`DELETE FROM browser_bookmarks WHERE url = ?`, duplicate); err != nil {
+			return err
+		}
+	}
+	if keep != OutlookBookmarkURL {
+		if _, err := tx.Exec(`UPDATE browser_bookmarks SET url = ? WHERE url = ?`, OutlookBookmarkURL, keep); err != nil {
+			return err
+		}
+	}
+	if err := clearOutlookBookmarkDeletions(tx); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func storedOutlookBookmarkURLs(tx *sql.Tx, query string, args ...any) ([]string, error) {
+	rows, err := tx.Query(query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var urls []string
+	for rows.Next() {
+		var rawURL string
+		if err := rows.Scan(&rawURL); err != nil {
+			return nil, err
+		}
+		if UpgradeOutlookBookmarkURL(rawURL) == OutlookBookmarkURL {
+			urls = append(urls, rawURL)
+		}
+	}
+	return urls, rows.Err()
+}
+
+func clearOutlookBookmarkDeletions(tx *sql.Tx) error {
+	urls, err := storedOutlookBookmarkURLs(tx, `SELECT url FROM browser_bookmark_deletions`)
+	if err != nil {
+		return err
+	}
+	for _, url := range urls {
+		if _, err := tx.Exec(`DELETE FROM browser_bookmark_deletions WHERE url = ?`, url); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 // ReplaceAll 原子替换全部书签（事务保证）
 func (d *SQLiteBookmarkDAO) ReplaceAll(bookmarks []config.BrowserBookmark) error {
 	tx, err := d.db.Begin()
@@ -88,8 +156,7 @@ func (d *SQLiteBookmarkDAO) ReplaceAll(bookmarks []config.BrowserBookmark) error
 		return fmt.Errorf("清空书签失败: %w", err)
 	}
 	if _, restored := keptURLs[OutlookBookmarkURL]; restored {
-		if _, err := tx.Exec(`DELETE FROM browser_bookmark_deletions WHERE LOWER(TRIM(url)) IN (?, ?)`,
-			legacyOutlookBookmarkURL, legacyOutlookBookmarkURL+"/"); err != nil {
+		if err := clearOutlookBookmarkDeletions(tx); err != nil {
 			return fmt.Errorf("清除旧 Outlook 书签删除标记失败: %w", err)
 		}
 	}

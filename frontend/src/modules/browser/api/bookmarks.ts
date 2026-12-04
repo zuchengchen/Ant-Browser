@@ -12,7 +12,7 @@ export async function fetchBookmarks(): Promise<BrowserBookmark[]> {
     { name: 'Gmail', url: 'https://mail.google.com/', openOnStart: false },
     { name: 'Claude', url: 'https://claude.ai/', openOnStart: false },
     { name: 'ChatGPT', url: 'https://chatgpt.com/', openOnStart: false },
-    { name: 'Outlook', url: 'https://outlook.live.com/mail/?prompt=select_account', openOnStart: false },
+    { name: 'Outlook', url: 'https://outlook.live.com/mail', openOnStart: false },
     { name: 'YouTube', url: 'https://www.youtube.com/', openOnStart: false },
     { name: 'IPPure', url: 'https://ippure.com/', openOnStart: false },
     { name: 'IPLark', url: 'https://iplark.com/', openOnStart: false },

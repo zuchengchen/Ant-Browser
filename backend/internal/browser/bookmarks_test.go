@@ -58,7 +58,7 @@ func TestEnsureDefaultBookmarksInsertsOutlookAfterExistingChatGPT(t *testing.T) 
 		t.Fatalf("bookmark bar has %d nodes, want 5", len(children))
 	}
 	outlook, ok := children[2].(map[string]interface{})
-	if !ok || outlook["name"] != "Outlook" || outlook["url"] != OutlookBookmarkURL {
+	if !ok || outlook["name"] != "Outlook" || outlook["url"] != "https://outlook.live.com/mail" {
 		t.Fatalf("bookmark after ChatGPT = %#v, want Outlook", children[2])
 	}
 	remaining := []interface{}{children[0], children[1], children[3], children[4]}
@@ -71,7 +71,7 @@ func TestEnsureDefaultBookmarksInsertsOutlookAfterExistingChatGPT(t *testing.T) 
 
 	// A user may rename Outlook and move an older URL into a folder.
 	outlook["name"] = "My Outlook"
-	outlook["url"] = "HTTPS://OUTLOOK.LIVE.COM/MAIL"
+	outlook["url"] = "https://outlook.live.com/mail/?prompt=select_account"
 	roots := after["roots"].(map[string]interface{})
 	roots["bookmark_bar"].(map[string]interface{})["children"] = remaining
 	other := roots["other"].(map[string]interface{})
@@ -79,6 +79,7 @@ func TestEnsureDefaultBookmarksInsertsOutlookAfterExistingChatGPT(t *testing.T) 
 		outlook,
 		map[string]interface{}{"id": "12", "type": "url", "name": "Inbox link", "url": "https://outlook.live.com/mail/0/inbox"},
 		map[string]interface{}{"id": "13", "type": "url", "name": "Custom sign-in", "url": "https://outlook.live.com/mail/?prompt=login"},
+		map[string]interface{}{"id": "14", "type": "url", "name": "Custom query", "url": "https://outlook.live.com/mail/?prompt=select_account&lang=en"},
 	}
 	other["children"] = append(other["children"].([]interface{}), map[string]interface{}{
 		"id": "11", "type": "folder", "name": "Mail", "children": mailBookmarks,
@@ -105,7 +106,7 @@ func TestEnsureDefaultBookmarksInsertsOutlookAfterExistingChatGPT(t *testing.T) 
 	}
 	finalOther := after["roots"].(map[string]interface{})["other"].(map[string]interface{})
 	finalFolder := finalOther["children"].([]interface{})[1].(map[string]interface{})
-	outlook["url"] = OutlookBookmarkURL
+	outlook["url"] = "https://outlook.live.com/mail"
 	if !reflect.DeepEqual(finalFolder["children"], mailBookmarks) {
 		t.Fatalf("mail folder bookmarks = %#v, want %#v", finalFolder["children"], mailBookmarks)
 	}

@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-22` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-23` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 ## 推荐内核项目
 
@@ -235,7 +235,7 @@ Ant Browser 适合以下场景：
 
 在 KeyPouch 记录中点「使用 OL 邮箱」，再点「创建并打开 Ant 实例」。Ant 打开对应实例，把这条记录的 Outlook 地址和密码加密保存在本机。以后重新打开同一实例也可以使用这组凭据。
 
-需要登录时，点击该实例地址栏旁的「Outlook 登录」信封图标。插件这时才打开微软登录页并填写邮箱和密码。使用手动插件配置的实例，请在「插件配置」中勾选「Outlook 登录」，保存后重新打开实例。
+实例书签栏的「Outlook」和地址栏旁的「Outlook 登录」信封图标都会打开 `https://outlook.live.com/mail`。需要用实例绑定的账号登录时，点击信封图标，插件会在微软显示登录表单时填写邮箱和密码。使用手动插件配置的实例，请在「插件配置」中勾选「Outlook 登录」，保存后重新打开实例。
 
 微软显示 `Add email` 提示时，插件会点击该按钮并自动填入固定备用邮箱 `binginingbot3@gmail.com`。要为本机的插件登录启用自动提交，请在系统用户配置目录的 `ant-browser/outlook-auto-next-email` 文件中单独一行写入该地址（Linux 默认为 `~/.config/ant-browser/outlook-auto-next-email`），然后重新打开实例。点击「Outlook 登录」并使用实例绑定的账号登录后，插件会在该标签页自动点击一次 `Next`。
 

@@ -12,13 +12,14 @@ import (
 )
 
 const (
-	ChatGPTBookmarkURL       = "https://chatgpt.com/"
-	OutlookBookmarkURL       = "https://outlook.live.com/mail/?prompt=select_account"
-	legacyOutlookBookmarkURL = "https://outlook.live.com/mail"
+	ChatGPTBookmarkURL = "https://chatgpt.com/"
+	OutlookBookmarkURL = "https://outlook.live.com/mail"
 )
 
 func UpgradeOutlookBookmarkURL(rawURL string) string {
-	if strings.EqualFold(strings.TrimSuffix(strings.TrimSpace(rawURL), "/"), legacyOutlookBookmarkURL) {
+	url := strings.TrimSpace(rawURL)
+	if strings.EqualFold(strings.TrimSuffix(url, "/?prompt=select_account"), OutlookBookmarkURL) ||
+		strings.EqualFold(url, OutlookBookmarkURL+"/") {
 		return OutlookBookmarkURL
 	}
 	return rawURL

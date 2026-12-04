@@ -126,7 +126,7 @@ func TestPrepareBrowserStartPlanAddsOutlookBookmarkWithoutLaunchingIt(t *testing
 	}
 	bar := bookmarks.Roots["bookmark_bar"].Children
 	for i, item := range bar {
-		if item.URL == browser.ChatGPTBookmarkURL && i+1 < len(bar) && bar[i+1].URL == browser.OutlookBookmarkURL {
+		if item.URL == browser.ChatGPTBookmarkURL && i+1 < len(bar) && bar[i+1].URL == "https://outlook.live.com/mail" {
 			return
 		}
 	}

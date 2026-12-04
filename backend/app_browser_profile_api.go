@@ -246,6 +246,11 @@ func (a *App) migrateToSQLite() error {
 		}
 	}
 
+	if dao, ok := a.browserMgr.BookmarkDAO.(*browser.SQLiteBookmarkDAO); ok {
+		if err := dao.MigrateOutlookBookmarks(); err != nil {
+			return fmt.Errorf("迁移 Outlook 书签失败: %w", err)
+		}
+	}
 	bookmarks, err := a.browserMgr.BookmarkDAO.List()
 	if err != nil {
 		return fmt.Errorf(`读取书签数据失败: %w`, err)

@@ -5,10 +5,11 @@ import { runInNewContext } from 'node:vm'
 
 const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-const { outlookSelectorURL, stageOutlookLogin, waitForOutlookLoginWorker } = await import(new URL('login.js', assets))
+const { stageOutlookLogin, waitForOutlookLoginWorker } = await import(new URL('login.js', assets))
 const { outlookSignInPage } = await import(new URL('sign-in-page.js', assets))
 const extensionOrigin = 'chrome-extension://mecapnmjhdjjejihnodlphneknhhenka'
 const handoff = extensionOrigin + '/handoff.html'
+const toolbarMailURL = 'https://outlook.live.com/mail'
 const outlookMail = 'https://outlook.live.com/mail/'
 const microsoftLogin = 'https://login.microsoftonline.com/common/login'
 const microsoftAuthorize = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=' +
@@ -272,15 +273,15 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
   }
 }
 
-test('the Outlook action opens the selector in the clicked window without valid staged credentials', async t => {
+test('the Outlook action opens the mailbox in the clicked window without valid staged credentials', async t => {
   const browser = await chromiumFixture(t)
   browser.session.outlookRecoveryNextEmail = recoveryEmail
   await browser.click({ windowId })
   browser.session.antOutlookLogin = { email, password: ' ' }
   await browser.click({ windowId: windowId + 1 })
   assert.deepEqual(browser.opened, [
-    { windowId, url: outlookSelectorURL },
-    { windowId: windowId + 1, url: outlookSelectorURL },
+    { windowId, url: toolbarMailURL },
+    { windowId: windowId + 1, url: toolbarMailURL },
   ])
   assert.deepEqual(browser.injections, [])
   assert.deepEqual(browser.tabMessages, [])
@@ -455,7 +456,7 @@ test('a staged account waits for a toolbar click and deduplicates concurrent cli
   await browser.loadWorker()
   await Promise.all([browser.click({ windowId }), browser.click({ windowId }), browser.click({ windowId: windowId + 1 })])
   assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
-  assert.deepEqual(browser.opened, [{ windowId, url: outlookSelectorURL }])
+  assert.deepEqual(browser.opened, [{ windowId, url: toolbarMailURL }])
   assert.deepEqual(usernamePage.submitted, [{ kind: 'email', value: email, events: ['input', 'change'] }])
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
   assert.deepEqual(browser.injections.filter(job => job.args.includes(password)).map(job => job.target),

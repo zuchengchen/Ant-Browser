@@ -304,10 +304,10 @@ func coldOutlookLegacyBundle(t *testing.T, extension, version string) func() {
 		}
 	} else {
 		background["type"] = "module"
-		script = `import { outlookSelectorURL } from './login.js'
+		script = `import './login.js'
 
 chrome.action.onClicked.addListener(({ windowId }) => {
-  chrome.tabs.create({ windowId, url: outlookSelectorURL })
+  chrome.tabs.create({ windowId, url: 'https://outlook.live.com/mail/?prompt=select_account' })
     .catch(() => console.warn('无法打开 Outlook 登录页'))
 })
 
@@ -597,9 +597,9 @@ func (fixture *coldOutlookWeb) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Host == "outlook.live.com" && r.URL.Path == "/mail/" && r.URL.Query().Get("prompt") == "select_account" && r.Method == http.MethodGet:
+	case r.Host == "outlook.live.com" && r.URL.RequestURI() == "/mail" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "entry")
-		// Outlook's selector loads before its script redirects to Microsoft sign-in.
+		// The Outlook mailbox entry loads before its script redirects to Microsoft sign-in.
 		_, _ = fmt.Fprintf(w, `<!doctype html><title>Outlook</title><script>
 setTimeout(() => location.replace(%q), %d)
 </script>`, coldOutlookAuthorize, coldOutlookRedirectTime.Milliseconds())
