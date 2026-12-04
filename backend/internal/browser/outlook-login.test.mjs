@@ -305,6 +305,119 @@ test('the readiness message only acknowledges the verified handoff sender', asyn
   assert.deepEqual(browser.session, {})
 })
 
+async function recoveryReturnFixture(t) {
+  const browser = await chromiumFixture(t)
+  const previous = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  let pending = Promise.resolve()
+  const locks = { request(name, callback) {
+    assert.equal(name, 'outlookRecoverySubmissions')
+    const result = pending.then(callback)
+    pending = result.catch(() => {})
+    return result
+  } }
+  Object.defineProperty(globalThis, 'navigator', { value: { locks }, configurable: true })
+  t.after(() => {
+    if (previous) Object.defineProperty(globalThis, 'navigator', previous)
+    else delete globalThis.navigator
+  })
+  const source = {
+    ...browser.sender, origin: 'https://account.live.com', url: recoveryPrompt + '?case=submit',
+    documentLifecycle: 'active', documentId: 'source-document', tab: { id: openedTab, windowId },
+  }
+  const popup = {
+    ...source, documentId: 'popup-document', tab: { id: openedTab + 1, openerTabId: openedTab, windowId: windowId + 1 },
+  }
+  return {
+    browser, source, popup,
+    submitted: sender => browser.send({ type: 'outlook-recovery-submitted' }, sender),
+    take: (sender, hasOpener) => browser.send({ type: 'outlook-recovery-error-return', hasOpener }, sender),
+  }
+}
+
+test('a Next submission survives worker sleep and is consumed once by its tab or the popup it opened', async t => {
+  const { browser, source, popup, submitted, take } = await recoveryReturnFixture(t)
+  assert.equal(await take(source), false)
+  assert.equal(await submitted(source), true)
+  await browser.loadWorker()
+  assert.equal(await take(popup, true), true)
+  assert.equal(await take(source), false)
+  assert.equal(await submitted(source), false, 'A repeated notification from the consumed document cannot rearm it')
+  assert.equal(await take(popup, true), false)
+
+  const nextDocument = { ...source, documentId: 'second-login-document' }
+  assert.equal(await submitted(nextDocument), true)
+  const results = await Promise.all([take(nextDocument), take(popup, true), take(nextDocument)])
+  assert.deepEqual(results, [true, false, false])
+  assert.deepEqual(browser.opened, [])
+  assert.deepEqual(browser.tabMessages, [])
+})
+
+test('only the trusted top-level recovery document can report Next or take the matching return', async t => {
+  const { browser, source, submitted, take } = await recoveryReturnFixture(t)
+  const invalid = [
+    { id: 'different-extension' }, { origin: 'null' }, { url: 'https://example.test/interrupt/credentialaction' },
+    { url: recoveryPrompt + 'Other' }, { frameId: 1 }, { documentLifecycle: 'prerender' },
+    { documentId: '' }, { tab: undefined }, { tab: { id: -1, windowId } },
+  ].map(override => ({ ...source, ...override }))
+  for (const sender of invalid) assert.equal(await submitted(sender), false)
+  assert.deepEqual(browser.session, {})
+  assert.equal(await submitted(source), true)
+  for (const sender of invalid) assert.equal(await take(sender), false)
+  const unrelated = { ...source, documentId: 'unrelated-document', tab: { id: openedTab + 2, windowId } }
+  assert.equal(await browser.send({
+    type: 'outlook-recovery-error-return', hasOpener: true, tabId: openedTab, openerTabId: openedTab,
+  }, unrelated), false)
+  assert.equal(await take(source), true)
+})
+
+test('an independent tab with a browser openerTabId cannot take or cancel the source return', async t => {
+  const { browser, source, popup, submitted, take } = await recoveryReturnFixture(t)
+  assert.equal(await submitted(source), true)
+  for (const type of ['outlook-recovery-error-return', 'outlook-recovery-verification']) {
+    for (const payload of [{ type }, { type, hasOpener: false }, { type, hasOpener: 'true' }]) {
+      assert.equal(await browser.send(payload, popup), false)
+    }
+  }
+  assert.equal(await take(source, false), true)
+})
+
+test('recovery return expires after 75 seconds and leaves concurrent attempts independent', async t => {
+  const { browser, source, popup, submitted, take } = await recoveryReturnFixture(t)
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const other = { ...source, tab: { id: openedTab + 2, windowId }, documentId: 'other-login' }
+  await submitted(source)
+  now += 30_000
+  await submitted(other)
+  now += 45_000
+  assert.equal(await take(popup, true), false)
+  assert.equal(await take(other), true)
+  assert.deepEqual(Object.keys(browser.session.outlookRecoverySubmissions), [String(other.tab.id)])
+})
+
+test('a subsequent security challenge ends the source tab’s return and can never authorize navigation', async t => {
+  const { browser, source, popup, submitted, take } = await recoveryReturnFixture(t)
+  const verification = { type: 'outlook-recovery-verification', hasOpener: true }
+  const unrelated = { ...source, tab: { id: openedTab + 2, windowId } }
+  await submitted(source)
+  assert.equal(await browser.send(verification, unrelated), false)
+  assert.equal(await browser.send(verification, { ...popup, id: 'another-extension' }), false)
+  assert.equal(await submitted(source), true, 'The unrelated reports must leave the source submission open')
+  assert.equal(await browser.send(verification, popup), false)
+  assert.equal(await take(source), false)
+  assert.equal(await take(popup, true), false)
+  assert.equal(await submitted(source), false)
+})
+
+test('a broken session store cannot authorize an error-page return', async t => {
+  const { source, submitted, take } = await recoveryReturnFixture(t)
+  assert.equal(await submitted(source), true)
+  const blocked = t.mock.method(globalThis.chrome.storage.session, 'set', async () => { throw new Error('write failed') })
+  assert.equal(await take(source), false)
+  blocked.mock.restore()
+  assert.equal(await take(source), true)
+})
+
 test('a stalled readiness message can retry without handing off credentials', { timeout: 5000 }, async t => {
   const browser = await chromiumFixture(t)
   const messages = []

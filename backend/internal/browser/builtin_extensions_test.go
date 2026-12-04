@@ -145,7 +145,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	var scripts []map[string]any
 	wantScripts := []map[string]any{{
 		"matches": []any{"https://account.live.com/interrupt/credentialaction*"},
-		"js":      []any{"recovery-settings.js", "recovery-email.js"},
+		"js":      []any{"recovery-settings.js", "recovery-return.js", "recovery-email.js"},
 		"run_at":  "document_start",
 	}}
 	if err := json.Unmarshal(manifest["content_scripts"], &scripts); err != nil || !reflect.DeepEqual(scripts, wantScripts) {

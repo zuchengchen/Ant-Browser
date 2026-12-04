@@ -5,9 +5,8 @@
   if (!onRecoveryPage()) return
 
   // This top-level tab is one Outlook login attempt. A full-page retry must also yield to the user.
-  const handledKey = 'antBrowser.outlookRecoveryHandled'
   try {
-    if (sessionStorage.getItem(handledKey) === '1') return
+    if (sessionStorage.getItem(outlookRecoveryHandledKey) === '1') return
   } catch { /* Filling the address can still work when the site cannot store a submit marker. */ }
 
   const settings = {}
@@ -24,12 +23,7 @@
   let filled = null
   let renderFrame = 0
 
-  function visible(element) {
-    if (element.closest('[hidden], [inert], [aria-hidden="true"]') ||
-        !element.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return false
-    const rect = element.getBoundingClientRect()
-    return rect.width > 0 && rect.height > 0
-  }
+  const visible = outlookRecoveryVisible
 
   function stop() {
     observer.disconnect()
@@ -44,8 +38,8 @@
   function handOff() {
     stop()
     try {
-      if (sessionStorage.getItem(handledKey) === '1') return false
-      sessionStorage.setItem(handledKey, '1')
+      if (sessionStorage.getItem(outlookRecoveryHandledKey) === '1') return false
+      sessionStorage.setItem(outlookRecoveryHandledKey, '1')
       return true
     } catch {
       return false
@@ -60,6 +54,14 @@
     if (button instanceof HTMLButtonElement && button.form === form && form.contains(button) &&
         !button.matches(':disabled') && !button.closest('[aria-disabled="true"]') &&
         caption.test(button.innerText.trim())) return button
+  }
+
+  function recoveryNextButton(form) {
+    const button = primaryButton(form, nextLabel)
+    if (!button?.matches('[type="submit"]')) return
+    const target = button.getAttribute('formtarget') ?? form.getAttribute('target') ?? document.querySelector('base[target]')?.target
+    const action = button.hasAttribute('formaction') ? button.formAction : form.action
+    if ((!target || ['_top', '_self'].includes(target.toLowerCase())) && action.startsWith(location.origin + '/')) return button
   }
 
   function currentPrompt() {
@@ -139,20 +141,22 @@
     if (!settingsReady || !shouldAutoClickRecoveryNext(settings, loginRecoveryEmail) ||
         !filled.rendered || document.hidden || !document.hasFocus() ||
         !field.validity.valid) return
-    const button = primaryButton(form, nextLabel)
-    if (!button?.matches('[type="submit"]')) return
-    const target = button.getAttribute('formtarget') ?? form.getAttribute('target') ?? document.querySelector('base[target]')?.target
-    const action = button.hasAttribute('formaction') ? button.formAction : form.action
-    if ((target && !['_top', '_self'].includes(target.toLowerCase())) || !action.startsWith(location.origin + '/')) return
-    if (handOff()) button.click()
+    const button = recoveryNextButton(form)
+    if (button && handOff()) {
+      noteOutlookRecoveryNext()
+      button.click()
+    }
   }
 
   function userAction(event) {
     if (fillEvents.has(event)) return
     let form = event.target.form
+    let clicked
     if (event.type === 'click') {
-      form = event.target.closest?.('button, input[type="submit"], input[type="image"]')?.form
+      clicked = event.target.closest?.('button, input[type="submit"], input[type="image"]')
+      form = clicked?.form
     } else if (event.type === 'submit') {
+      clicked = event.submitter
       form = event.target
     } else if (event.type === 'keydown') {
       if (event.key !== 'Enter') return
@@ -162,6 +166,9 @@
       opened = true
       return
     }
+    if (clicked && event.isTrusted && filled?.form === form && clicked === recoveryNextButton(form) &&
+        currentPrompt()?.field === filled.field && !hasError(filled.field) &&
+        filled.field.value === outlookRecoveryEmail && filled.field.validity.valid) noteOutlookRecoveryNext()
     const heading = form.querySelector(headingSelector)
     if (form === filled?.form || (heading && addEmail.test(heading.innerText.trim()))) handOff()
   }

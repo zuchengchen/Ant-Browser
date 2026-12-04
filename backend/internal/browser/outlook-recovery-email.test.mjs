@@ -9,6 +9,8 @@ import { fileURLToPath } from 'node:url'
 
 const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
 const interrupt = 'https://account.live.com/interrupt/credentialaction'
+const outlookMail = 'https://outlook.live.com/mail'
+const microsoftAuthorize = 'https://login.live.com/oauth20_authorize.srf?uaid=fixture&opid=fixture'
 const email = 'binginingbot3@gmail.com'
 const previousEmail = 'previous-recovery@example.test'
 const chromeBinary = process.env.ANT_OUTLOOK_TEST_CHROME || process.env.CHROMIUM_BIN || 'chromium'
@@ -84,6 +86,7 @@ async function browserFixture(t) {
   })
   let pageURL
   let html
+  let expectedMailFrame
   let interceptionError
   let extensionOrigin
   const parserScript = 'https://account.live.com/outlook-test-parser.js'
@@ -110,18 +113,26 @@ async function browserFixture(t) {
     }
     const document = event.params.resourceType === 'Document' && request.method === 'GET' && request.url === pageURL
     if (document) pageURL = undefined
+    const inbox = request.url === outlookMail && request.method === 'GET' && event.params.resourceType === 'Document' &&
+      expectedMailFrame !== undefined && event.params.frameId === expectedMailFrame
+    if (inbox) expectedMailFrame = undefined
     const favicon = new URL(request.url).pathname === '/favicon.ico'
-    if (!document && !favicon) unexpected.push([request.method, request.url])
+    if (!document && !inbox && !favicon) unexpected.push([request.method, request.url])
     void send('Fetch.fulfillRequest', {
-      requestId, responseCode: document ? 200 : favicon ? 204 : 403,
+      requestId, responseCode: document || inbox ? 200 : favicon ? 204 : 403,
       responseHeaders: [
         { name: 'Content-Type', value: 'text/html; charset=utf-8' },
         { name: 'Cache-Control', value: 'no-store' },
       ],
-      body: document ? Buffer.from(html).toString('base64') : '',
-    }, event.sessionId).catch(error => { interceptionError = error })
+      body: Buffer.from(document ? html : inbox ? '<link rel="icon" href="data:,"><main id="fixture-inbox">Outlook</main>' : '').toString('base64'),
+    }, event.sessionId).catch(error => {
+      // Closing the previous tab can cancel its outstanding favicon request before CDP answers.
+      if (!favicon || !error.message.includes('Invalid InterceptionId')) {
+        interceptionError = new Error(request.method + ' ' + new URL(request.url).pathname + ' ' + error.message)
+      }
+    })
   })
-  await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*/*' }] })
+  await send('Fetch.enable', { patterns: [{ urlPattern: 'http://*/*' }, { urlPattern: 'https://*/*' }] })
   const { id } = await send('Extensions.loadUnpacked', { path: fileURLToPath(assets) })
   extensionOrigin = 'chrome-extension://' + id
   async function newTab() {
@@ -151,6 +162,26 @@ async function browserFixture(t) {
     page.tabId = await evaluate('chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab.id)', settingsTab)
     return page
   }
+  async function attachPopup(opener) {
+    let target
+    await until(async () => {
+      const { targetInfos } = await send('Target.getTargets')
+      target = targetInfos.find(info => info.type === 'page' && info.openerId === opener.targetId)
+      return target
+    }, 'Next did not open a related popup')
+    const { sessionId } = await send('Target.attachToTarget', { targetId: target.targetId, flatten: true })
+    const popup = { targetId: target.targetId, sessionId }
+    pages.push(popup)
+    await activate(popup)
+    const sourceWindow = await evaluate('chrome.tabs.get(' + opener.tabId + ').then(tab => tab.windowId)', settingsTab)
+    const children = await evaluate('chrome.tabs.query({}).then(tabs => tabs.filter(tab => tab.openerTabId === ' +
+      opener.tabId + ').map(tab => ({ id: tab.id, windowId: tab.windowId })))', settingsTab)
+    assert.equal(children.length, 1, 'Chromium must identify the login tab as the opener')
+    assert.notEqual(children[0].windowId, sourceWindow, 'The popup must open in a separate browser window')
+    assert.equal(await evaluate('window.opener !== null', popup), true)
+    popup.tabId = children[0].id
+    return popup
+  }
   async function openSettings() {
     await activate(settingsTab)
     await navigate(extensionOrigin + '/options.html', settingsTab)
@@ -176,6 +207,10 @@ async function browserFixture(t) {
   }, 'The installed Outlook worker did not start')
   const worker = await send('Target.attachToTarget', { targetId: workerTarget.targetId, flatten: true })
   const saveSettings = settings => evaluate('chrome.storage.local.set(' + JSON.stringify(settings) + ')', settingsTab)
+  function serveDocument(url, markup) {
+    pageURL = url
+    html = markup
+  }
   return {
     evaluate,
     unexpected,
@@ -185,6 +220,18 @@ async function browserFixture(t) {
     click,
     activate,
     newPage,
+    attachPopup,
+    serveDocument,
+    async expectInbox(tab) {
+      assert.equal(expectedMailFrame, undefined)
+      const { frameTree } = await send('Page.getFrameTree', {}, tab.sessionId)
+      expectedMailFrame = frameTree.frame.id
+    },
+    async waitForInbox(tab) {
+      await until(() => evaluate('location.href === ' + JSON.stringify(outlookMail) +
+        " && document.getElementById('fixture-inbox') !== null", tab), 'The expected tab did not open the official mail entry point')
+      assert.equal(expectedMailFrame, undefined, 'The test must observe the one allowed mailbox GET')
+    },
     sendRecoveryNext(tab, address = email, sender = worker) {
       const message = { type: 'outlook-login-recovery-next', email: address }
       return evaluate('chrome.tabs.sendMessage(' + tab.tabId + ', ' + JSON.stringify(message) + ', { frameId: 0 })', sender)
@@ -207,14 +254,14 @@ async function browserFixture(t) {
     },
     async configure(address, autoClickRecoveryNext, loginAddress = '') {
       for (const tab of pages.splice(0)) await send('Target.closeTarget', { targetId: tab.targetId })
+      expectedMailFrame = undefined
       await evaluate('chrome.storage.session.set(' + JSON.stringify({ outlookRecoveryNextEmail: loginAddress }) + ')', settingsTab)
       await evaluate("chrome.storage.local.remove(['recoveryEmail', 'autoClickRecoveryNext'])", settingsTab)
       await saveSettings({ recoveryEmail: address, autoClickRecoveryNext })
       return newPage()
     },
     async show(url, markup, tab = pages.at(-1), beforeDOMReady) {
-      pageURL = url
-      html = markup
+      serveDocument(url, markup)
       let earlyError
       if (beforeDOMReady) {
         // A parser-blocking script leaves the real content script running while the document is still loading.
@@ -257,8 +304,13 @@ const challenge = `<form><h1 data-testid="title">Enter code</h1>
   <label for="code">Verification code</label><input id="code" type="text" autocomplete="one-time-code">
   ${nextButton()}</form>`
 
+const terminalError = '<h1 data-testid="title">Something went wrong.</h1>'
+function errorPageURL(ru = microsoftAuthorize) {
+  return interrupt + '?' + new URLSearchParams({ mkt: 'EN-US', uiflavor: 'web', client_id: 'fixture-client', ru })
+}
+
 function fixtureHTML(initial, { delayed = false, afterSubmit } = {}) {
-  return `<!doctype html><html lang="en"><meta charset="utf-8">
+  return `<!doctype html><html lang="en"><meta charset="utf-8"><link rel="icon" href="data:,">
     <main>${delayed ? '' : initial}</main>
     <script>
       window.events = []
@@ -364,6 +416,124 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     await browser.configure(email, setting)
     await browser.show(interrupt, fixtureHTML(markup))
   }
+
+  async function staysOnPage(tab, expectedURL) {
+    await until(() => browser.evaluate('!document.hidden && document.hasFocus()', tab), 'The tested tab must be in the foreground')
+    // Give the error view time to settle, as it would before an allowed return.
+    await sleep(500)
+    assert.equal(await browser.evaluate('location.href', tab), expectedURL)
+  }
+  const nextSelector = 'main button[data-testid="primaryButton"]'
+  const errorURL = errorPageURL()
+
+  await t.test('automatic Next returns the same tab once when a terminal error renders in the existing document', async () => {
+    const tab = await browser.configure(email, true)
+    await browser.show(interrupt, fixtureHTML(pending, { afterSubmit: terminalError + '<button>Try again</button>' }), tab)
+    await waitForFill(tab)
+    await browser.expectInbox(tab)
+    await browser.evaluate(`document.addEventListener('submit', () => history.replaceState(null, '', ${JSON.stringify(errorURL)}), { once: true })
+      ${primary}.disabled = false`, tab)
+    await browser.waitForInbox(tab)
+
+    await browser.show(errorURL, fixtureHTML(terminalError), tab)
+    await staysOnPage(tab, errorURL)
+  })
+
+  await t.test('a trusted Next click can return after navigation to a new error document', async () => {
+    const tab = await browser.configure()
+    await browser.show(interrupt, fixtureHTML(addressForm()), tab)
+    await waitForFill(tab)
+    browser.serveDocument(errorURL, fixtureHTML('<p>Something went wrong.</p>'))
+    await browser.expectInbox(tab)
+    await browser.evaluate(`document.addEventListener('submit', () => {
+      if (window.trustedClicks.includes('Next') && window.submittedValues[0] === ${JSON.stringify(email)}) {
+        location.assign(${JSON.stringify(errorURL)})
+      }
+    }, { once: true })`, tab)
+    await browser.click(nextSelector, tab)
+    await browser.waitForInbox(tab)
+  })
+
+  await t.test('a popup opened by Next can return once while an unrelated tab on the same error page stays put', async () => {
+    const source = await browser.configure()
+    await browser.show(interrupt, fixtureHTML(addressForm()), source)
+    await waitForFill(source)
+    await browser.evaluate("document.addEventListener('submit', () => window.open('about:blank', '_blank', 'popup,width=520,height=400'), { once: true })", source)
+    await browser.click(nextSelector, source)
+    await waitForSubmit(source)
+    const popup = await browser.attachPopup(source)
+    await browser.activate(source)
+    const unrelated = await browser.newPage()
+    // Chromium can attach an opener tab ID to a new browser tab that has no DOM opener.
+    const openerTabId = await browser.evaluate('chrome.tabs.update(' + unrelated.tabId + ', { openerTabId: ' +
+      source.tabId + ' }).then(tab => tab.openerTabId)', browser.settingsTab)
+    assert.equal(openerTabId, source.tabId)
+    assert.equal(await browser.evaluate('window.opener === null', unrelated), true)
+    await browser.show(errorURL, fixtureHTML(challenge), unrelated)
+    await staysOnPage(unrelated, errorURL)
+    await browser.show(errorURL, fixtureHTML(terminalError), unrelated)
+    await staysOnPage(unrelated, errorURL)
+    await browser.activate(popup)
+    await browser.expectInbox(popup)
+    await browser.show(errorURL, fixtureHTML(terminalError), popup)
+    await browser.waitForInbox(popup)
+    assert.equal(await browser.evaluate('location.href', source), interrupt)
+    assert.deepEqual(await events(source), submitted)
+    await browser.activate(source)
+    await browser.show(errorURL, fixtureHTML(terminalError), source)
+    await staysOnPage(source, errorURL)
+  })
+
+  for (const [reason, url, markup, verification = false] of [
+    ['a matching URL with no error', errorURL, '<h1>Please wait</h1>'],
+    ['a verification code prompt with an inline error', errorURL, challenge + '<p role="alert">Something went wrong.</p>', true],
+    ['an error heading with a verification field', errorURL, terminalError + '<input autocomplete="one-time-code" value="fixture-code">', true],
+    ['an error heading with an active identity confirmation', errorURL, terminalError + '<button>Verify your identity</button>', true],
+    ['a lookalike OAuth return host', errorPageURL('https://login.live.com.example.test/oauth20_authorize.srf'), terminalError],
+    ['a different OAuth return path', errorPageURL('https://login.live.com/oauth20_authorize.srf-other'), terminalError],
+    ['an ambiguous OAuth continuation', errorURL + '&ru=' + encodeURIComponent(microsoftAuthorize), terminalError],
+  ]) {
+    await t.test('Next keeps ' + reason + ' in the current tab', async () => {
+      const tab = await browser.configure(email, true)
+      await browser.show(url, fixtureHTML(pending, { afterSubmit: markup }), tab)
+      await waitForFill(tab)
+      const codeReads = await browser.watchCodeReads(tab)
+      await browser.evaluate(primary + '.disabled = false', tab)
+      await waitForSubmit(tab)
+      await staysOnPage(tab, url)
+      if (verification) {
+        // An error encountered during the verification step is distinct from the Add email submission.
+        await browser.evaluate("document.querySelector('main').innerHTML = " + JSON.stringify(terminalError), tab)
+        await staysOnPage(tab, url)
+      }
+      assert.equal(await codeReads(), 0)
+      assert.deepEqual(await events(tab), submitted)
+    })
+  }
+
+  await t.test('a terminal error title replaced by a code prompt during rendering leaves the prompt open', async () => {
+    const tab = await browser.configure(email, true)
+    await browser.show(errorURL, fixtureHTML(pending, { afterSubmit: terminalError }), tab)
+    await waitForFill(tab)
+    await browser.evaluate(`document.addEventListener('submit', () => {
+      setTimeout(() => { document.querySelector('main').innerHTML = ${JSON.stringify(challenge)} }, 40)
+    }, { once: true })
+    ${primary}.disabled = false`, tab)
+    await waitForSubmit(tab)
+    await staysOnPage(tab, errorURL)
+    assert.equal(await browser.evaluate("document.querySelector('h1').innerText", tab), 'Enter code')
+  })
+
+  await t.test('a Back click on the filled address form cannot authorize a later error return', async () => {
+    const tab = await browser.configure()
+    await browser.show(errorURL, fixtureHTML(addressForm()), tab)
+    await waitForFill(tab)
+    await browser.click('button[type="button"]', tab)
+    assert.deepEqual(await browser.evaluate('window.trustedClicks', tab), ['Back'])
+    await browser.evaluate("document.querySelector('main').innerHTML = " + JSON.stringify(terminalError), tab)
+    await staysOnPage(tab, errorURL)
+    assert.deepEqual(await events(tab), [...filled, 'Back'])
+  })
 
   await t.test('a toolbar handoff advances only its recovery tab once, including when the form appears later', async () => {
     const standalone = await browser.configure(undefined, undefined, email)

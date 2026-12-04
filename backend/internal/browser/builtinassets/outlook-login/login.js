@@ -1,4 +1,5 @@
 import { outlookSignInPage } from './sign-in-page.js'
+import { handleRecoveryReturnMessage, recoveryPromptURL } from './recovery-return-worker.js'
 
 export const outlookSelectorURL = 'https://outlook.live.com/mail/?prompt=select_account'
 const loginOrigins = new Set(['https://login.microsoftonline.com', 'https://login.live.com'])
@@ -7,7 +8,6 @@ const handoffPage = 'handoff.html'
 const readyType = 'outlook-login-ready'
 const loginKey = 'antOutlookLogin'
 const recoveryNextKey = 'outlookRecoveryNextEmail'
-const recoveryPromptURL = 'https://account.live.com/interrupt/credentialaction'
 const loginLifetime = 75_000
 const pageSettleTime = 12_000
 
@@ -86,7 +86,8 @@ export function registerOutlookWorker(api) {
 
 export function registerOutlookLogin(api) {
   api.runtime.onMessage.addListener((message, sender, reply) => {
-    if (message?.type !== readyType || sender.id !== api.runtime.id ||
+    if (message?.type !== readyType) return handleRecoveryReturnMessage(api, message, sender, reply)
+    if (sender.id !== api.runtime.id ||
         sender.url !== api.runtime.getURL(handoffPage) || sender.frameId !== 0 ||
         !Number.isInteger(sender.tab?.windowId) || sender.tab.windowId < 0) return
     reply(true)
