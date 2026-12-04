@@ -198,6 +198,12 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
 		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
 	}
+	outlookExtensionDir := filepath.Join("extensions", browser.OutlookLoginExtensionID)
+	if err := a.prepareBuiltinToolbarPin(userDataDir, instanceArgs, extensionPaths, outlookExtensionDir, "ant_outlook_toolbar_pin_default"); err != nil {
+		warning := "未能设置「Outlook 登录」的默认工具栏位置，可在扩展菜单中手动固定"
+		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
+		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
+	}
 
 	return &browserStartPlan{
 		profile:              profile,

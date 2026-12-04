@@ -33,6 +33,9 @@ const MofaImportExtensionID = "ahgeagcnemihfgepigpindnndfbckbbg"
 // OpenAIAPIKeysExtensionID identifies the bundled package in Ant's extension catalog.
 const OpenAIAPIKeysExtensionID = "jdmhgghofocpcolbgbiooahllecnfmcg"
 
+// OutlookLoginExtensionID identifies the bundled Outlook sign-in extension.
+const OutlookLoginExtensionID = "mecapnmjhdjjejihnodlphneknhhenka"
+
 // MofaAccountEmailExpression uses the same visible settings reader as the
 // toolbar extension. The caller evaluates it in an isolated page world.
 func MofaAccountEmailExpression() string {
@@ -116,6 +119,7 @@ var builtinExtensionSpecs = []builtinExtensionSpec{
 	{ID: KeyPouchGPTExtensionID, Dir: "keypouch-gpt", DefaultInstall: true},
 	{ID: MofaImportExtensionID, Dir: "mofa-import", DefaultInstall: true},
 	{ID: OpenAIAPIKeysExtensionID, Dir: "openai-api-keys", DefaultInstall: true},
+	{ID: OutlookLoginExtensionID, Dir: "outlook-login", DefaultInstall: true},
 }
 
 // NormalizeCatalogExtensionID also recognizes Ant's older built-in catalog

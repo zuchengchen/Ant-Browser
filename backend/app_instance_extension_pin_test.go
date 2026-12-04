@@ -256,7 +256,9 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		t.Fatal(err)
 	}
 	const openAIAPIKeysRuntimeID = "cdmldahfpgbmboikkbdkiohcgmohcmhf"
+	const outlookPinMarker = "ant_outlook_toolbar_pin_default"
 	openAIAPIKeysDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.OpenAIAPIKeysExtensionID))
+	outlookDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
 	originalFinder := findBrowserUserDataProcesses
 	findBrowserUserDataProcesses = func(string) ([]browserUserDataProcess, error) { return nil, nil }
 	t.Cleanup(func() { findBrowserUserDataProcesses = originalFinder })
@@ -289,12 +291,20 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		if slices.Contains(plan.extensionPaths, openAIAPIKeysDir) != wantInstalled {
 			t.Fatalf("unexpected OpenAI API Keys selection for %s: %v", id, plan.extensionPaths)
 		}
-		prefs := readPasswordTestPreferences(t, filepath.Join(plan.userDataDir, "Default", "Preferences"))
+		if slices.Contains(plan.extensionPaths, outlookDir) != wantInstalled {
+			t.Fatalf("unexpected Outlook selection for %s: %v", id, plan.extensionPaths)
+		}
+		prefsPath := filepath.Join(plan.userDataDir, "Default", "Preferences")
+		prefs := readPasswordTestPreferences(t, prefsPath)
 		_, initialized := prefs["ant_gpt_toolbar_pin_default"]
 		_, mofaInitialized := prefs["ant_mofa_toolbar_pin_default"]
 		_, openAIAPIKeysInitialized := prefs["ant_openai_api_keys_toolbar_pin_default"]
 		if initialized != wantInstalled || mofaInitialized != initialized || openAIAPIKeysInitialized != initialized {
 			t.Fatal("start plan did not honor the saved extension selection")
+		}
+		outlookMarker, outlookInitialized := prefs[outlookPinMarker]
+		if outlookInitialized != wantInstalled || outlookInitialized && string(outlookMarker) != fmt.Sprintf("%q", browser.OutlookLoginExtensionID) {
+			t.Fatalf("unexpected Outlook pin initialization for %s: %s", id, outlookMarker)
 		}
 		var extensions struct {
 			Pins []string `json:"pinned_extensions"`
@@ -307,8 +317,34 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		if slices.Contains(extensions.Pins, openAIAPIKeysRuntimeID) != wantInstalled {
 			t.Fatalf("unexpected OpenAI API Keys toolbar pin for %s: %v", id, extensions.Pins)
 		}
+		if slices.Contains(extensions.Pins, browser.OutlookLoginExtensionID) != wantInstalled {
+			t.Fatalf("unexpected Outlook toolbar pin for %s: %v", id, extensions.Pins)
+		}
 		if _, err := os.Stat(filepath.Join(plan.userDataDir, "First Run")); (err == nil) != initialized {
 			t.Fatal("start plan did not protect the selected extension from Chromium's first-run importer")
+		}
+		if wantInstalled {
+			// A later launch preserves a user's unpin and the existing toolbar order.
+			extensions.Pins = slices.DeleteFunc(extensions.Pins, func(pin string) bool { return pin == browser.OutlookLoginExtensionID })
+			prefs["extensions"], err = json.Marshal(extensions)
+			if err != nil {
+				t.Fatal(err)
+			}
+			manual, err := json.Marshal(prefs)
+			if err != nil {
+				t.Fatal(err)
+			}
+			writePasswordTestPreferences(t, prefsPath, string(manual))
+			if _, err := app.prepareBrowserStartPlan(browserStartInput{ProfileID: id, ForceDirectProxy: true}, p); err != nil {
+				t.Fatal(err)
+			}
+			updated := readPasswordTestPreferences(t, prefsPath)
+			var retained struct {
+				Pins []string `json:"pinned_extensions"`
+			}
+			if err := json.Unmarshal(updated["extensions"], &retained); err != nil || !slices.Equal(retained.Pins, extensions.Pins) {
+				t.Fatalf("manual Outlook unpin did not survive: %v, %v", retained.Pins, err)
+			}
 		}
 	}
 }

@@ -114,6 +114,29 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err != nil || !apiKeys.Enabled || !apiKeys.DefaultInstall || apiKeys.Name != "OpenAI API Keys" {
 		t.Fatalf("unexpected built-in OpenAI API Keys extension: %+v, %v", apiKeys, err)
 	}
+	outlook, err := dao.Get(OutlookLoginExtensionID)
+	if err != nil || !outlook.Enabled || !outlook.DefaultInstall || outlook.Name != "Outlook 登录" || outlook.SourceURL != "builtin://outlook-login" {
+		t.Fatalf("unexpected built-in Outlook extension: %+v, %v", outlook, err)
+	}
+	if runtimeID, err := UnpackedExtensionID(outlook.InstallDir); err != nil || runtimeID != OutlookLoginExtensionID {
+		t.Fatalf("Outlook extension ID = %q, %v", runtimeID, err)
+	}
+	manifestData, err := os.ReadFile(filepath.Join(outlook.InstallDir, "manifest.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if string(manifest["manifest_version"]) != "3" {
+		t.Fatal("Outlook extension requires Manifest V3")
+	}
+	for _, field := range []string{"permissions", "optional_permissions", "host_permissions", "optional_host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"} {
+		if _, present := manifest[field]; present {
+			t.Errorf("unexpected Outlook extension manifest field %q", field)
+		}
+	}
 	check := func(profile string, want ...string) {
 		t.Helper()
 		got := m.ProfileExtensionLoadPaths(&Profile{ProfileId: profile})
@@ -123,9 +146,12 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 			t.Fatalf("%s loads %v, want %v", profile, got, want)
 		}
 	}
-	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir)
+	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir)
 	check("empty")
 	if _, err := dao.SetProfileSettings("explicit", []string{KeyPouchGPTExtensionID}, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dao.SetProfileSettings("explicit-outlook", []string{OutlookLoginExtensionID}, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := dao.SetDefaultInstall(KeyPouchGPTExtensionID, false); err != nil {
@@ -134,7 +160,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir, apiKeys.InstallDir)
+	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir)
 	check("explicit", gpt.InstallDir)
 	if err := dao.SetEnabled(KeyPouchGPTExtensionID, false); err != nil {
 		t.Fatal(err)
@@ -142,11 +168,15 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err := dao.SetDefaultInstall(OpenAIAPIKeysExtensionID, false); err != nil {
 		t.Fatal(err)
 	}
+	if err := dao.SetDefaultInstall(OutlookLoginExtensionID, false); err != nil {
+		t.Fatal(err)
+	}
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
 	check("inherit", mofa.InstallDir)
 	check("explicit")
+	check("explicit-outlook", outlook.InstallDir)
 }
 
 func TestMofaSiteSurvivesBuiltinUpdate(t *testing.T) {
