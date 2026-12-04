@@ -196,6 +196,7 @@ function browser(t, spec) {
   navigate(spec)
   return {
     get page() { return page }, urls, clicks, edits, delays, workerDelays, calls, controller, navigate,
+    restore: previous => { page = previous; urls.push(page.url) },
     activate: () => endpoint.tabs.onActivated.emit({ tabId }),
     close: () => endpoint.tabs.onRemoved.emit(tabId),
     run: (selected = account, getCurrentCode, options) => loginToChatGPT(tabId, selected, controller.signal, getCurrentCode, options),
@@ -474,14 +475,14 @@ test('a paired account requests a fresh code only for its authenticator challeng
   assert.equal(requests, 1)
 })
 
-test('email verification waits for a late password link, then continues through password and TOTP', async t => {
+test('email verification waits beyond six seconds for the password link, then continues through password and TOTP', async t => {
   const verificationURL = auth + '/email-verification?auth_page=fixture'
   const passwordURL = auth + '/log-in/password?auth_page=fixture'
   let polls = 0, selections = 0
   const b = browser(t, {
     kind: 'totp', url: verificationURL, text: 'Check your inbox for the code',
     onTabPoll: ({ main }) => {
-      if (++polls !== 3) return
+      if (++polls !== 10) return
       main.append('a', { innerText: 'Continue with password', href: passwordURL }).onClick = () => {
         selections++
         b.navigate({ kind: 'password', url: passwordURL, text: email, next: {
@@ -498,6 +499,66 @@ test('email verification waits for a late password link, then continues through 
   assert.equal(selections, 1)
   assert.deepEqual(b.clicks.map(click => click.value), [password, '046128'])
   assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
+})
+
+test('the password option can bypass an empty email-code form through its own native control', async t => {
+  const verificationURL = auth + '/email-verification?auth_page=fixture'
+  const b = browser(t, {})
+  for (const control of [
+    { type: 'button', innerText: 'Continue\nwith password' },
+    { type: 'submit', name: 'intent', value: 'password', 'aria-label': 'Continue with password', formNoValidate: true },
+  ]) {
+    const { form, field } = b.navigate({ kind: 'totp', url: verificationURL, text: 'Check your inbox for the code' })
+    field.required = true
+    form.checkValidity = () => false
+    let selections = 0
+    form.append('button', control).onClick = () => {
+      selections++
+      assert.equal(field.value, '')
+      b.navigate({ kind: 'password', text: email, next: verified })
+    }
+    assert.equal((await b.run()).verdict, 'success')
+    assert.equal(selections, 1)
+  }
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password', 'password'])
+  assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
+})
+
+test('email verification waits for a unique password choice and leaves other controls alone', async t => {
+  const b = browser(t, { kind: 'totp', url: auth + '/email-verification', text: 'Check your inbox for the code' })
+  const { main, form } = b.page
+  let unrelatedClicks = 0
+  form.append('button', { type: 'submit', innerText: 'Resend code' }).onClick = () => { unrelatedClicks++ }
+  form.append('button', { type: 'button', innerText: 'Reset password' }).onClick = () => { unrelatedClicks++ }
+  for (let i = 0; i < 2; i++) {
+    main.append('a', { innerText: 'Continue with password', href: auth + '/log-in/password' }).onClick = () => { unrelatedClicks++ }
+  }
+  assert.match((await b.run()).message, /完成邮箱或短信验证/)
+  assert.equal(unrelatedClicks, 0)
+  assert.deepEqual(b.clicks, [])
+  assert.deepEqual(b.edits, [])
+})
+
+test('a password timeout retry can choose the password option in a restored verification document', async t => {
+  const b = browser(t, { kind: 'totp', url: auth + '/email-verification', text: 'Check your inbox for the code' })
+  const verification = b.page
+  let choices = 0, retries = 0
+  verification.main.append('a', { innerText: 'Continue with password', href: auth + '/log-in/password' }).onClick = () => {
+    if (++choices > 1) {
+      b.navigate({ kind: 'password', text: email, next: verified })
+      return
+    }
+    const error = b.navigate({ url: auth + '/log-in/password', text: 'Oops, an error occurred!\nOperation timed out' })
+    error.main.append('button', { innerText: 'Try again' }).onClick = () => {
+      retries++
+      b.restore(verification)
+    }
+  }
+
+  assert.equal((await b.run()).verdict, 'success')
+  assert.equal(choices, 2)
+  assert.equal(retries, 1)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
 })
 
 test('email verification after submitting a password stays manual even if the password link is present', async t => {

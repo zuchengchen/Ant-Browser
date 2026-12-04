@@ -122,6 +122,14 @@ function loginPage(request) {
     }, { capture: true, signal: guard.events.signal })
   }
   if (guard.interrupted) return guard.interrupted
+  if (!request.stage && request.retry > (guard.retry ?? 0)) {
+    // The browser can restore an earlier form with its isolated world intact.
+    for (const step of request.retryStages) guard.submitted.delete(step)
+    if (request.retryStages.includes(guard.fill?.stage)) guard.fill = undefined
+    delete guard.passwordOptionDeadline
+    delete guard.passwordIdentityDeadline
+    guard.retry = request.retry
+  }
   const redirect = request.redirectPages.includes(here.origin + here.pathname)
   if (!redirect && (!document.body || document.readyState === 'loading')) return 'waiting'
 
@@ -349,7 +357,14 @@ function loginPage(request) {
   const codeField = el => el.autocomplete === 'one-time-code' || /^(?:code|otp|totp|verification_code)$/i.test(el.name)
   const digitSlot = el => el.maxLength === 1 && ['text', 'tel', 'number'].includes(el.type)
   const code = fields.find(codeField) || fields.find(digitSlot)
-  const passwordOption = !chat && findControl(/^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i)
+  const emailVerification = !chat && /^\/email-verification\/?$/.test(here.pathname)
+  const passwordOptionLabel = /^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+  const passwordOptions = !chat && request.offerPassword ? controls.filter(el => {
+    if (!enabled(el) || el.type === 'reset') return false
+    const visibleText = el.matches('input[type="submit"]') ? el.value : el.innerText
+    const caption = visibleText?.trim() || el.getAttribute('aria-label') || el.value || ''
+    return passwordOptionLabel.test(caption.trim().replace(/\s+/g, ' '))
+  }) : []
   const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
   if (stage) {
     if (button && !enabled(button)) return 'waiting'
@@ -360,13 +375,13 @@ function loginPage(request) {
     if (purposes.includes('new-password') || fields.filter(el => el.type === 'password').length !== 1) return 'unknown'
     stage = 'password'
     field = password
-  } else if (passwordOption && request.offerPassword) {
+  } else if (passwordOptions.length === 1) {
     stage = 'usePassword'
-    button = passwordOption
-  } else if (!chat && (/email[-_/]?(?:verification|otp)|verify[-_]?email|sms/.test(here.pathname) || /check your (?:email|inbox)|(?:code|message).{0,40}(?:sent|emailed)|(?:send|sent|emailed).{0,45}code|text message|SMS code|邮箱验证码|邮件.{0,20}验证码|短信验证码/i.test(text))) {
+    button = passwordOptions[0]
+  } else if (emailVerification || !chat && (/email[-_/]?(?:verification|otp)|verify[-_]?email|sms/.test(here.pathname) || /check your (?:email|inbox)|(?:code|message).{0,40}(?:sent|emailed)|(?:send|sent|emailed).{0,45}code|text message|SMS code|邮箱验证码|邮件.{0,20}验证码|短信验证码/i.test(text))) {
     // The email code form can render before Continue with password is ready.
-    if (request.offerPassword && /^\/email-verification\/?$/.test(here.pathname)) {
-      guard.passwordOptionDeadline ??= Date.now() + 6000
+    if (request.offerPassword && emailVerification) {
+      guard.passwordOptionDeadline ??= Date.now() + 20_000
       if (Date.now() < guard.passwordOptionDeadline) return 'waiting'
     }
     return 'emailCode'
@@ -456,9 +471,10 @@ function loginPage(request) {
   }
   if (button?.href) {
     const link = new URL(button.href, here)
-    const target = button.target || (stage === 'retryPassword' && document.querySelector('base[target]')?.target)
+    const keepTab = stage === 'retryPassword' || stage === 'usePassword'
+    const target = button.target || (keepTab && document.querySelector('base[target]')?.target)
     if (!official(link) || unsafePath(link.pathname) || (target && target !== '_self')) return 'external'
-    if (stage === 'retryPassword' && button.hasAttribute('download')) return 'passwordTimeout'
+    if (keepTab && button.hasAttribute('download')) return stage === 'retryPassword' ? 'passwordTimeout' : 'external'
   }
   form ||= button?.form
   if (form) {
@@ -544,7 +560,11 @@ function loginPage(request) {
     if (!button) return 'submitted'
   }
   if (!enabled(button)) return 'waiting'
-  if (form && !form.checkValidity()) return 'unknown'
+  if (form) {
+    // A password choice can be a separate action inside the email-code form.
+    const validate = stage !== 'usePassword' || button.type === 'submit' && !button.formNoValidate && !form.noValidate
+    if (validate && !form.checkValidity()) return 'unknown'
+  }
   if (guard.interrupted) return guard.interrupted
   if (retryableMenuAction.has(stage)) {
     // ChatGPT can render menu controls before attaching their handlers.
@@ -558,11 +578,6 @@ function loginPage(request) {
     return 'waiting'
   }
   if (stage === 'retryPassword') {
-    // The error page can return to an earlier form without a new document.
-    for (const step of request.retryStages) guard.submitted.delete(step)
-    if (request.retryStages.includes(guard.fill?.stage)) guard.fill = undefined
-    delete guard.passwordOptionDeadline
-    delete guard.passwordIdentityDeadline
     // Navigation can destroy the document before the script returns.
     chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage, retry: request.retry }).catch(() => {})
   } else {
@@ -748,7 +763,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         return result('external')
       }
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
-      const info = { id, redirectPages: signInRedirectPages }
+      const info = { id, redirectPages: signInRedirectPages, retry: confirmedPasswordRetry, retryStages: passwordRetryStages }
       if (redirectTab) redirectDeadline ||= Date.now() + redirectTimeout
       else {
         const switchedAt = submitted.get('switchAccount')
@@ -768,6 +783,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       const stage = inspection.result
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
+      if (info.retry !== confirmedPasswordRetry) continue
       if (typing?.codeEntered && (documentId !== typing.documentId || stage !== 'totp' && stage !== 'waiting')) {
         // Some OTP widgets navigate as soon as the last digit arrives, without
         // a submit event. Wait for that actual transition and never retype it.
@@ -818,7 +834,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         const retry = ++passwordRetries
         passwordRetryAfter = startedAt + passwordRetryDelay
         pendingPasswordRetry = { documentId, retry, startedAt }
-        const action = { ...info, stage, retry, retryStages: passwordRetryStages }
+        const action = { ...info, stage, retry }
         const outcome = (await inject({ documentIds: [documentId] }, action).catch(() => null))?.result
         if (stopped()) return stoppedResult()
         if (outcome === 'submitted') confirmPasswordRetry(retry)
@@ -829,7 +845,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         if (Date.now() - submitted.get(stage) > 12000) return result(stage === 'selectSignOut' ? 'accountLimit' : 'stalled')
         continue
       }
-      const action = { ...info, stage, retry: confirmedPasswordRetry }
+      const action = { ...info, stage }
       if (stage === 'email') action.value = email
       if (stage === 'password') {
         if (!account.password) return result('passwordRequired')

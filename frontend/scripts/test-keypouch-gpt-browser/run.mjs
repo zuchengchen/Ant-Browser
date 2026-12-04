@@ -27,11 +27,13 @@ const bits = [...encoded].map(c => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c)
 const secret = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)))
 const chat = 'https://chatgpt.com'
 const auth = 'https://auth.openai.com'
+const emailVerificationPath = '/email-verification'
+const emailVerificationURL = emailVerificationPath + '?auth_page=fixture'
 const mfaPath = '/mfa-challenge/fixture'
 const keyOrigin = fixture.site ? new URL(fixture.site).origin : undefined
 const marker = 'AntFixture' + randomUUID()
 const counts = {
-  home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0,
+  home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, emailVerifications: 0, passwordChoices: 0,
   passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, keyRequests: 0,
 }
 const checkedHandoffs = new Set()
@@ -140,6 +142,36 @@ function handoffPage(next) {
     </script>`)
 }
 
+function emailVerificationPage() {
+  return page(`<h1>Check your inbox</h1><p>Enter the code sent to your email.</p>
+    <form method="post" action="${emailVerificationURL}">
+      <label>Code <input id="email-code" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required></label>
+      <button id="verify-email" type="submit" name="intent" value="verify">Continue</button>
+    </form>
+    <form method="post" action="${emailVerificationURL}">
+      <button id="resend-email" type="submit" name="intent" value="resend">Resend email</button>
+    </form>
+    <form id="choose-password" method="post" action="${emailVerificationURL}">
+      <input type="hidden" name="trace">
+      <button type="submit" name="intent" value="password" aria-label="Continue with password">
+        <span style="display:block">Continue</span><span style="display:block">with password</span>
+      </button>
+    </form>
+    <script>
+      const emailCode = document.getElementById('email-code');
+      const passwordForm = document.getElementById('choose-password');
+      const trace = { edits: 0, verifyClicks: 0, resendClicks: 0 };
+      emailCode.addEventListener('input', () => trace.edits++);
+      document.getElementById('verify-email').addEventListener('click', () => trace.verifyClicks++);
+      document.getElementById('resend-email').addEventListener('click', () => trace.resendClicks++);
+      passwordForm.addEventListener('submit', () => {
+        passwordForm.elements.trace.value = JSON.stringify({
+          ...trace, code: emailCode.value, background: document.hidden && !document.hasFocus(),
+        });
+      });
+    </script>`)
+}
+
 function authenticatorPage() {
   return page(`<h1>Check your authenticator app</h1>${form('Code', mfaPath, `
     <input type="text" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required>
@@ -220,7 +252,7 @@ async function intercept({ requestId, request }) {
       assert.equal(request.method, 'GET')
       assert(checkedHandoffs.has(chat), '须先经过已渲染的 ChatGPT 登录中转页')
       counts.authorize++
-      return await html(handoffPage(auth + '/log-in/password?fixture=1'))
+      return await html(handoffPage(auth + emailVerificationURL))
     }
     if ([chat, auth].includes(url.origin) && url.pathname === '/_fixture/handoff' && request.method === 'POST') {
       assert(!checkedHandoffs.has(url.origin), '中转页应仅完成一次')
@@ -228,14 +260,26 @@ async function intercept({ requestId, request }) {
       checkedHandoffs.add(url.origin)
       return await respond(200, '')
     }
-    if (url.origin === auth && url.pathname === '/log-in/password' && request.method === 'GET') {
+    if (url.origin === auth && url.pathname === emailVerificationPath) {
+      assert.equal(url.searchParams.get('auth_page'), 'fixture')
       assert(checkedHandoffs.has(auth), '须先经过已渲染的 OAuth 授权中转页')
+      if (request.method === 'GET') {
+        await stub.bringToFront()
+        counts.emailVerifications++
+        return await html(emailVerificationPage())
+      }
+      assert.equal(request.method, 'POST')
+      assert.equal(values.get('intent'), 'password', '应选择 Continue with password')
+      assert.deepEqual(JSON.parse(values.get('trace')), { edits: 0, verifyClicks: 0, resendClicks: 0, code: '', background: true })
+      counts.passwordChoices++
+      return await redirect(auth + '/log-in/password?fixture=1')
+    }
+    if (url.origin === auth && url.pathname === '/log-in/password' && request.method === 'GET') {
+      assert.equal(counts.passwordChoices, 1, '须先在邮箱验证页选择密码登录')
       const loginTabs = context.pages().filter(tab => !initialPages.has(tab)
         && [auth, chat].includes(new URL(tab.url()).origin))
       assert.equal(loginTabs.length, 1, '应有本次登录发起的唯一官方标签页')
       if (url.searchParams.get('fixture') === '1') {
-        // Switch away before the retry and keep the original tab in the background.
-        await stub.bringToFront()
         counts.passwordTimeouts++
         return await html(page(`<h1>Oops, an error occurred!</h1>
           <p>Operation timed out</p><button id="retry" type="button">Try again</button>
@@ -315,10 +359,10 @@ try {
     await new Promise(resolve => setTimeout(resolve, 150))
   }
   if (failure) throw failure
-  assert(status === success, '扩展未确认登录成功')
+  assert.equal(status, success, '扩展未确认登录成功')
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
   assert.deepEqual(counts, {
-    home: 1, logIn: 1, email: 1, loginWith: 1, authorize: 1,
+    home: 1, logIn: 1, email: 1, loginWith: 1, authorize: 1, emailVerifications: 1, passwordChoices: 1,
     passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, keyRequests: 0,
   })
   console.log(JSON.stringify({ nativeToolbarClicks: 1, ...counts, selectedAccountMatched: true }))
