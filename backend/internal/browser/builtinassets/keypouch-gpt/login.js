@@ -5,6 +5,7 @@ const messages = {
   accountSwitchPending: ['manual', 'ChatGPT 尚未确认切换到所选账号，请在登录标签页查看进度。'],
   signOutFailed: ['manual', 'ChatGPT 未能完成退出，请在登录标签页核对账号后继续。'],
   signup: ['manual', 'OpenAI 打开了注册页面，请核对所选记录的邮箱和登录方式。'],
+  signupPassword: ['manual', 'OpenAI 仍只提供注册密码入口，请在登录标签页核对邮箱和账号原有的登录方式。'],
   sessionEnded: ['manual', 'OpenAI 登录会话已结束，请在 ChatGPT 账号菜单中重新添加账号。'],
   challenge: ['manual', '请在登录标签页中完成人机验证。'],
   emailCode: ['manual', '请在登录标签页中完成邮箱或短信验证。'],
@@ -22,6 +23,7 @@ const messages = {
   unavailable: ['failed', '无法访问此次登录的标签页，请重新打开登录。'],
 }
 
+const loginEntry = 'https://chatgpt.com/auth/login'
 const signInRedirectPages = ['https://chatgpt.com/auth/login_with', 'https://auth.openai.com/oauth/authorize']
 const loginTimeout = 90_000
 const redirectTimeout = 15_000
@@ -29,6 +31,7 @@ const redirectRetryWindow = 120_000
 const passwordRetryLimit = 2
 const passwordRetryDelay = 2000
 const passwordRetryStages = ['email', 'usePassword', 'password']
+const loginRestartStages = ['login', 'anotherAccount', ...passwordRetryStages]
 
 function result(reason) {
   const [status, message] = messages[reason]
@@ -473,8 +476,12 @@ function loginPage(request) {
     const link = new URL(button.href, here)
     const keepTab = stage === 'retryPassword' || stage === 'usePassword'
     const target = button.target || (keepTab && document.querySelector('base[target]')?.target)
-    if (!official(link) || unsafePath(link.pathname) || (target && target !== '_self')) return 'external'
+    if (!official(link) || (target && target !== '_self')) return 'external'
     if (keepTab && button.hasAttribute('download')) return stage === 'retryPassword' ? 'passwordTimeout' : 'external'
+    if (stage === 'usePassword' && emailVerification && link.origin === here.origin && /^\/create-account\/password\/?$/.test(link.pathname)) {
+      if (request.restartedLogin) return 'signupPassword'
+      stage = 'restartLogin'
+    } else if (unsafePath(link.pathname)) return 'external'
   }
   form ||= button?.form
   if (form) {
@@ -577,9 +584,14 @@ function loginPage(request) {
     }
     return 'waiting'
   }
-  if (stage === 'retryPassword') {
+  if (stage === 'retryPassword' || stage === 'restartLogin') {
     // Navigation can destroy the document before the script returns.
     chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage, retry: request.retry }).catch(() => {})
+    if (stage === 'restartLogin') {
+      // Start a fresh login without the registration link's auth_page.
+      location.assign(request.loginEntry)
+      return 'submitted'
+    }
   } else {
     guard.submitted.add(stage)
   }
@@ -674,14 +686,20 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   let interrupted = false, documentId, confirmedEmail = false, currentCode
   let typing, delay = 0
   let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
-  let passwordRetries = 0, passwordRetryAfter = 0, confirmedPasswordRetry = 0, pendingPasswordRetry
-  const confirmPasswordRetry = retry => {
-    if (!pendingPasswordRetry || pendingPasswordRetry.retry !== retry) return
-    for (const step of passwordRetryStages) {
-      if (submitted.get(step) <= pendingPasswordRetry.startedAt) submitted.delete(step)
+  let passwordRetries = 0, passwordRetryAfter = 0, retrySequence = 0, confirmedRetry = 0, pendingRetry
+  let retryStages = passwordRetryStages, restartDocumentId
+  const confirmRetry = retry => {
+    if (!pendingRetry || pendingRetry.retry !== retry) return
+    const restarting = pendingRetry.stage === 'restartLogin'
+    for (const step of restarting ? loginRestartStages : passwordRetryStages) {
+      if (submitted.get(step) <= pendingRetry.startedAt) submitted.delete(step)
     }
-    confirmedPasswordRetry = retry
-    pendingPasswordRetry = undefined
+    if (restarting) {
+      confirmedEmail = false
+      retryStages = loginRestartStages
+    }
+    confirmedRetry = retry
+    pendingRetry = undefined
   }
   const observe = (message, sender) => {
     if (message?.id !== id || sender.tab?.id !== tabId || sender.frameId !== 0) return
@@ -690,12 +708,12 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       redirectPause?.abort(interrupted)
     }
     if (message.type !== 'keypouch-login-submitted') return
-    if (message.stage === 'retryPassword') {
-      if (sender.documentId === pendingPasswordRetry?.documentId) confirmPasswordRetry(message.retry)
+    if (message.stage === 'retryPassword' || message.stage === 'restartLogin') {
+      if (message.stage === pendingRetry?.stage && sender.documentId === pendingRetry.documentId) confirmRetry(message.retry)
       return
     }
     // A same-document navigation or retry can replace the form while an older receipt is in flight.
-    if (sender.documentId === documentId && message.retry === confirmedPasswordRetry && submitted.has(message.stage)) {
+    if (sender.documentId === documentId && message.retry === confirmedRetry && submitted.has(message.stage)) {
       if (message.stage === 'password' || message.stage === 'totp') usedSavedCredential = true
       if (typing?.stage === message.stage && typing.documentId === sender.documentId) typing = undefined
       if (message.stage === 'email' || message.stage === 'password') confirmedEmail = true
@@ -763,13 +781,14 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         return result('external')
       }
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
-      const info = { id, redirectPages: signInRedirectPages, retry: confirmedPasswordRetry, retryStages: passwordRetryStages }
+      const info = { id, redirectPages: signInRedirectPages, retry: confirmedRetry, retryStages }
       if (redirectTab) redirectDeadline ||= Date.now() + redirectTimeout
       else {
         const switchedAt = submitted.get('switchAccount')
         Object.assign(info, {
           email, confirmedEmail, openedLogin: submitted.has('login') || submitted.has('addAccount') && !submitted.has('returnFromSignOut'),
           offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher,
+          restartedLogin: submitted.has('restartLogin'),
           confirmedSignOut: useAccountSwitcher && submitted.has('confirmSignOut'),
           verifyingSwitch: useAccountSwitcher && (switchedAt !== undefined || confirmedEmail),
           switchSettling: switchedAt !== undefined && Date.now() - switchedAt < 1200,
@@ -783,7 +802,11 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       const stage = inspection.result
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
-      if (info.retry !== confirmedPasswordRetry) continue
+      if (pendingRetry?.stage === 'restartLogin' && documentId !== pendingRetry.documentId && tab.url === loginEntry && !tab.pendingUrl) {
+        // The committed public entry can confirm a restart whose script reply was lost.
+        confirmRetry(pendingRetry.retry)
+      }
+      if (info.retry !== confirmedRetry) continue
       if (typing?.codeEntered && (documentId !== typing.documentId || stage !== 'totp' && stage !== 'waiting')) {
         // Some OTP widgets navigate as soon as the last digit arrives, without
         // a submit event. Wait for that actual transition and never retype it.
@@ -823,21 +846,35 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         if (finish && finish.result !== 'success') return result(Object.hasOwn(messages, finish.result) ? finish.result : 'unknown')
         return finishResult('success')
       }
+      if (stage === 'signupPassword' && documentId === restartDocumentId
+        && (tab.pendingUrl || tab.status === 'loading' || Date.now() - submitted.get('restartLogin') < 4000)) continue
       if (stage === 'credentialRejected' || Object.hasOwn(messages, stage)) return finishResult(stage)
       if (!stage || stage === 'waiting') continue
-      if (stage === 'retryPassword') {
+      if (stage === 'retryPassword' || stage === 'restartLogin') {
         if (typing) return result('interrupted')
         const startedAt = Date.now()
         if (startedAt >= deadline) break
-        if (tab.pendingUrl || tab.status === 'loading' || startedAt < passwordRetryAfter) continue
-        if (passwordRetries >= passwordRetryLimit) return result('passwordTimeout')
-        const retry = ++passwordRetries
-        passwordRetryAfter = startedAt + passwordRetryDelay
-        pendingPasswordRetry = { documentId, retry, startedAt }
-        const action = { ...info, stage, retry }
+        if (tab.pendingUrl || tab.status === 'loading') continue
+        if (stage === 'retryPassword') {
+          if (startedAt < passwordRetryAfter) continue
+          if (passwordRetries >= passwordRetryLimit) return result('passwordTimeout')
+          passwordRetries++
+          passwordRetryAfter = startedAt + passwordRetryDelay
+        } else {
+          submitted.set(stage, startedAt)
+          restartDocumentId = documentId
+        }
+        const retry = ++retrySequence
+        pendingRetry = { documentId, retry, startedAt, stage }
+        const action = { ...info, stage, retry, loginEntry }
         const outcome = (await inject({ documentIds: [documentId] }, action).catch(() => null))?.result
         if (stopped()) return stoppedResult()
-        if (outcome === 'submitted') confirmPasswordRetry(retry)
+        if (outcome === 'submitted') confirmRetry(retry)
+        if (stage === 'restartLogin' && (outcome === 'changed' || outcome === 'waiting')) {
+          submitted.delete(stage)
+          restartDocumentId = undefined
+          pendingRetry = undefined
+        }
         if (outcome === 'credentialRejected' || Object.hasOwn(messages, outcome)) return finishResult(outcome)
         continue
       }

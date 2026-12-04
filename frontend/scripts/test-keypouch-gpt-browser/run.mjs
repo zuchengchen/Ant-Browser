@@ -1,5 +1,5 @@
 // Run in the target Ant test instance's private Xvfb and D-Bus session.
-// node run.mjs PORT < synthetic-account.json
+// node run.mjs PORT [--signup-password-recovery] < synthetic-account.json
 // Input contains email (.test), password, totpSecret, and optional source site.
 // This driver never supplies credentials to Ant or reads extension storage.
 import assert from 'node:assert/strict'
@@ -12,8 +12,10 @@ const require = createRequire(import.meta.url)
 const { chromium } = require(require.resolve('playwright', {
   paths: [process.cwd(), process.env.KEYPOUCH_PROJECT_DIR || process.cwd()],
 }))
-const [port] = process.argv.slice(2)
+const [port, scenario] = process.argv.slice(2)
 assert(/^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536, '需要本机调试端口')
+const signupPasswordRecovery = scenario === '--signup-password-recovery'
+assert(scenario === undefined || signupPasswordRecovery, '未知的登录测试场景')
 const pickerURL = /^chrome-extension:\/\/[a-p]{32}\/accounts\.html$/
 const success = '已确认此实例登录的是所选 ChatGPT 账号。'
 const chunks = []
@@ -27,6 +29,7 @@ const bits = [...encoded].map(c => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c)
 const secret = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)))
 const chat = 'https://chatgpt.com'
 const auth = 'https://auth.openai.com'
+const freshLoginPath = '/auth/login'
 const emailVerificationPath = '/email-verification'
 const emailVerificationURL = emailVerificationPath + '?auth_page=fixture'
 const mfaPath = '/mfa-challenge/fixture'
@@ -34,11 +37,12 @@ const keyOrigin = fixture.site ? new URL(fixture.site).origin : undefined
 const marker = 'AntFixture' + randomUUID()
 const counts = {
   home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, emailVerifications: 0, passwordChoices: 0,
-  passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, keyRequests: 0,
+  freshLogins: 0, passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, keyRequests: 0,
 }
 const checkedHandoffs = new Set()
 let authenticated = false
 let failure
+let verificationTab
 // Keep Chromium's native tab focus and background timer throttling. Focus
 // emulation would make the background picker appear visible during login.
 const browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { noDefaults: true })
@@ -47,6 +51,12 @@ const [context] = browser.contexts()
 assert(context)
 const initialPages = new Set(context.pages())
 const stub = await context.newPage()
+
+function loginTab() {
+  const tabs = context.pages().filter(tab => !initialPages.has(tab) && [auth, chat].includes(new URL(tab.url()).origin))
+  assert.equal(tabs.length, 1, '应有本次登录发起的唯一官方标签页')
+  return tabs[0]
+}
 
 function fixtureCode(timestamp) {
   const counter = Buffer.alloc(8)
@@ -143,6 +153,14 @@ function handoffPage(next) {
 }
 
 function emailVerificationPage() {
+  const passwordChoice = signupPasswordRecovery
+    ? '<a href="/create-account/password?auth_page=fixture">Continue with password</a>'
+    : `<form id="choose-password" method="post" action="${emailVerificationURL}">
+      <input type="hidden" name="trace">
+      <button type="submit" name="intent" value="password" aria-label="Continue with password">
+        <span style="display:block">Continue</span><span style="display:block">with password</span>
+      </button>
+    </form>`
   return page(`<h1>Check your inbox</h1><p>Enter the code sent to your email.</p>
     <form method="post" action="${emailVerificationURL}">
       <label>Code <input id="email-code" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6" required></label>
@@ -151,12 +169,7 @@ function emailVerificationPage() {
     <form method="post" action="${emailVerificationURL}">
       <button id="resend-email" type="submit" name="intent" value="resend">Resend email</button>
     </form>
-    <form id="choose-password" method="post" action="${emailVerificationURL}">
-      <input type="hidden" name="trace">
-      <button type="submit" name="intent" value="password" aria-label="Continue with password">
-        <span style="display:block">Continue</span><span style="display:block">with password</span>
-      </button>
-    </form>
+    ${passwordChoice}
     <script>
       const emailCode = document.getElementById('email-code');
       const passwordForm = document.getElementById('choose-password');
@@ -164,7 +177,7 @@ function emailVerificationPage() {
       emailCode.addEventListener('input', () => trace.edits++);
       document.getElementById('verify-email').addEventListener('click', () => trace.verifyClicks++);
       document.getElementById('resend-email').addEventListener('click', () => trace.resendClicks++);
-      passwordForm.addEventListener('submit', () => {
+      passwordForm?.addEventListener('submit', () => {
         passwordForm.elements.trace.value = JSON.stringify({
           ...trace, code: emailCode.value, background: document.hidden && !document.hasFocus(),
         });
@@ -217,6 +230,7 @@ async function intercept({ requestId, request }) {
   const html = body => respond(200, body)
   const redirect = location => html('<script>location.replace(' + JSON.stringify(location) + ')</script>')
   try {
+    assert(!(url.origin === auth && /^\/create-account(?:\/|$)/.test(url.pathname)), '不得进入注册流程')
     if (url.origin === keyOrigin) {
       counts.keyRequests++
       return await abort()
@@ -242,6 +256,25 @@ async function intercept({ requestId, request }) {
       counts.email++
       return await respond(200, '')
     }
+    if (url.origin === chat && url.pathname === freshLoginPath) {
+      assert(signupPasswordRecovery && counts.emailVerifications === 1, '须先遇到指向注册的密码入口')
+      assert.equal(url.href, chat + freshLoginPath, '须打开不含旧认证参数的登录入口')
+      assert.equal(loginTab(), verificationTab, '须在原标签页重新进入登录')
+      if (request.method === 'GET') {
+        counts.freshLogins++
+        return await html(page(form('Email address', freshLoginPath,
+          '<input type="email" name="email" autocomplete="username" required>')))
+      }
+      assert.equal(request.method, 'POST')
+      assert.equal(counts.freshLogins, 1)
+      checkTyping(values, 'email', fixture.email)
+      counts.email++
+      return await network.send('Fetch.fulfillRequest', {
+        requestId, responseCode: 303,
+        responseHeaders: [{ name: 'Location', value: auth + '/log-in/password?fixture=1' }],
+        body: '',
+      })
+    }
     if (url.origin === chat && url.pathname === '/auth/login_with') {
       assert.equal(request.method, 'GET')
       assert.equal(counts.email, 1)
@@ -264,21 +297,22 @@ async function intercept({ requestId, request }) {
       assert.equal(url.searchParams.get('auth_page'), 'fixture')
       assert(checkedHandoffs.has(auth), '须先经过已渲染的 OAuth 授权中转页')
       if (request.method === 'GET') {
+        verificationTab = loginTab()
         await stub.bringToFront()
         counts.emailVerifications++
         return await html(emailVerificationPage())
       }
       assert.equal(request.method, 'POST')
+      assert(!signupPasswordRecovery, '自动登录不得提交邮箱验证码或发起重发')
       assert.equal(values.get('intent'), 'password', '应选择 Continue with password')
       assert.deepEqual(JSON.parse(values.get('trace')), { edits: 0, verifyClicks: 0, resendClicks: 0, code: '', background: true })
       counts.passwordChoices++
       return await redirect(auth + '/log-in/password?fixture=1')
     }
     if (url.origin === auth && url.pathname === '/log-in/password' && request.method === 'GET') {
-      assert.equal(counts.passwordChoices, 1, '须先在邮箱验证页选择密码登录')
-      const loginTabs = context.pages().filter(tab => !initialPages.has(tab)
-        && [auth, chat].includes(new URL(tab.url()).origin))
-      assert.equal(loginTabs.length, 1, '应有本次登录发起的唯一官方标签页')
+      if (signupPasswordRecovery) assert.equal(counts.email, 2, '须在新登录入口再次确认所选邮箱')
+      else assert.equal(counts.passwordChoices, 1, '须先在邮箱验证页选择密码登录')
+      assert.equal(loginTab(), verificationTab, '须留在原登录标签页')
       if (url.searchParams.get('fixture') === '1') {
         counts.passwordTimeouts++
         return await html(page(`<h1>Oops, an error occurred!</h1>
@@ -359,10 +393,11 @@ try {
     await new Promise(resolve => setTimeout(resolve, 150))
   }
   if (failure) throw failure
-  assert.equal(status, success, '扩展未确认登录成功')
+  assert.equal(status, success, '扩展未确认登录成功 ' + JSON.stringify(counts))
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
   assert.deepEqual(counts, {
-    home: 1, logIn: 1, email: 1, loginWith: 1, authorize: 1, emailVerifications: 1, passwordChoices: 1,
+    home: 1, logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
+    passwordChoices: signupPasswordRecovery ? 0 : 1, freshLogins: signupPasswordRecovery ? 1 : 0,
     passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, keyRequests: 0,
   })
   console.log(JSON.stringify({ nativeToolbarClicks: 1, ...counts, selectedAccountMatched: true }))

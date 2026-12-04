@@ -10,6 +10,7 @@ const totpSecret = 'gezd-gnbv gy3tqojq gezdgnbv gy3tqojq='
 const account = { email, password, totpSecret }
 const auth = 'https://auth.openai.com'
 const settings = 'https://chatgpt.com/settings/account'
+const loginEntry = 'https://chatgpt.com/auth/login'
 const loginWith = 'https://chatgpt.com/auth/login_with?state=fixture'
 const authorize = auth + '/oauth/authorize?client_id=fixture'
 const tabId = 137
@@ -113,7 +114,7 @@ function browser(t, spec) {
       get: async id => {
         assert.equal(id, tabId)
         page.onTabPoll?.(page)
-        return { id, windowId: 1, url: page.url, status: 'complete', active: page.tabActive ?? page.world.document.visibilityState === 'visible' }
+        return { id, windowId: 1, url: page.url, pendingUrl: page.pendingUrl, status: 'complete', active: page.tabActive ?? page.world.document.visibilityState === 'visible' }
       },
       reload: async id => {
         assert.equal(id, tabId)
@@ -164,7 +165,8 @@ function browser(t, spec) {
     win.top = win
     document.addEventListener = win.addEventListener
     const location = { href: url, assign: dst => {
-      if (dst !== 'https://chatgpt.com/') navigate(spec.accountSettings?.() || { kind: 'settings', text: 'Email\n' + email })
+      if (dst === settings) navigate(spec.accountSettings?.() || { kind: 'settings', text: 'Email\n' + email })
+      else if (dst === loginEntry) spec.restartLogin()
       else urls.push(dst)
     } }
     page = {
@@ -537,6 +539,74 @@ test('email verification waits for a unique password choice and leaves other con
   assert.equal(unrelatedClicks, 0)
   assert.deepEqual(b.clicks, [])
   assert.deepEqual(b.edits, [])
+})
+
+test('a registration password link starts one fresh ordinary login after a rerender and slow navigation', async t => {
+  const verificationURL = auth + '/email-verification?auth_page=fixture'
+  const signupURL = auth + '/create-account/password?auth_page=fixture'
+  let signupClicks = 0, restarts = 0, replaced = false
+  const addLink = main => {
+    main.append('a', { innerText: 'Continue with password', href: signupURL }).onClick = () => { signupClicks++ }
+  }
+  const b = browser(t, {
+    kind: 'email', url: auth + '/log-in-or-create-account',
+    next: {
+      kind: 'totp', url: verificationURL, text: 'Check your email', loseSubmit: true,
+      onTabPoll({ main }) { if (!main.querySelector('a')) addLink(main) },
+      onInject(outcome, request) {
+        if (outcome !== 'restartLogin' || request.stage || replaced) return
+        const { main } = b.page
+        replaced = true
+        main.children = main.children.filter(child => child.tag !== 'a')
+        addLink(main)
+      },
+    },
+    restartLogin() {
+      restarts++
+      b.page.pendingUrl = loginEntry
+      let polls = 0
+      b.page.onTabPoll = () => {
+        if (++polls < 7) return
+        b.navigate({ kind: 'email', url: loginEntry, next: { kind: 'password', text: email, next: verified } })
+      }
+    },
+  })
+  const sendMessage = globalThis.chrome.runtime.sendMessage
+  globalThis.chrome.runtime.sendMessage = async message => {
+    if (message.stage !== 'restartLogin') return sendMessage(message)
+  }
+  const outcome = await b.run()
+  assert.equal(outcome.verdict, 'success', outcome.message)
+  assert.ok(replaced)
+  assert.equal(restarts, 1)
+  assert.equal(signupClicks, 0)
+  assert.deepEqual(b.clicks.map(click => click.value), [email, email, password])
+  assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
+})
+
+test('a repeated registration password link keeps the verification page and prompts for manual login', async t => {
+  const verificationURL = auth + '/email-verification?auth_page=fixture'
+  let signupClicks = 0, restarts = 0
+  const verification = { kind: 'totp', url: verificationURL, text: 'Check your email', onTabPoll({ main }) {
+    if (main.querySelector('a')) return
+    main.append('a', { innerText: 'Continue with password', href: auth + '/create-account/password?auth_page=fixture' }).onClick = () => { signupClicks++ }
+  } }
+  const b = browser(t, { ...verification, restartLogin() {
+    restarts++
+    b.navigate({ kind: 'email', url: loginEntry, next: verification })
+  } })
+
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'manual')
+  assert.match(outcome.message, /注册密码入口/)
+  assert.equal(restarts, 1)
+  assert.equal(signupClicks, 0)
+  assert.equal(b.page.url, verificationURL)
+  assert.deepEqual(b.clicks.map(click => click.value), [email])
+
+  b.navigate({ kind: 'password', url: auth + '/create-account/password', text: email })
+  assert.match((await b.run()).message, /注册页面/)
+  assert.deepEqual(b.clicks.map(click => click.value), [email])
 })
 
 test('a password timeout retry can choose the password option in a restored verification document', async t => {
