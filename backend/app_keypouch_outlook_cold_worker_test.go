@@ -37,6 +37,7 @@ const (
 	coldOutlookHandoff      = coldOutlookExtension + "handoff.html"
 	coldOutlookWorkerURL    = coldOutlookExtension + "toolbar.js"
 	coldOutlookAuthorize    = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=https%3A%2F%2Foutlook.live.com%2Fmail%2F"
+	coldOutlookConsumerURL  = "https://login.live.com/oauth20_authorize.srf?redirect_uri=https%3A%2F%2Foutlook.live.com%2Fmail%2F"
 	coldOutlookRedirectTime = 13500 * time.Millisecond
 	coldOutlookChallenge    = "https://account.live.com/proofs/Add"
 	coldOutlookTicket       = "cold_outlook_fixture_ticket_0001"
@@ -193,7 +194,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	web.mu.Lock()
 	visits := append([]string(nil), web.visits...)
 	web.mu.Unlock()
-	wantVisits := []string{"entry", "authorize", "email", "password", "challenge"}
+	wantVisits := []string{"entry", "authorize", "email", "consumer-authorize", "password", "challenge"}
 	if !reflect.DeepEqual(visits, wantVisits) {
 		t.Fatalf("Microsoft fixture traffic = %v, want %v", visits, wantVisits)
 	}
@@ -201,7 +202,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	if err != nil || len(pages) != 2 {
 		t.Fatalf("expected the fixture's initial tab and one Outlook tab; got %d tabs, %v", len(pages), err)
 	}
-	t.Log("The cold worker acknowledged both opens, waited for the delayed Outlook redirect, submitted each field once, and kept Add email open.")
+	t.Log("The cold worker waited for the delayed Outlook redirect, submitted the email and modern consumer password once, and kept Add email open.")
 }
 
 func waitColdOutlook(t *testing.T, timeout time.Duration, description string, condition func() bool) {
@@ -387,7 +388,7 @@ func coldOutlookLoopbackProxy(t *testing.T, address string) *httptest.Server {
 	t.Helper()
 	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodConnect || (r.Host != "outlook.live.com:443" &&
-			r.Host != "login.microsoftonline.com:443" && r.Host != "account.live.com:443") {
+			r.Host != "login.microsoftonline.com:443" && r.Host != "login.live.com:443" && r.Host != "account.live.com:443") {
 			http.Error(w, "test proxy denied", http.StatusForbidden)
 			return
 		}
@@ -452,25 +453,28 @@ setTimeout(() => location.replace(%q), %d)
 <input id="i0118" name="passwd" type="password" aria-hidden="true" style="opacity:0;position:absolute;left:-1000px">
 <input id="idSIButton9" type="submit" value="Next"></form>`)
 	case r.Host == "login.microsoftonline.com" && r.URL.Path == "/common/login" && r.Method == http.MethodPost:
-		if err := r.ParseForm(); err != nil || r.Form.Get("loginfmt") != coldOutlookMailEmail {
-			fixture.t.Error("Outlook fixture did not receive the requested email")
+		if err := r.ParseForm(); err != nil || r.Form.Get("loginfmt") != coldOutlookMailEmail || r.Form.Get("passwd") != "" {
+			fixture.t.Error("Microsoft email form did not receive only the requested email")
 			http.Error(w, "wrong email", http.StatusBadRequest)
 			return
 		}
-		switch r.Form.Get("passwd") {
-		case "":
-			fixture.visits = append(fixture.visits, "email")
-			_, _ = fmt.Fprintf(w, `<!doctype html><p id="displayName">%s</p><form method="post" action="/common/login" target="_top">
-<input name="loginfmt" type="hidden" value="%s">
-<input id="i0118" name="passwd" type="password" required>
-<input id="idSIButton9" type="submit" value="Sign in"></form>`, coldOutlookMailEmail, coldOutlookMailEmail)
-		case coldOutlookPassword:
-			fixture.visits = append(fixture.visits, "password")
-			http.Redirect(w, r, coldOutlookChallenge, http.StatusSeeOther)
-		default:
-			fixture.t.Error("Outlook fixture did not receive the exact requested password")
+		fixture.visits = append(fixture.visits, "email")
+		hint := url.QueryEscape(coldOutlookMailEmail)
+		http.Redirect(w, r, coldOutlookConsumerURL+"&username="+hint+"&login_hint="+hint, http.StatusSeeOther)
+	case r.Host == "login.live.com" && r.URL.Path == "/oauth20_authorize.srf" && r.Method == http.MethodGet:
+		fixture.visits = append(fixture.visits, "consumer-authorize")
+		_, _ = fmt.Fprintf(w, `<!doctype html><div data-testid="identityBanner" id="identityBadge"><div id="bannerText">%s</div></div>
+<form data-testid="passwordEntryForm" method="post" action="/ppsecure/post.srf" target="_top">
+<input id="passwordEntry" name="passwd" type="password" required>
+<button data-testid="primaryButton" type="submit" style="display:block;margin-top:120vh">Sign in</button></form>`, coldOutlookMailEmail)
+	case r.Host == "login.live.com" && r.URL.Path == "/ppsecure/post.srf" && r.Method == http.MethodPost:
+		if err := r.ParseForm(); err != nil || r.Form.Get("passwd") != coldOutlookPassword {
+			fixture.t.Error("Consumer Microsoft password form did not receive the exact requested password")
 			http.Error(w, "wrong test password", http.StatusBadRequest)
+			return
 		}
+		fixture.visits = append(fixture.visits, "password")
+		http.Redirect(w, r, coldOutlookChallenge, http.StatusSeeOther)
 	case r.Host == "account.live.com" && r.URL.Path == "/proofs/Add" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "challenge")
 		_, _ = io.WriteString(w, `<!doctype html><h1>Add email</h1><form method="post"><input id="iProofEmail" type="email" required><input id="idSIButton9" type="submit"></form>`)

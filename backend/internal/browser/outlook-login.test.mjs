@@ -13,12 +13,18 @@ const outlookMail = 'https://outlook.live.com/mail/'
 const microsoftLogin = 'https://login.microsoftonline.com/common/login'
 const microsoftAuthorize = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=' +
   encodeURIComponent(outlookMail)
+const consumerAuthorize = 'https://login.live.com/oauth20_authorize.srf?redirect_uri=' +
+  encodeURIComponent(outlookMail)
 const email = 'mailbox@outlook.example.test'
 const password = 'synthetic ---- password '
 const ticket = 'A'.repeat(32)
 const openedTab = 27
 const windowId = 23
 const activeRect = { width: 160, height: 26, top: 10, bottom: 36, left: 10, right: 170 }
+const belowFoldButton = {
+  viewportHeight: 339,
+  buttonRect: { ...activeRect, top: 350, bottom: 376 },
+}
 let workerLoads = 0
 
 function element(overrides = {}) {
@@ -51,17 +57,31 @@ class FixtureInput {
 function signInDocument(kind, options = {}) {
   const location = new URL(options.url ?? microsoftAuthorize)
   const consumer = location.origin === 'https://login.live.com'
+  const modern = consumer && options.modernConsumer === true
+  const formTestId = options.formTestId ?? (modern ? 'passwordEntryForm' : 'passwordForm')
+  const formSelector = modern ? `form[data-testid="${formTestId}"]` : `form#i0281[data-testid="${formTestId}"]`
+  const submitSelector = modern ? 'button[data-testid="primaryButton"][type="submit"]' : '#idSIButton9[type="submit"]'
   const form = {
-    method: 'post',
+    method: options.formMethod ?? 'post',
     target: options.formTarget ?? '',
     action: options.formAction ?? (consumer ? 'https://login.live.com/ppsecure/post.srf' : microsoftLogin),
-    matches: selector => consumer && kind === 'password' && selector === 'form#i0281[data-testid="passwordForm"]',
+    matches: selector => consumer && kind === 'password' && selector === formSelector,
     querySelector: selector => selector === 'input[type="hidden"][name="loginfmt"]' && options.formEmail
       ? { value: options.formEmail } : null,
-    querySelectorAll: selector => selector === '#idSIButton9[type="submit"]' ? [button] : [],
+    querySelectorAll: selector => selector === submitSelector ? [button] : [],
   }
   const username = new FixtureInput({ id: 'i0116', form })
-  const pwd = kind === 'email' || kind === 'password' ? new FixtureInput({ id: 'i0118', form }) : null
+  const pwd = kind === 'email' || kind === 'password'
+    ? new FixtureInput({ id: modern ? 'passwordEntry' : 'i0118', form })
+    : null
+  const legacyPassword = modern
+    ? (options.ambiguousPassword ? new FixtureInput({ id: 'i0118', form }) : null)
+    : pwd
+  const modernPasswords = modern && pwd ? [pwd] : []
+  if (modernPasswords.length && options.duplicateModernPassword) {
+    modernPasswords.push(new FixtureInput({ id: 'passwordEntry', form }))
+  }
+  const passwords = [...modernPasswords, ...(legacyPassword ? [legacyPassword] : [])]
   if (kind === 'email') {
     // The Microsoft email document can also have a password decoy.
     Object.assign(pwd, {
@@ -72,10 +92,12 @@ function signInDocument(kind, options = {}) {
   }
   const identity = kind === 'password' ? element({ textContent: options.identity ?? email }) : null
   const error = kind === 'error' ? element({ textContent: 'Incorrect synthetic password' }) : null
-  const verification = kind === 'verify' ? element() : null
+  const verification = kind === 'verify' || options.verification ? element() : null
   const submitted = []
   const button = element({
     form,
+    style: { visibility: options.buttonVisibility ?? 'visible', display: 'block', opacity: '1' },
+    getBoundingClientRect: () => options.buttonRect ?? activeRect,
     getAttribute: name => name === 'formtarget' ? options.submitTarget ?? null : null,
     hasAttribute: () => false,
     click() {
@@ -83,28 +105,42 @@ function signInDocument(kind, options = {}) {
       submitted.push({ kind, value: input.value, events: input.events.slice() })
     },
   })
+  const fixtureNodes = new Map([
+    ['input#i0116[name="loginfmt"][type="email"]', kind === 'email' ? [username] : []],
+    ['input#usernameEntry[type="email"][autocomplete~="username"]', []],
+    ['input#i0118[name="passwd"][type="password"]', legacyPassword ? [legacyPassword] : []],
+    ['input#passwordEntry[name="passwd"][type="password"]', modernPasswords],
+    ['input[type="password"]', passwords],
+    ['#displayName', !consumer && identity ? [identity] : []],
+    ['[data-testid="identityBanner"] #userDisplayName', consumer && !modern && identity ? [identity] : []],
+    ['[data-testid="identityBanner"] #bannerText', modern && identity ? [identity] : []],
+    ['#idSIButton9[type="submit"]', modern ? [] : [button]],
+    ['button[data-testid="primaryButton"][type="submit"]', modern ? [button] : []],
+  ])
+  function select(selector) {
+    if (selector === '#usernameError, #passwordError, #i0116Error, #i0118Error') return error ? [error] : []
+    if (selector.includes('#iProofEmail')) return verification ? [verification] : []
+    const selectors = selector.split(',').map(part => part.trim())
+    for (const part of selectors) assert.ok(fixtureNodes.has(part), 'Unexpected fixture selector ' + part)
+    return [...new Set(selectors.flatMap(part => fixtureNodes.get(part)))]
+  }
   const document = {
     querySelector(selector) {
       if (selector === 'base[target]') {
         return options.baseTarget === undefined ? null : element({ getAttribute: () => options.baseTarget })
       }
-      if (selector === 'input#i0116[name="loginfmt"][type="email"]') return kind === 'email' ? username : null
-      if (selector === 'input#usernameEntry[type="email"][autocomplete~="username"]') return null
-      if (selector === 'input#i0118[name="passwd"][type="password"]') return pwd
-      if (selector === '#displayName' || selector === '[data-testid="identityBanner"] #userDisplayName') return identity
-      assert.fail('Unexpected fixture selector ' + selector)
+      return select(selector)[0] ?? null
     },
-    querySelectorAll(selector) {
-      if (selector === '#usernameError, #passwordError, #i0116Error, #i0118Error') return error ? [error] : []
-      if (selector.includes('#iProofEmail')) return verification ? [verification] : []
-      assert.fail('Unexpected fixture selector ' + selector)
-    },
+    querySelectorAll: select,
   }
-  const window = { innerWidth: 800, innerHeight: 600 }
+  const window = { innerWidth: 800, innerHeight: options.viewportHeight ?? 600 }
   window.top = options.frame ? {} : window
   return {
     url: location.href,
     submitted,
+    get passwordWasWritten() {
+      return passwords.some(field => field.value !== '' || field.events.length > 0)
+    },
     run(func, args) {
       return runInNewContext(`(${func})(...args)`, {
         args, window, location, document, URL, Event, HTMLInputElement: FixtureInput,
@@ -297,6 +333,55 @@ test('a consumer account password form is also supported after the email step', 
   assert.equal(await startOutlookLogin(ticket, email, password), true)
   assert.equal((await browser.status).text, '')
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
+})
+
+test('modern consumer authorization submits the bound password once with the button below the viewport', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password', {
+    url: consumerAuthorize + '&login_hint=' + encodeURIComponent(email),
+    modernConsumer: true,
+    formTarget: '_top',
+    ...belowFoldButton,
+  })
+  assert.equal(passwordPage.run(outlookSignInPage, ['password', email]), 'password')
+  assert.equal(passwordPage.passwordWasWritten, false)
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
+  assert.deepEqual(usernamePage.submitted, [{ kind: 'email', value: email, events: ['input', 'change'] }])
+  assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
+  assert.deepEqual(browser.injections.filter(job => job.args.includes(password)).map(job => job.target),
+    [{ tabId: openedTab, documentIds: ['document-1'] }])
+})
+
+test('consumer authorization blocks unverified password forms before writing the password', () => {
+  const defaultURL = consumerAuthorize + '&login_hint=' + encodeURIComponent(email)
+  const blocked = [
+    ['different visible account despite the matching URL hint', { identity: 'other@example.test' }],
+    ['visible legacy and modern password inputs', { ambiguousPassword: true }],
+    ['duplicate visible modern password inputs', { duplicateModernPassword: true }],
+    ['unrecognized password form', { formTestId: 'otherForm' }],
+    ['submit to another origin', { formAction: 'https://example.test/ppsecure/post.srf' }],
+    ['submit to another path', { formAction: 'https://login.live.com/elsewhere' }],
+    ['non-POST form', { formMethod: 'get' }],
+    ['submit to another tab', { submitTarget: '_blank' }],
+    ['CSS-hidden button below the viewport', { ...belowFoldButton, buttonVisibility: 'hidden' }],
+    ['legacy form with its submit below the viewport', { ...belowFoldButton, modernConsumer: false }],
+    ['visible security prompt', { verification: true }],
+    ['non-Outlook OAuth redirect', { url: consumerAuthorize.replace(encodeURIComponent(outlookMail), 'https://example.test') }],
+    ['missing OAuth redirect', { url: defaultURL.replace(/redirect_uri=[^&]+&/, '') }],
+    ['ambiguous OAuth redirect', { url: defaultURL + '&redirect_uri=' + encodeURIComponent(outlookMail) }],
+  ]
+  for (const [reason, options] of blocked) {
+    const doc = signInDocument('password', {
+      url: defaultURL, modernConsumer: true, formTarget: '_top', ...options,
+    })
+    assert.notEqual(doc.run(outlookSignInPage, ['password', email]), 'password', reason)
+    const action = doc.run(outlookSignInPage, ['password', email, password])
+    assert.ok(['continue', 'waiting', 'rejected'].includes(action), reason)
+    assert.equal(doc.passwordWasWritten, false, reason)
+    assert.deepEqual(doc.submitted, [], reason)
+  }
 })
 
 test('a different account at the password step keeps the page and gets no password', { timeout: 5000 }, async t => {
