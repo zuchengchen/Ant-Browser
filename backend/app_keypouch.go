@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/logger"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -174,6 +175,11 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	}
 	if reason = a.openKeyPouchWindow(ctx, id, focusWindow); reason != "" {
 		return d.Post(ctx, path+"fail", map[string]string{"reason": reason}, nil)
+	}
+	if claim.OpenOutlook {
+		if opened, err := a.BrowserInstanceOpenUrl(id, browser.OutlookBookmarkURL); err != nil || !opened {
+			return d.Post(ctx, path+"fail", map[string]string{"reason": "outlook_open_failed"}, nil)
+		}
 	}
 	receipt := map[string]any{"profile_id": id, "opened": true}
 	if claim.CredentialSync {

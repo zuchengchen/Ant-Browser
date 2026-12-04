@@ -27,6 +27,7 @@ type keyPouchOpenClaim struct {
 	GroupName      string `json:"group_name"`
 	CredentialSync bool   `json:"credential_sync"`
 	LoginReporting bool   `json:"login_reporting"`
+	OpenOutlook    bool   `json:"open_outlook,omitempty"`
 }
 
 const keyPouchTemplate = "KeyPouch 实例模板"
