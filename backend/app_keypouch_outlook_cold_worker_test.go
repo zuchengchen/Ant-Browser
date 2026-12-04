@@ -40,6 +40,8 @@ const (
 	coldOutlookAuthorize    = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=https%3A%2F%2Foutlook.live.com%2Fmail%2F"
 	coldOutlookConsumerURL  = "https://login.live.com/oauth20_authorize.srf?redirect_uri=https%3A%2F%2Foutlook.live.com%2Fmail%2F"
 	coldOutlookRedirectTime = 13500 * time.Millisecond
+	coldOutlookRecovery     = "https://account.live.com/interrupt/credentialaction"
+	coldOutlookRecoveryMail = "binginingbot3@gmail.com"
 	coldOutlookChallenge    = "https://account.live.com/proofs/Add"
 	coldOutlookTicket       = "cold_outlook_fixture_ticket_0001"
 	coldOutlookRecord       = 42
@@ -64,6 +66,9 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	}
 
 	isolateKeyPouchUser(t)
+	if err := os.WriteFile(outlookAutoNextTestPath(t), []byte(coldOutlookRecoveryMail+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
 	app, db := startPersistenceTestApp(t)
 	m := app.browserMgr
 	m.GroupDAO = browser.NewSQLiteGroupDAO(db.GetConn())
@@ -201,14 +206,14 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	}
 	t.Log("The signed instance open staged the Outlook credential, and replay retained it without opening Outlook.")
 	ui.activateOutlookToolbar(t, profileDir)
-	waitColdOutlook(t, coldOutlookRedirectTime+10*time.Second, "locally routed Add email page", func() bool {
+	waitColdOutlook(t, coldOutlookRedirectTime+12*time.Second, "challenge after submitting the recovery address", func() bool {
 		return coldOutlookTarget(t, browserPort, "page", coldOutlookChallenge) != ""
 	})
 	observeColdOutlookChallenge(t, browserPort)
 	web.mu.Lock()
 	visits := append([]string(nil), web.visits...)
 	web.mu.Unlock()
-	wantVisits := []string{"entry", "authorize", "email", "consumer-authorize", "password", "challenge"}
+	wantVisits := []string{"entry", "authorize", "email", "consumer-authorize", "password", "recovery", "next", "challenge"}
 	if !reflect.DeepEqual(visits, wantVisits) {
 		t.Fatalf("Microsoft fixture traffic = %v, want %v", visits, wantVisits)
 	}
@@ -216,7 +221,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	if err != nil || len(pages) != 2 {
 		t.Fatalf("expected the fixture's initial tab and one Outlook tab; got %d tabs, %v", len(pages), err)
 	}
-	t.Log("Two native toolbar activations during one attempt opened a single Outlook tab, submitted the email and password once, and left Add email untouched.")
+	t.Log("Two toolbar activations opened one Outlook tab. It submitted the login and recovery address once and stopped at the following challenge.")
 }
 
 func waitColdOutlook(t *testing.T, timeout time.Duration, description string, condition func() bool) {
@@ -626,6 +631,19 @@ setTimeout(() => location.replace(%q), %d)
 			return
 		}
 		fixture.visits = append(fixture.visits, "password")
+		http.Redirect(w, r, coldOutlookRecovery, http.StatusSeeOther)
+	case r.Host == "account.live.com" && r.URL.Path == "/interrupt/credentialaction" && r.Method == http.MethodGet:
+		fixture.visits = append(fixture.visits, "recovery")
+		_, _ = io.WriteString(w, `<!doctype html><form method="post">
+<h1 data-testid="title">Add email</h1><label for="recovery">Email</label>
+<input id="recovery" name="recovery" type="email" required><button type="submit" data-testid="primaryButton">Next</button></form>`)
+	case r.Host == "account.live.com" && r.URL.Path == "/interrupt/credentialaction" && r.Method == http.MethodPost:
+		if err := r.ParseForm(); err != nil || r.PostForm.Get("recovery") != coldOutlookRecoveryMail {
+			fixture.t.Error("Add email failed to submit the configured recovery address")
+			http.Error(w, "wrong recovery address", http.StatusBadRequest)
+			return
+		}
+		fixture.visits = append(fixture.visits, "next")
 		http.Redirect(w, r, coldOutlookChallenge, http.StatusSeeOther)
 	case r.Host == "account.live.com" && r.URL.Path == "/proofs/Add" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "challenge")

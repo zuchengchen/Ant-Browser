@@ -3,9 +3,12 @@ package backend
 import (
 	"context"
 	"errors"
+	"io"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
 	"ant-chrome/backend/internal/browser"
@@ -24,6 +27,39 @@ const (
 )
 
 func (failure outlookHandoffFailure) Error() string { return string(failure) }
+
+// The local account can select a recovery address for toolbar-initiated logins.
+func localOutlookAutoNextEmail() string {
+	configDir, err := os.UserConfigDir()
+	if err != nil {
+		return ""
+	}
+	path := filepath.Join(configDir, "ant-browser", "outlook-auto-next-email")
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return ""
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return ""
+	}
+	defer file.Close()
+	const maxEmailBytes = 254
+	const maxFileBytes = maxEmailBytes + 2 // Allow a final CRLF.
+	data, err := io.ReadAll(io.LimitReader(file, maxFileBytes+1))
+	if err != nil || len(data) > maxFileBytes {
+		return ""
+	}
+	email := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
+	if len(email) > maxEmailBytes || strings.ContainsAny(email, "\r\n") {
+		return ""
+	}
+	address, err := mail.ParseAddress(email)
+	if err != nil || address.Name != "" || address.Address != email {
+		return ""
+	}
+	return email
+}
 
 // Both signed opens and ordinary browser restarts can stage a snapshot. Only
 // the extension's toolbar listener opens Outlook or submits a sign-in form.
@@ -53,11 +89,12 @@ func stageOutlookCredential(page gptSessionCall, objectID, profileDir, dir strin
 	if err := rememberOutlookSessionExtension(profileDir, dir); err != nil {
 		return errOutlookSession
 	}
-	const stage = `async function (email, password) {
+	const stage = `async function (email, password, autoNextEmail) {
 		const {stageOutlookLogin} = await import(chrome.runtime.getURL('login.js'))
-		return await stageOutlookLogin(email, password) === true
+		return await stageOutlookLogin(email, password, autoNextEmail) === true
 	}`
-	if !callExtensionHandoff(page, objectID, stage, []map[string]any{{"value": c.Email}, {"value": c.Password}}) {
+	args := []map[string]any{{"value": c.Email}, {"value": c.Password}, {"value": localOutlookAutoNextEmail()}}
+	if !callExtensionHandoff(page, objectID, stage, args) {
 		return errOutlookSession
 	}
 	return nil
@@ -73,7 +110,7 @@ func (a *App) publishOutlookCredentialLocked(ctx context.Context, p *BrowserProf
 		if c != nil {
 			return stageOutlookCredential(page, objectID, profileDir, dir, c)
 		}
-		if !callExtensionHandoff(page, objectID, `async function () { await this.remove('antOutlookLogin'); return true }`, []map[string]any{}) {
+		if !callExtensionHandoff(page, objectID, `async function () { await this.remove(['antOutlookLogin', 'outlookRecoveryNextEmail']); return true }`, []map[string]any{}) {
 			return errOutlookSession
 		}
 		return nil

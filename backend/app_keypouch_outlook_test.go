@@ -20,6 +20,55 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func outlookAutoNextTestPath(t *testing.T) string {
+	t.Helper()
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir = filepath.Join(dir, "ant-browser")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return filepath.Join(dir, "outlook-auto-next-email")
+}
+
+func TestLocalOutlookAutoNextEmail(t *testing.T) {
+	isolateKeyPouchUser(t)
+	path := outlookAutoNextTestPath(t)
+	if localOutlookAutoNextEmail() != "" {
+		t.Fatal("an absent preference enabled automatic Next")
+	}
+	const email = "owner@example.test"
+	for _, tc := range []struct{ name, content, want string }{
+		{"single line", email, email},
+		{"Windows line ending", email + "\r\n", email},
+		{"empty", "", ""},
+		{"malformed", "invalid-email", ""},
+		{"display name", "Owner <" + email + ">", ""},
+		{"multiple lines", email + "\n" + email + "\n", ""},
+		{"oversized", email + "\n" + strings.Repeat(" ", 1024), ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(path, []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if got := localOutlookAutoNextEmail(); got != tc.want {
+				t.Fatalf("local preference = %q, want %q", got, tc.want)
+			}
+		})
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if localOutlookAutoNextEmail() != "" {
+		t.Fatal("a directory in place of a preference file enabled automatic Next")
+	}
+}
+
 func TestKeyPouchOutlookRenameRollback(t *testing.T) {
 	isolateKeyPouchUser(t)
 	app, db := startPersistenceTestApp(t)
@@ -188,9 +237,10 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		bad                         string
+		autoNextEmail               string
 		readiness, requests, stages int32
 	}{
-		{name: "new server", readiness: 1, requests: 1, stages: 1},
+		{name: "new server", autoNextEmail: "binginingbot3@gmail.com", readiness: 1, requests: 1, stages: 1},
 		{name: "older server with credential flags", bad: "legacy", readiness: 1, requests: 1, stages: 1},
 		{name: "wrong live profile", bad: "profile"},
 		{name: "wrong live extension directory", bad: "directory"},
@@ -204,6 +254,11 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateKeyPouchUser(t)
+			if tc.autoNextEmail != "" {
+				if err := os.WriteFile(outlookAutoNextTestPath(t), []byte(tc.autoNextEmail+"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			app, db := startPersistenceTestApp(t)
 			m := app.browserMgr
 			m.GroupDAO = browser.NewSQLiteGroupDAO(db.GetConn())
@@ -308,7 +363,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 							result["result"] = map[string]any{"value": workerReady.Load()}
 							break
 						}
-						if strings.Contains(source, "this.remove('antOutlookLogin')") {
+						if strings.Contains(source, "this.remove(['antOutlookLogin', 'outlookRecoveryNextEmail'])") {
 							args, ok := req.Params["arguments"].([]any)
 							if !ok || len(args) != 0 {
 								t.Error("expected a credential-free clear")
@@ -318,8 +373,8 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 							break
 						}
 						stages.Add(1)
-						args := []any{map[string]any{"value": outlookEmail}, map[string]any{"value": password}}
-						if !workerReady.Load() || !strings.Contains(source, "stageOutlookLogin(email, password)") ||
+						args := []any{map[string]any{"value": outlookEmail}, map[string]any{"value": password}, map[string]any{"value": tc.autoNextEmail}}
+						if !workerReady.Load() || !strings.Contains(source, "stageOutlookLogin(email, password, autoNextEmail)") ||
 							!reflect.DeepEqual(req.Params["arguments"], args) {
 							t.Error("wrong target or credentials in the Outlook handoff")
 						}

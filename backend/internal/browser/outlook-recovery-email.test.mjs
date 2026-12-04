@@ -19,6 +19,7 @@ test('recovery autofill is registered for the Microsoft account interrupt in the
   assert.equal(scripts.length, 1)
   assert.deepEqual(scripts[0].matches, [interrupt + '*'])
   assert.equal(scripts[0].all_frames ?? false, false)
+  assert.equal(scripts[0].run_at, 'document_start')
 })
 
 // Each test page is served by CDP before DNS, using a fresh extension profile.
@@ -85,6 +86,8 @@ async function browserFixture(t) {
   let html
   let interceptionError
   let extensionOrigin
+  const parserScript = 'https://account.live.com/outlook-test-parser.js'
+  let whileParsing
   const contentWorlds = new Map()
   const unexpected = []
   const send = devTools(browser, event => {
@@ -97,6 +100,14 @@ async function browserFixture(t) {
     }
     if (event.method !== 'Fetch.requestPaused') return
     const { requestId, request } = event.params
+    if (whileParsing && event.params.resourceType === 'Script' && request.url === parserScript) {
+      const run = whileParsing
+      whileParsing = undefined
+      void run().then(() => send('Fetch.fulfillRequest', {
+        requestId, responseCode: 200, responseHeaders: [{ name: 'Content-Type', value: 'text/javascript' }], body: '',
+      }, event.sessionId)).catch(error => { interceptionError = error })
+      return
+    }
     const document = event.params.resourceType === 'Document' && request.method === 'GET' && request.url === pageURL
     if (document) pageURL = undefined
     const favicon = new URL(request.url).pathname === '/favicon.ico'
@@ -137,6 +148,7 @@ async function browserFixture(t) {
     const page = await newTab()
     pages.push(page)
     await activate(page)
+    page.tabId = await evaluate('chrome.tabs.query({ active: true, currentWindow: true }).then(([tab]) => tab.id)', settingsTab)
     return page
   }
   async function openSettings() {
@@ -154,6 +166,15 @@ async function browserFixture(t) {
     }
   }
   await openSettings()
+  const workerURL = await evaluate('chrome.runtime.getURL(chrome.runtime.getManifest().background.service_worker)', settingsTab)
+  await evaluate("chrome.runtime.sendMessage({ type: 'outlook-login-ready' }).catch(() => {})", settingsTab)
+  let workerTarget
+  await until(async () => {
+    const { targetInfos } = await send('Target.getTargets')
+    workerTarget = targetInfos.find(target => target.type === 'service_worker' && target.url === workerURL)
+    return workerTarget
+  }, 'The installed Outlook worker did not start')
+  const worker = await send('Target.attachToTarget', { targetId: workerTarget.targetId, flatten: true })
   const saveSettings = settings => evaluate('chrome.storage.local.set(' + JSON.stringify(settings) + ')', settingsTab)
   return {
     evaluate,
@@ -164,6 +185,10 @@ async function browserFixture(t) {
     click,
     activate,
     newPage,
+    sendRecoveryNext(tab, address = email, sender = worker) {
+      const message = { type: 'outlook-login-recovery-next', email: address }
+      return evaluate('chrome.tabs.sendMessage(' + tab.tabId + ', ' + JSON.stringify(message) + ', { frameId: 0 })', sender)
+    },
     input: (method, params) => send('Input.' + method, params, pages.at(-1).sessionId),
     async watchCodeReads(tab = pages.at(-1)) {
       await send('Runtime.enable', {}, tab.sessionId)
@@ -180,16 +205,29 @@ async function browserFixture(t) {
       })()`)
       return () => inExtension('window.verificationValueReads')
     },
-    async configure(address, autoClickRecoveryNext) {
+    async configure(address, autoClickRecoveryNext, loginAddress = '') {
       for (const tab of pages.splice(0)) await send('Target.closeTarget', { targetId: tab.targetId })
+      await evaluate('chrome.storage.session.set(' + JSON.stringify({ outlookRecoveryNextEmail: loginAddress }) + ')', settingsTab)
       await evaluate("chrome.storage.local.remove(['recoveryEmail', 'autoClickRecoveryNext'])", settingsTab)
       await saveSettings({ recoveryEmail: address, autoClickRecoveryNext })
       return newPage()
     },
-    async show(url, markup, tab = pages.at(-1)) {
+    async show(url, markup, tab = pages.at(-1), beforeDOMReady) {
       pageURL = url
       html = markup
+      let earlyError
+      if (beforeDOMReady) {
+        // A parser-blocking script leaves the real content script running while the document is still loading.
+        html = html.replace('<main>', '<script>window.parserStarted = true</script><script src="' + parserScript + '"></script><main>')
+        whileParsing = async () => {
+          try {
+            await until(() => evaluate("window.parserStarted && document.readyState === 'loading'", tab), 'Parser did not pause')
+            await beforeDOMReady()
+          } catch (error) { earlyError = error }
+        }
+      }
       await navigate(url, tab)
+      if (earlyError) throw earlyError
       await until(() => evaluate('Array.isArray(window.events)', tab), 'Synthetic form did not load')
     },
   }
@@ -326,6 +364,55 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     await browser.configure(email, setting)
     await browser.show(interrupt, fixtureHTML(markup))
   }
+
+  await t.test('a toolbar handoff advances only its recovery tab once, including when the form appears later', async () => {
+    const standalone = await browser.configure(undefined, undefined, email)
+    await browser.openSettings()
+    assert.equal(await browser.evaluate("document.querySelector('#auto-next').checked", browser.settingsTab), true)
+    await browser.activate(standalone)
+    await browser.show(interrupt, fixtureHTML(addressForm()), standalone)
+    await waitForFill(standalone)
+    const login = await browser.newPage()
+    await browser.show(interrupt, fixtureHTML(invitation, { afterSubmit: challenge }), login, async () => {
+      assert.equal(await browser.sendRecoveryNext(login), true)
+    })
+    await waitForSubmit(login)
+    await settle(login)
+    assert.deepEqual(await events(login), ['Add email', 'opened form', ...submitted])
+    assert.deepEqual(await browser.evaluate('window.submittedValues', login), [email])
+    assert.equal(await fieldValue(login), '', 'Verification should remain in the selected tab')
+    await browser.show(interrupt, fixtureHTML(addressForm()), login)
+    await settle(login)
+    assert.deepEqual(await events(login), [], 'Reloading the completed step must keep the handoff consumed')
+    await browser.activate(standalone)
+    await settle(standalone)
+    assert.deepEqual(await events(standalone), filled)
+  })
+
+  await t.test('requires the matching address and the installed worker as sender', async () => {
+    const tab = await browser.configure()
+    await browser.show(interrupt, fixtureHTML(addressForm()), tab)
+    await waitForFill(tab)
+    await browser.sendRecoveryNext(tab, previousEmail)
+    await browser.sendRecoveryNext(tab, email, browser.settingsTab)
+    await settle(tab)
+    assert.deepEqual(await events(tab), filled)
+    await browser.sendRecoveryNext(tab)
+    await waitForSubmit(tab)
+    assert.deepEqual(await events(tab), submitted)
+  })
+
+  await t.test('a profile that switched off Next keeps the toolbar recovery form for review', async () => {
+    const tab = await browser.configure(email, false, email)
+    await browser.openSettings()
+    assert.equal(await browser.evaluate("document.querySelector('#auto-next').checked", browser.settingsTab), false)
+    await browser.activate(tab)
+    await browser.show(interrupt, fixtureHTML(addressForm()), tab)
+    await browser.sendRecoveryNext(tab)
+    await waitForFill(tab)
+    await settle(tab)
+    assert.deepEqual(await events(tab), filled)
+  })
 
   await t.test('opt-in clicks Next after input and change once per recovery flow', async () => {
     const url = interrupt + '?case=opt-in'

@@ -33,8 +33,11 @@ copy.addEventListener('click', async () => {
 })
 
 try {
-  const settings = await chrome.storage.local.get(outlookRecoverySettingKeys)
-  autoNext.checked = shouldAutoClickRecoveryNext(settings)
+  const [settings, session] = await Promise.all([
+    chrome.storage.local.get(outlookRecoverySettingKeys),
+    chrome.storage.session.get('outlookRecoveryNextEmail'),
+  ])
+  autoNext.checked = shouldAutoClickRecoveryNext(settings, session.outlookRecoveryNextEmail)
   controls.disabled = false
 } catch {
   status.textContent = '无法读取此实例的自动点击设置，请刷新重试。'

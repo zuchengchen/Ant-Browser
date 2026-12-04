@@ -150,13 +150,13 @@ func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionI
 				switch {
 				case cmd.Params["objectId"] != "verified-storage":
 					t.Error("write to an unverified storage object")
-				case extensionID == browser.OutlookLoginExtensionID && len(args) == 0 && strings.Contains(f, "remove('antOutlookLogin')"):
+				case extensionID == browser.OutlookLoginExtensionID && len(args) == 0 && strings.Contains(f, "remove(['antOutlookLogin', 'outlookRecoveryNextEmail'])"):
 					probe.hasSession.Store(false)
 					probe.clears.Add(1)
 					if probe.loseClearReply.Swap(false) {
 						return
 					}
-				case extensionID == browser.OutlookLoginExtensionID && len(args) == 2 && strings.Contains(f, "stageOutlookLogin"):
+				case extensionID == browser.OutlookLoginExtensionID && len(args) == 3 && strings.Contains(f, "stageOutlookLogin"):
 					if previous, err := outlookSessionExtension(profileDir); err != nil || previous != extension {
 						t.Error("Outlook delivery started before persisting the recovery marker")
 					}

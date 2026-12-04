@@ -18,6 +18,8 @@
   const headingSelector = 'h1[data-testid="title"]'
   const listeners = new AbortController()
   const fillEvents = new WeakSet()
+  let loginRecoveryEmail
+  let settingsReady = false
   let opened = false
   let filled = null
   let renderFrame = 0
@@ -33,7 +35,10 @@
     observer.disconnect()
     listeners.abort()
     cancelAnimationFrame(renderFrame)
-    if (chrome.runtime?.id) chrome.storage.onChanged.removeListener(settingsChanged)
+    if (chrome.runtime?.id) {
+      chrome.storage.onChanged.removeListener(settingsChanged)
+      chrome.runtime.onMessage.removeListener(receiveLoginPreference)
+    }
   }
 
   function handOff() {
@@ -96,6 +101,7 @@
   function advance() {
     if (listeners.signal.aborted) return
     if (!chrome.runtime?.id || !onRecoveryPage()) return stop()
+    if (document.readyState === 'loading') return
     const prompt = currentPrompt()
     // React can reuse an input for a code challenge. Confirm its purpose before reading its value.
     if (filled && (prompt?.form !== filled.form || prompt?.field !== filled.field)) return handOff()
@@ -130,7 +136,8 @@
     }
     if (field.value !== outlookRecoveryEmail) return handOff()
     // An options save or a browser restart can wake several tabs. Only the active form sends its address.
-    if (!shouldAutoClickRecoveryNext(settings) || !filled.rendered || document.hidden || !document.hasFocus() ||
+    if (!settingsReady || !shouldAutoClickRecoveryNext(settings, loginRecoveryEmail) ||
+        !filled.rendered || document.hidden || !document.hasFocus() ||
         !field.validity.valid) return
     const button = primaryButton(form, nextLabel)
     if (!button?.matches('[type="submit"]')) return
@@ -167,19 +174,31 @@
     advance()
   }
 
+  function receiveLoginPreference(message, sender, reply) {
+    const workerURL = chrome.runtime.getURL(chrome.runtime.getManifest().background.service_worker)
+    if (message?.type !== 'outlook-login-recovery-next' || message.email !== outlookRecoveryEmail ||
+        sender.id !== chrome.runtime.id || sender.tab || sender.url !== workerURL ||
+        !onRecoveryPage()) return
+    loginRecoveryEmail = message.email
+    reply(true)
+    advance()
+  }
+
   // Microsoft replaces the two forms asynchronously at the same URL.
   const observer = new MutationObserver(advance)
-  observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true })
+  observer.observe(document, { childList: true, subtree: true, attributes: true, characterData: true })
   const capture = { capture: true, signal: listeners.signal }
-  for (const type of ['animationend', 'transitionend', 'visibilitychange']) document.addEventListener(type, advance, capture)
+  for (const type of ['DOMContentLoaded', 'animationend', 'transitionend', 'visibilitychange']) document.addEventListener(type, advance, capture)
   window.addEventListener('focus', advance, capture)
   window.navigation?.addEventListener('currententrychange', advance, { signal: listeners.signal })
   for (const type of ['click', 'submit', 'input', 'change', 'keydown']) document.addEventListener(type, userAction, capture)
   chrome.storage.onChanged.addListener(settingsChanged)
+  chrome.runtime.onMessage.addListener(receiveLoginPreference)
   advance()
   const stored = await chrome.storage.local.get(outlookRecoverySettingKeys)
   for (const key of outlookRecoverySettingKeys) {
     if (!(key in settings)) settings[key] = stored[key]
   }
+  settingsReady = true
   advance()
 })().catch(() => {})

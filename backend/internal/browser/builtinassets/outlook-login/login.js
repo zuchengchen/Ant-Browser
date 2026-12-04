@@ -6,6 +6,8 @@ const outlookOrigin = 'https://outlook.live.com'
 const handoffPage = 'handoff.html'
 const readyType = 'outlook-login-ready'
 const loginKey = 'antOutlookLogin'
+const recoveryNextKey = 'outlookRecoveryNextEmail'
+const recoveryPromptURL = 'https://account.live.com/interrupt/credentialaction'
 const loginLifetime = 75_000
 const pageSettleTime = 12_000
 
@@ -13,9 +15,14 @@ function inHandoffPage() {
   return window === window.top && location.href === chrome.runtime.getURL(handoffPage)
 }
 
-function normalizeOutlookCredentials(email, password) {
+function normalizeEmailAddress(email) {
   const address = typeof email === 'string' ? email.trim() : ''
-  if (!/^[^\s@]+@[^\s@]+$/.test(address) || typeof password !== 'string' || !password.trim()) return null
+  return /^[^\s@]+@[^\s@]+$/.test(address) ? address : ''
+}
+
+function normalizeOutlookCredentials(email, password) {
+  const address = normalizeEmailAddress(email)
+  if (!address || typeof password !== 'string' || !password.trim()) return null
   return { email: address, password }
 }
 
@@ -42,12 +49,15 @@ export async function waitForOutlookLoginWorker() {
   return false
 }
 
-export async function stageOutlookLogin(email, password) {
+export async function stageOutlookLogin(email, password, autoNextEmail = '') {
   if (!inHandoffPage()) return false
   const credentials = normalizeOutlookCredentials(email, password)
   if (!credentials) return false
   try {
-    await chrome.storage.session.set({ [loginKey]: credentials })
+    await chrome.storage.session.set({
+      [loginKey]: credentials,
+      [recoveryNextKey]: normalizeEmailAddress(autoNextEmail),
+    })
     return true
   } catch {
     return false
@@ -85,8 +95,11 @@ export function registerOutlookLogin(api) {
 
 async function readOutlookCredentials(api) {
   try {
-    const { [loginKey]: credentials } = await api.storage.session.get(loginKey)
-    return normalizeOutlookCredentials(credentials?.email, credentials?.password)
+    const stored = await api.storage.session.get([loginKey, recoveryNextKey])
+    const saved = stored[loginKey]
+    const credentials = normalizeOutlookCredentials(saved?.email, saved?.password)
+    if (credentials) credentials.autoNextEmail = normalizeEmailAddress(stored[recoveryNextKey])
+    return credentials
   } catch {
     return null
   }
@@ -108,11 +121,20 @@ async function automateOutlookLogin(api, tabId, credentials) {
       }
       const loaded = tab.status === 'complete'
       const blank = !address || address === 'about:blank'
+      const url = loaded && !blank ? new URL(address) : null
+      if (loaded && step === 'result' && credentials.autoNextEmail &&
+          (tab.url === undefined || (url && url.origin + url.pathname === recoveryPromptURL))) {
+        // Chrome can omit the recovery URL from tabs.get. Only this extension's
+        // content script in the login tab's top frame can receive the message.
+        await api.tabs.sendMessage(tabId, {
+          type: 'outlook-login-recovery-next', email: credentials.autoNextEmail,
+        }, { frameId: 0 })
+        return 'continue'
+      }
       if (loaded && blank && sawPage) return 'continue'
       let awaitingOutlookRedirect = false
-      if (loaded && !blank) {
+      if (url) {
         sawPage = true
-        const url = new URL(address)
         if (url.origin === outlookOrigin && /^\/mail(?:\/|$)/.test(url.pathname)) {
           if (step === 'result') return 'check-result'
           // Outlook can finish loading well before its script starts Microsoft sign-in.
