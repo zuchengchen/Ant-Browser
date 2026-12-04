@@ -9,7 +9,8 @@ import { fileURLToPath } from 'node:url'
 
 const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
 const interrupt = 'https://account.live.com/interrupt/credentialaction'
-const email = 'recovery@example.test'
+const email = 'binginingbot3@gmail.com'
+const previousEmail = 'previous-recovery@example.test'
 const chromeBinary = process.env.ANT_OUTLOOK_TEST_CHROME || process.env.CHROMIUM_BIN || 'chromium'
 
 test('recovery autofill is registered for the Microsoft account interrupt in the top frame', async () => {
@@ -267,39 +268,49 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     setTimeout(resolve, 120)
   })`, tab)
 
-  await t.test('clicks Add email once, waits for the text field, and fills it without submitting', async () => {
-    await browser.configure(email)
+  const filled = ['input:' + email, 'change:' + email]
+  const waitForFill = tab => until(async () => (await fieldValue(tab)) === email, 'The address field did not receive the fixed email')
+
+  await t.test('a fresh profile clicks Add email once and fills the fixed address without submitting', async () => {
+    await browser.configure()
     await browser.show(interrupt + '?case=delayed', fixtureHTML(invitation, { delayed: true }))
-    await until(async () => (await fieldValue()) === email, 'The delayed address field stayed empty')
+    await waitForFill()
     await settle()
-    assert.deepEqual(await events(), ['Add email', 'opened form', 'input:' + email, 'change:' + email])
+    assert.deepEqual(await events(), ['Add email', 'opened form', ...filled])
     // Once filled, the user's edits must keep control of the form.
     await browser.evaluate("document.querySelector('main input').value = ''")
     await settle()
     assert.equal(await fieldValue(), '')
   })
 
-  await t.test('fills an already displayed email form without clicking either button', async () => {
-    await browser.configure(email)
-    await browser.show(interrupt + '?case=already-open', fixtureHTML(addressForm()))
-    await until(async () => (await fieldValue()) === email, 'The already open address field stayed empty')
-    await settle()
-    assert.deepEqual(await events(), ['input:' + email, 'change:' + email])
-  })
+  const chineseForm = `<form><h1 data-testid="title">添加电子邮件地址</h1>
+    <label for="email">电子邮箱</label><input id="email" type="email">
+    <button type="submit" data-testid="primaryButton">下一步</button></form>`
+  for (const [reason, saved, markup] of [
+    ['a different saved address', previousEmail, addressForm()],
+    ['an invalid saved address', 'no-at-sign', chineseForm],
+    ['a missing saved address', undefined, addressForm()],
+  ]) {
+    await t.test('fills the fixed address and leaves Next to the user after an old opt-in with ' + reason, async () => {
+      await browser.configure(saved, true)
+      await browser.show(interrupt, fixtureHTML(markup))
+      await waitForFill()
+      await settle()
+      assert.deepEqual(await events(), filled)
+    })
+  }
 
   const typed = 'typed-by-user@example.test'
-  for (const [reason, configured, url, initial, originalValue] of [
-    ['unconfigured profile', undefined, interrupt, invitation, undefined],
-    ['invalid saved address', 'no-at-sign', interrupt, invitation, undefined],
-    ['different origin', email, 'https://other.example.test/interrupt/credentialaction', invitation, undefined],
-    ['different Microsoft page', email, 'https://account.live.com/proofs/Add', invitation, undefined],
-    ['similar interrupt path', email, interrupt + 'Other', invitation, undefined],
-    ['different primary action', email, interrupt, invitation.replace('>Add email</button>', '>Continue</button>'), undefined],
-    ['verification code', email, interrupt, challenge, ''],
-    ['user-entered address', email, interrupt, addressForm(typed), typed],
+  for (const [reason, url, initial, originalValue] of [
+    ['different origin', 'https://other.example.test/interrupt/credentialaction', invitation, undefined],
+    ['different Microsoft page', 'https://account.live.com/proofs/Add', invitation, undefined],
+    ['similar interrupt path', interrupt + 'Other', invitation, undefined],
+    ['different primary action', interrupt, invitation.replace('>Add email</button>', '>Continue</button>'), undefined],
+    ['verification code', interrupt, challenge, ''],
+    ['user-entered address', interrupt, addressForm(typed), typed],
   ]) {
     await t.test('leaves the ' + reason + ' untouched', async () => {
-      await browser.configure(configured)
+      await browser.configure()
       await browser.show(url, fixtureHTML(initial))
       await settle()
       assert.deepEqual(await events(), [])
@@ -307,11 +318,9 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     })
   }
 
-  const filled = ['input:' + email, 'change:' + email]
   const submitted = [...filled, 'Next', 'submitted address']
   const primary = "document.querySelector('main button[data-testid=\"primaryButton\"]')"
   const pending = addressForm('', nextButton('disabled'))
-  const waitForFill = tab => until(async () => (await fieldValue(tab)) === email, 'The address field stayed empty')
   const waitForSubmit = tab => until(async () => (await events(tab)).includes('submitted address'), 'Next was not submitted')
   async function showRecoveryPage(markup, setting = true) {
     await browser.configure(email, setting)
@@ -395,7 +404,7 @@ test('the installed Outlook extension handles the recovery email interrupt', {
   const errorMessage = '<p role="alert">Please use a different email address.</p>'
   for (const [name, initial, value] of [
     ['a user-entered address', addressForm(typed), typed],
-    ['an existing address identical to the saved one', addressForm(email), email],
+    ['an existing address identical to the fixed one', addressForm(email), email],
     ['an address form already showing an error', addressForm('', errorMessage + nextButton()), ''],
     ['a verification-code screen', challenge, ''],
   ]) {
@@ -407,7 +416,7 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     })
   }
 
-  await t.test('yields to edits even when the user restores the saved address', async () => {
+  await t.test('yields to edits even when the user restores the fixed address', async () => {
     await showRecoveryPage(pending)
     await waitForFill()
     for (const text of [typed, email]) {
@@ -519,8 +528,14 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     assert.deepEqual(await events(), filled)
   })
 
+  const inOptions = expression => browser.evaluate(expression, browser.settingsTab)
+  const waitForSavedNext = enabled => until(async () => {
+    const settings = await inOptions("chrome.storage.local.get(['recoveryEmail', 'autoClickRecoveryNext'])")
+    return settings.recoveryEmail === email && settings.autoClickRecoveryNext === enabled
+  }, 'Options did not save the Next preference for the fixed address')
+
   await t.test('enabling from options sends only after returning to the foreground recovery tab', async () => {
-    const first = await browser.configure(email)
+    const first = await browser.configure(previousEmail, true)
     await browser.show(interrupt + '?case=first', fixtureHTML(addressForm()), first)
     await waitForFill(first)
     const second = await browser.newPage()
@@ -530,13 +545,16 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     for (const tab of [first, second]) {
       await until(() => browser.evaluate('document.hidden', tab), 'Recovery tab should be in the background')
     }
-    const inOptions = expression => browser.evaluate(expression, browser.settingsTab)
     assert.equal(await inOptions("document.querySelector('#email').value"), email)
+    assert.equal(await inOptions("document.querySelector('#email').readOnly"), true)
     assert.equal(await inOptions("document.querySelector('#auto-next').checked"), false)
+    // Observe the copy action without changing the user's system clipboard.
+    await inOptions('navigator.clipboard.writeText = async value => { window.copiedEmail = value }')
+    await browser.click('#copy', browser.settingsTab)
+    assert.equal(await inOptions('window.copiedEmail'), email)
     await browser.click('#auto-next', browser.settingsTab)
     await browser.click('#save', browser.settingsTab)
-    await until(() => inOptions("chrome.storage.local.get('autoClickRecoveryNext').then(s => s.autoClickRecoveryNext === true)"),
-      'Options did not persist opt-in')
+    await waitForSavedNext(true)
     for (const tab of [first, second]) {
       await settle(tab)
       assert.deepEqual(await events(tab), filled)
@@ -565,22 +583,18 @@ test('the installed Outlook extension handles the recovery email interrupt', {
     assert.deepEqual(await events(tab), submitted)
   })
 
-  await t.test('clears the saved address from options after opt-in', async () => {
+  await t.test('switching off Next in options keeps fixed autofill enabled', async () => {
     await browser.configure(email, true)
     await browser.openSettings()
-    await browser.evaluate(`(() => {
-      const field = document.querySelector('#email')
-      field.value = ''
-      field.dispatchEvent(new Event('input', { bubbles: true }))
-    })()`, browser.settingsTab)
+    assert.equal(await inOptions("document.querySelector('#auto-next').checked"), true)
+    await browser.click('#auto-next', browser.settingsTab)
     await browser.click('#save', browser.settingsTab)
-    await until(() => browser.evaluate("chrome.storage.local.get('recoveryEmail').then(s => !('recoveryEmail' in s))",
-      browser.settingsTab), 'Options did not remove the saved address')
+    await waitForSavedNext(false)
     const tab = await browser.newPage()
     await browser.show(interrupt, fixtureHTML(addressForm()), tab)
+    await waitForFill(tab)
     await settle(tab)
-    assert.equal(await fieldValue(tab), '')
-    assert.deepEqual(await events(tab), [])
+    assert.deepEqual(await events(tab), filled)
   })
 
   for (const [name, settings] of [

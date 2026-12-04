@@ -10,10 +10,7 @@
     if (sessionStorage.getItem(handledKey) === '1') return
   } catch { /* Filling the address can still work when the site cannot store a submit marker. */ }
 
-  const settingsKeys = ['recoveryEmail', 'autoClickRecoveryNext']
   const settings = {}
-  const validator = document.createElement('input')
-  validator.type = 'email'
   const addEmail = /^(?:add (?:an )?e-?mail(?: address)?|添加(?:电子邮件|電子郵件|(?:电子)?邮箱|(?:電子)?郵箱|電郵)(?:地址)?)$/i
   const emailLabel = /^(?:e-?mail(?: address)?|(?:电子邮件|電子郵件|(?:电子)?邮箱|(?:電子)?郵箱|電郵)(?:地址)?)$/i
   const nextLabel = /^(?:next|下一步)$/i
@@ -21,8 +18,6 @@
   const headingSelector = 'h1[data-testid="title"]'
   const listeners = new AbortController()
   const fillEvents = new WeakSet()
-  let settingsReady = false
-  let address = ''
   let opened = false
   let filled = null
   let renderFrame = 0
@@ -101,9 +96,9 @@
   function advance() {
     if (listeners.signal.aborted) return
     if (!chrome.runtime?.id || !onRecoveryPage()) return stop()
-    const prompt = address && currentPrompt()
+    const prompt = currentPrompt()
     // React can reuse an input for a code challenge. Confirm its purpose before reading its value.
-    if (filled && (prompt?.form !== filled.form || prompt?.field !== filled.field || address !== filled.address)) return handOff()
+    if (filled && (prompt?.form !== filled.form || prompt?.field !== filled.field)) return handOff()
     if (!prompt) return
     const { form, field } = prompt
     if (hasError(field)) return handOff()
@@ -118,13 +113,13 @@
     if (field.matches(':disabled') || field.readOnly || field.closest('[aria-disabled="true"]')) return
     if (!filled) {
       if (field.value) return handOff()
-      filled = { field, form, address, rendered: false }
+      filled = { field, form, rendered: false }
       // React needs the native setter and input events before it can enable or replace Next.
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, address)
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, outlookRecoveryEmail)
       notifyEdit(field, 'input')
       if (listeners.signal.aborted) return
       const afterInput = onRecoveryPage() && currentPrompt()
-      if (afterInput?.form !== form || afterInput?.field !== field || hasError(field) || field.value !== address) return handOff()
+      if (afterInput?.form !== form || afterInput?.field !== field || hasError(field) || field.value !== outlookRecoveryEmail) return handOff()
       notifyEdit(field, 'change')
       if (listeners.signal.aborted) return
       renderFrame = requestAnimationFrame(() => {
@@ -133,9 +128,9 @@
       })
       return
     }
-    if (field.value !== filled.address) return handOff()
+    if (field.value !== outlookRecoveryEmail) return handOff()
     // An options save or a browser restart can wake several tabs. Only the active form sends its address.
-    if (settings.autoClickRecoveryNext !== true || !filled.rendered || document.hidden || !document.hasFocus() ||
+    if (!shouldAutoClickRecoveryNext(settings) || !filled.rendered || document.hidden || !document.hasFocus() ||
         !field.validity.valid) return
     const button = primaryButton(form, nextLabel)
     if (!button?.matches('[type="submit"]')) return
@@ -164,19 +159,12 @@
     if (form === filled?.form || (heading && addEmail.test(heading.innerText.trim()))) handOff()
   }
 
-  function applySettings() {
-    const saved = typeof settings.recoveryEmail === 'string' ? settings.recoveryEmail.trim() : ''
-    validator.value = saved
-    address = saved.length <= 254 && validator.value === saved && validator.validity.valid ? saved : ''
-    advance()
-  }
-
   function settingsChanged(changes, area) {
-    if (area !== 'local' || !settingsKeys.some(key => key in changes)) return
-    for (const key of settingsKeys) {
+    if (area !== 'local' || !outlookRecoverySettingKeys.some(key => key in changes)) return
+    for (const key of outlookRecoverySettingKeys) {
       if (key in changes) settings[key] = changes[key].newValue
     }
-    if (settingsReady) applySettings()
+    advance()
   }
 
   // Microsoft replaces the two forms asynchronously at the same URL.
@@ -188,12 +176,10 @@
   window.navigation?.addEventListener('currententrychange', advance, { signal: listeners.signal })
   for (const type of ['click', 'submit', 'input', 'change', 'keydown']) document.addEventListener(type, userAction, capture)
   chrome.storage.onChanged.addListener(settingsChanged)
-  try {
-    const stored = await chrome.storage.local.get(settingsKeys)
-    for (const key of settingsKeys) {
-      if (!(key in settings)) settings[key] = stored[key]
-    }
-    settingsReady = true
-    applySettings()
-  } catch { stop() }
+  advance()
+  const stored = await chrome.storage.local.get(outlookRecoverySettingKeys)
+  for (const key of outlookRecoverySettingKeys) {
+    if (!(key in settings)) settings[key] = stored[key]
+  }
+  advance()
 })().catch(() => {})

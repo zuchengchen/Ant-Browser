@@ -145,7 +145,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	var scripts []map[string][]string
 	wantScripts := []map[string][]string{{
 		"matches": {"https://account.live.com/interrupt/credentialaction*"},
-		"js":      {"recovery-email.js"},
+		"js":      {"recovery-settings.js", "recovery-email.js"},
 	}}
 	if err := json.Unmarshal(manifest["content_scripts"], &scripts); err != nil || !reflect.DeepEqual(scripts, wantScripts) {
 		t.Errorf("Outlook extension content scripts = %v, want %v: %v", scripts, wantScripts, err)
