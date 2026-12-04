@@ -132,7 +132,16 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if string(manifest["manifest_version"]) != "3" {
 		t.Fatal("Outlook extension requires Manifest V3")
 	}
-	for _, field := range []string{"permissions", "optional_permissions", "host_permissions", "optional_host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"} {
+	for field, want := range map[string][]string{
+		"permissions":      {"scripting", "storage"},
+		"host_permissions": {"https://outlook.live.com/*", "https://login.microsoftonline.com/*", "https://login.live.com/*"},
+	} {
+		var got []string
+		if err := json.Unmarshal(manifest[field], &got); err != nil || !slices.Equal(got, want) {
+			t.Errorf("Outlook extension %s = %v, want %v: %v", field, got, want, err)
+		}
+	}
+	for _, field := range []string{"optional_permissions", "optional_host_permissions", "content_scripts", "externally_connectable", "web_accessible_resources"} {
 		if _, present := manifest[field]; present {
 			t.Errorf("unexpected Outlook extension manifest field %q", field)
 		}

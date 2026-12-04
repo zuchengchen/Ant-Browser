@@ -159,6 +159,9 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if claim.Action != action || claim.RecordID <= 0 || claim.GroupID <= 0 || strings.TrimSpace(claim.Email) == "" || strings.TrimSpace(claim.GroupName) == "" {
 		return errors.New("KeyPouch 返回的打开请求无效")
 	}
+	if claim.OutlookCredentials && (action != "create-open" || !claim.OpenOutlook) {
+		return errors.New("KeyPouch 返回的 Outlook 登录请求无效")
+	}
 	if action == "login-gpt" {
 		return a.openKeyPouchGPTRecord(ctx, d, site, path, ticket, claim, focusWindow)
 	}
@@ -176,7 +179,11 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if reason = a.openKeyPouchWindow(ctx, id, focusWindow); reason != "" {
 		return d.Post(ctx, path+"fail", map[string]string{"reason": reason}, nil)
 	}
-	if claim.OpenOutlook {
+	if claim.OutlookCredentials {
+		if err := a.startKeyPouchOutlookLogin(ctx, d, path, ticket, claim, id); err != nil {
+			return d.Post(ctx, path+"fail", map[string]string{"reason": "outlook_login_failed"}, nil)
+		}
+	} else if claim.OpenOutlook {
 		if opened, err := a.BrowserInstanceOpenUrl(id, browser.OutlookBookmarkURL); err != nil || !opened {
 			return d.Post(ctx, path+"fail", map[string]string{"reason": "outlook_open_failed"}, nil)
 		}

@@ -46,8 +46,8 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 		}`
 		args = []map[string]any{{"value": gptCredentialFields(*credential)}}
 	}
-	return withGPTExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, func(page gptSessionCall, objectID string) error {
-		if !callGPTHandoff(page, objectID, write, args) {
+	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, func(page gptSessionCall, objectID string) error {
+		if !callExtensionHandoff(page, objectID, write, args) {
 			return errGPTSessionWrite
 		}
 		return nil
@@ -66,20 +66,20 @@ func gptCredentialFields(credential localGPTCredential) map[string]any {
 }
 
 func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, credential localGPTCredential) error {
-	return withGPTExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, func(page gptSessionCall, objectID string) error {
+	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, func(page gptSessionCall, objectID string) error {
 		launch := `async function (ticket, record) {
 			const {startRequestedLogin} = await import(chrome.runtime.getURL('accounts.js'))
 			return await startRequestedLogin(ticket, record) === true
 		}`
 		args := []map[string]any{{"value": ticket}, {"value": gptCredentialFields(credential)}}
-		if !callGPTHandoff(page, objectID, launch, args) {
+		if !callExtensionHandoff(page, objectID, launch, args) {
 			return errors.New("实例的内置扩展未能开始 GPT 登录")
 		}
 		return nil
 	})
 }
 
-func withGPTExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, apply func(gptSessionCall, string) error) error {
+func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, apply func(gptSessionCall, string) error) error {
 	var version cdpBrowserVersion
 	if err := fetchBrowserDebugJSONContext(ctx, keyPouchDebugClient, port, "/json/version", &version); err != nil {
 		return errGPTCredentialTarget
@@ -172,7 +172,7 @@ func withGPTExtensionPage(ctx context.Context, port int, profileDir, extensionDi
 	return nil
 }
 
-func callGPTHandoff(page gptSessionCall, objectID, command string, args []map[string]any) bool {
+func callExtensionHandoff(page gptSessionCall, objectID, command string, args []map[string]any) bool {
 	result, err := page("Runtime.callFunctionOn", map[string]any{
 		"objectId": objectID, "functionDeclaration": command,
 		"arguments": args, "awaitPromise": true, "returnByValue": true,

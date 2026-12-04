@@ -3,17 +3,320 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 
-test('the Outlook action opens the account selector in the clicked window', async () => {
-  const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
-  const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-  const toolbar = await readFile(new URL(manifest.background.service_worker, assets), 'utf8')
-  let click
-  const opened = []
-  runInNewContext(toolbar, { chrome: {
-    action: { onClicked: { addListener(listener) { click = listener } } },
-    tabs: { async create({ windowId, url }) { opened.push({ windowId, url }) } },
-  } })
+const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
+const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
+const { outlookSelectorURL, startOutlookLogin } = await import(new URL('login.js', assets))
+const { outlookSignInPage } = await import(new URL('sign-in-page.js', assets))
+const extensionOrigin = 'chrome-extension://mecapnmjhdjjejihnodlphneknhhenka'
+const handoff = extensionOrigin + '/handoff.html'
+const outlookMail = 'https://outlook.live.com/mail/'
+const microsoftLogin = 'https://login.microsoftonline.com/common/login'
+const microsoftAuthorize = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=' +
+  encodeURIComponent(outlookMail)
+const email = 'mailbox@outlook.example.test'
+const password = 'synthetic ---- password '
+const ticket = 'A'.repeat(32)
+const openedTab = 27
+const windowId = 23
+const activeRect = { width: 160, height: 26, top: 10, bottom: 36, left: 10, right: 170 }
+let workerLoads = 0
 
-  click({ windowId: 23 })
-  assert.deepEqual(opened, [{ windowId: 23, url: 'https://outlook.live.com/mail/?prompt=select_account' }])
+function element(overrides = {}) {
+  return {
+    isConnected: true,
+    parentElement: null,
+    textContent: '',
+    style: { visibility: 'visible', display: 'block', opacity: '1' },
+    getBoundingClientRect: () => activeRect,
+    getAttribute: () => null,
+    closest: () => null,
+    matches: () => false,
+    ...overrides,
+  }
+}
+
+class FixtureInput {
+  #value = ''
+
+  constructor(props) {
+    Object.assign(this, element(), props)
+    this.events = []
+  }
+
+  get value() { return this.#value }
+  set value(value) { this.#value = value }
+  dispatchEvent(event) { this.events.push(event.type) }
+}
+
+function signInDocument(kind, options = {}) {
+  const location = new URL(options.url ?? microsoftAuthorize)
+  const consumer = location.origin === 'https://login.live.com'
+  const form = {
+    method: 'post',
+    target: '',
+    action: options.formAction ?? (consumer ? 'https://login.live.com/ppsecure/post.srf' : microsoftLogin),
+    matches: selector => consumer && kind === 'password' && selector === 'form#i0281[data-testid="passwordForm"]',
+    querySelector: selector => selector === 'input[type="hidden"][name="loginfmt"]' && options.formEmail
+      ? { value: options.formEmail } : null,
+    querySelectorAll: selector => selector === '#idSIButton9[type="submit"]' ? [button] : [],
+  }
+  const username = new FixtureInput({ id: 'i0116', form })
+  const pwd = kind === 'email' || kind === 'password' ? new FixtureInput({ id: 'i0118', form }) : null
+  if (kind === 'email') {
+    // The Microsoft email document can also have a password decoy.
+    Object.assign(pwd, {
+      closest: () => ({}),
+      style: { visibility: 'visible', display: 'block', opacity: '0' },
+      getBoundingClientRect: () => ({ ...activeRect, left: -1000, right: -840 }),
+    })
+  }
+  const identity = kind === 'password' ? element({ textContent: options.identity ?? email }) : null
+  const error = kind === 'error' ? element({ textContent: 'Incorrect synthetic password' }) : null
+  const verification = kind === 'verify' ? element() : null
+  const submitted = []
+  const button = element({
+    form,
+    hasAttribute: () => false,
+    click() {
+      const input = kind === 'email' ? username : pwd
+      submitted.push({ kind, value: input.value, events: input.events.slice() })
+    },
+  })
+  const document = {
+    querySelector(selector) {
+      if (selector === 'input#i0116[name="loginfmt"][type="email"]') return kind === 'email' ? username : null
+      if (selector === 'input#usernameEntry[type="email"][autocomplete~="username"]') return null
+      if (selector === 'input#i0118[name="passwd"][type="password"]') return pwd
+      if (selector === '#displayName' || selector === '[data-testid="identityBanner"] #userDisplayName') return identity
+      assert.fail('Unexpected fixture selector ' + selector)
+    },
+    querySelectorAll(selector) {
+      if (selector === '#usernameError, #passwordError, #i0116Error, #i0118Error') return error ? [error] : []
+      if (selector.includes('#iProofEmail')) return verification ? [verification] : []
+      assert.fail('Unexpected fixture selector ' + selector)
+    },
+  }
+  const window = { innerWidth: 800, innerHeight: 600 }
+  window.top = options.frame ? {} : window
+  return {
+    url: location.href,
+    submitted,
+    run(func, args) {
+      return runInNewContext(`(${func})(...args)`, {
+        args, window, location, document, URL, Event, HTMLInputElement: FixtureInput,
+        getComputedStyle: node => node.style,
+      })
+    },
+  }
+}
+
+async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) {
+  let index = 0
+  let click
+  let receive
+  let resolveStatus
+  const opened = []
+  const injections = []
+  const session = {}
+  const status = new Promise(resolve => { resolveStatus = resolve })
+  const sender = { id: extensionOrigin.slice('chrome-extension://'.length), url: handoff, frameId: 0, tab: { windowId } }
+  const report = {}
+  const api = {
+    action: {
+      onClicked: { addListener(handler) { click = handler } },
+      async setTitle({ tabId, title }) {
+        assert.equal(tabId, openedTab)
+        report.title = title
+      },
+      async setBadgeText({ tabId, text }) {
+        assert.equal(tabId, openedTab)
+        resolveStatus({ ...report, text })
+      },
+    },
+    runtime: {
+      id: sender.id,
+      getURL: path => extensionOrigin + '/' + path,
+      onMessage: { addListener(handler) { receive = handler } },
+      sendMessage(message) { return send(message, sender) },
+    },
+    storage: {
+      session: {
+        async get() { return { ...session } },
+        async remove(keys) { for (const key of keys) delete session[key] },
+        async set(values) { Object.assign(session, values) },
+      },
+    },
+    tabs: {
+      async create(details) {
+        opened.push(details)
+        return { id: openedTab }
+      },
+      async get(id) {
+        assert.equal(id, openedTab)
+        const page = pages[index]
+        assert.ok(page, 'Ran beyond the last fixture document')
+        return { id, url: page.url, status: 'complete' }
+      },
+    },
+    scripting: {
+      async executeScript({ target, func, args }) {
+        assert.equal(target.tabId, openedTab)
+        const documentId = 'document-' + index
+        const page = pages[index]
+        assert.ok(page.run, 'Injected into a non-login document')
+        injections.push({ target, args })
+        if (target.documentIds) {
+          assert.deepEqual(target.documentIds, [documentId])
+          if (replaceDocument && args[0] === 'password') throw new Error('Document navigated')
+        } else {
+          assert.deepEqual(target.frameIds, [0])
+          assert.equal(args.length, 2, 'A probe cannot carry a password')
+        }
+        const result = page.run(func, args)
+        if (result === 'submitted') index++
+        return [{ frameId: 0, documentId, result }]
+      },
+    },
+  }
+  const previous = { chrome: globalThis.chrome, location: globalThis.location }
+  globalThis.chrome = api
+  globalThis.location = new URL(handoff)
+  t.after(() => Object.assign(globalThis, previous))
+
+  function send(message, source) {
+    return new Promise(resolve => {
+      if (!receive(message, source, resolve)) resolve(undefined)
+    })
+  }
+  async function loadWorker() {
+    const script = new URL(manifest.background.service_worker, assets)
+    script.searchParams.set('worker', ++workerLoads)
+    await import(script)
+  }
+  await loadWorker()
+  return { click, opened, injections, status, session, send, sender, loadWorker }
+}
+
+test('the Outlook action opens the account selector in the clicked window', async t => {
+  const browser = await chromiumFixture(t)
+  browser.click({ windowId })
+  assert.deepEqual(browser.opened, [{ windowId, url: outlookSelectorURL }])
+  assert.deepEqual(browser.injections, [])
+})
+
+test('a handoff in an existing window submits the correct email and password once across retries', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password', { url: microsoftLogin, formEmail: email })
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
+  const results = await Promise.all([
+    startOutlookLogin(ticket, email, password),
+    startOutlookLogin(ticket, email, password),
+  ])
+  assert.deepEqual(results, [true, true])
+  assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
+  await browser.loadWorker()
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.deepEqual(browser.opened, [{ windowId, url: outlookSelectorURL }])
+  assert.deepEqual(usernamePage.submitted, [{ kind: 'email', value: email, events: ['input', 'change'] }])
+  assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
+  assert.deepEqual(browser.injections.filter(job => job.args.includes(password)).map(job => job.target),
+    [{ tabId: openedTab, documentIds: ['document-1'] }])
+  assert.deepEqual(Object.keys(browser.session), ['outlook-open:' + ticket])
+  assert.ok(Number.isFinite(browser.session['outlook-open:' + ticket]))
+})
+
+test('a consumer account password form is also supported after the email step', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password', { url: 'https://login.live.com/login.srf', formEmail: email })
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal((await browser.status).text, '')
+  assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
+})
+
+test('a different account at the password step keeps the page and gets no password', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password', { identity: 'other@example.test' })
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage])
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.deepEqual(await browser.status, { title: '请在当前页面继续 Outlook 登录', text: '!' })
+  assert.equal(usernamePage.submitted.length, 1)
+  assert.deepEqual(passwordPage.submitted, [])
+  assert.ok(browser.injections.every(job => !job.args.includes(password)))
+})
+
+test('a password document replaced after probing is never retried', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password')
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage], { replaceDocument: true })
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal((await browser.status).text, '!')
+  assert.equal(usernamePage.submitted.length, 1)
+  assert.deepEqual(passwordPage.submitted, [])
+  assert.deepEqual(browser.injections.filter(job => job.args.includes(password)).map(job => job.target),
+    [{ tabId: openedTab, documentIds: ['document-1'] }])
+})
+
+test('a lookalike origin gets no injection', { timeout: 5000 }, async t => {
+  const browser = await chromiumFixture(t, [{ url: 'https://login.microsoftonline.com.example.test/common/login' }])
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal((await browser.status).text, '!')
+  assert.deepEqual(browser.injections, [])
+})
+
+test('an OAuth form for a different redirect, a different POST origin and non-top frames get no credentials', () => {
+  const wrongRedirect = signInDocument('email', { url: microsoftAuthorize.replace(encodeURIComponent(outlookMail), 'https://example.test') })
+  const wrongPost = signInDocument('password', { formAction: 'https://example.test/common/login' })
+  const frame = signInDocument('password', { frame: true })
+  assert.equal(wrongRedirect.run(outlookSignInPage, ['email', email, email]), 'continue')
+  assert.equal(wrongPost.run(outlookSignInPage, ['password', email, password]), 'waiting')
+  assert.equal(frame.run(outlookSignInPage, ['password', email, password]), 'continue')
+  for (const doc of [wrongRedirect, wrongPost, frame]) assert.deepEqual(doc.submitted, [])
+})
+
+test('Microsoft Add email and other security verification remain in the current tab', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password')
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: 'https://account.live.com/proofs/Add' }])
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.deepEqual(await browser.status, { title: '请在当前页面继续 Outlook 登录', text: '!' })
+  assert.equal(browser.opened.length, 1)
+  assert.equal(passwordPage.submitted.length, 1)
+  assert.equal(browser.injections.filter(job => job.args.includes(password)).length, 1)
+
+  const verification = signInDocument('verify')
+  assert.equal(verification.run(outlookSignInPage, ['result', email]), 'continue')
+  assert.deepEqual(verification.submitted, [])
+})
+
+test('password rejection stops after one submission and differs from a handoff', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password')
+  const error = signInDocument('error')
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage, error])
+  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.deepEqual(await browser.status, { title: 'Outlook 登录失败，请查看微软页面的提示', text: '!' })
+  assert.equal(passwordPage.submitted.length, 1)
+  assert.deepEqual(error.submitted, [])
+})
+
+test('the handoff message is accepted only from the extension handoff page', async t => {
+  const browser = await chromiumFixture(t)
+  const request = { type: 'start-outlook-login', ticket, email, password }
+  assert.equal(await browser.send(request, { ...browser.sender, url: outlookMail }), undefined)
+  assert.equal(await browser.send(request, { ...browser.sender, frameId: 1 }), undefined)
+  assert.equal(await browser.send({ ...request, ticket: '' }, browser.sender), false)
+  globalThis.location = new URL(outlookMail)
+  assert.equal(await startOutlookLogin(ticket, email, password), false)
+  assert.deepEqual(browser.opened, [])
+})
+
+test('manifest host permissions are limited to the Outlook and Microsoft sign-in origins', () => {
+  assert.deepEqual(manifest.host_permissions, [
+    'https://outlook.live.com/*',
+    'https://login.microsoftonline.com/*',
+    'https://login.live.com/*',
+  ])
+  assert.equal(manifest.externally_connectable, undefined)
+  assert.equal(manifest.web_accessible_resources, undefined)
 })

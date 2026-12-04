@@ -20,14 +20,15 @@ import (
 )
 
 type keyPouchOpenClaim struct {
-	Action         string `json:"action"`
-	RecordID       int64  `json:"record_id"`
-	Email          string `json:"email"`
-	GroupID        int64  `json:"group_id"`
-	GroupName      string `json:"group_name"`
-	CredentialSync bool   `json:"credential_sync"`
-	LoginReporting bool   `json:"login_reporting"`
-	OpenOutlook    bool   `json:"open_outlook,omitempty"`
+	Action             string `json:"action"`
+	RecordID           int64  `json:"record_id"`
+	Email              string `json:"email"`
+	GroupID            int64  `json:"group_id"`
+	GroupName          string `json:"group_name"`
+	CredentialSync     bool   `json:"credential_sync"`
+	LoginReporting     bool   `json:"login_reporting"`
+	OpenOutlook        bool   `json:"open_outlook,omitempty"`
+	OutlookCredentials bool   `json:"outlook_credentials,omitempty"`
 }
 
 const keyPouchTemplate = "KeyPouch 实例模板"
