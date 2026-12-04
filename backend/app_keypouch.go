@@ -9,7 +9,6 @@ import (
 	"strings"
 	"time"
 
-	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/logger"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -159,8 +158,10 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if claim.Action != action || claim.RecordID <= 0 || claim.GroupID <= 0 || strings.TrimSpace(claim.Email) == "" || strings.TrimSpace(claim.GroupName) == "" {
 		return errors.New("KeyPouch 返回的打开请求无效")
 	}
-	if claim.OutlookCredentials && (action != "create-open" || !claim.OpenOutlook) {
-		return errors.New("KeyPouch 返回的 Outlook 登录请求无效")
+	outlookSync := claim.outlookSync()
+	if outlookSync != nil && action != "create-open" || claim.OutlookCredentials && !claim.OpenOutlook ||
+		claim.OutlookCredentials && claim.OutlookCredentialSync != nil && !*claim.OutlookCredentialSync {
+		return errors.New("KeyPouch 返回的 Outlook 凭据请求无效")
 	}
 	if action == "login-gpt" {
 		return a.openKeyPouchGPTRecord(ctx, d, site, path, ticket, claim, focusWindow)
@@ -179,16 +180,12 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if reason = a.openKeyPouchWindow(ctx, id, focusWindow); reason != "" {
 		return d.Post(ctx, path+"fail", map[string]string{"reason": reason}, nil)
 	}
-	if claim.OutlookCredentials {
-		if err := a.startKeyPouchOutlookLogin(ctx, d, path, ticket, claim, id); err != nil {
+	if outlookSync != nil && *outlookSync {
+		if err := a.syncKeyPouchOutlookCredential(ctx, d, path, site, claim, id); err != nil {
 			stage := errOutlookTarget
 			_ = errors.As(err, &stage)
-			logger.New("KeyPouch").Warn("Outlook 自动登录准备失败", logger.F("stage", string(stage)))
+			logger.New("KeyPouch").Warn("Outlook 插件凭据准备失败", logger.F("stage", string(stage)))
 			return d.Post(ctx, path+"fail", map[string]string{"reason": "outlook_login_failed"}, nil)
-		}
-	} else if claim.OpenOutlook {
-		if opened, err := a.BrowserInstanceOpenUrl(id, browser.OutlookBookmarkURL); err != nil || !opened {
-			return d.Post(ctx, path+"fail", map[string]string{"reason": "outlook_open_failed"}, nil)
 		}
 	}
 	receipt := map[string]any{"profile_id": id, "opened": true}

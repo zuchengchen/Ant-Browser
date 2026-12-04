@@ -138,7 +138,7 @@ func (a *App) keyPouchRuntimeSnapshot(ctx context.Context, ids []string, running
 		a.browserMgr.Mutex.Lock()
 		p := a.browserMgr.Profiles[id]
 		owned := p != nil && p.DeletedAt == "" && keyPouchDirKey(a.browserMgr.ResolveUserDataDir(p)) == dir &&
-			a.checkGPTBrowserOwnerLocked(p, proc) == nil
+			a.checkKeyPouchBrowserOwnerLocked(p, proc) == nil
 		a.browserMgr.Mutex.Unlock()
 		if !owned {
 			states[id] = false

@@ -29,6 +29,7 @@ import (
 	"time"
 
 	"ant-chrome/backend/internal/browser"
+	"github.com/godbus/dbus/v5"
 	"github.com/gorilla/websocket"
 )
 
@@ -83,8 +84,11 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	pin := sha256.Sum256(tlsSite.Certificate().RawSubjectPublicKeyInfo)
 	profileDir := m.ResolveUserDataDir(profile)
 	extension := app.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
-	launch := func() (int, func()) {
-		port, closeChrome := launchColdOutlookChrome(t, chrome, profileDir, localProxy.URL, base64.StdEncoding.EncodeToString(pin[:]))
+	if err := app.prepareBuiltinToolbarPin(profileDir, nil, []string{extension}, filepath.Join("extensions", browser.OutlookLoginExtensionID), "ant_outlook_toolbar_pin_default"); err != nil {
+		t.Fatal(err)
+	}
+	launch := func(ui *coldOutlookNativeUI) (int, func()) {
+		port, closeChrome := launchColdOutlookChrome(t, chrome, profileDir, localProxy.URL, base64.StdEncoding.EncodeToString(pin[:]), ui)
 		if warning := app.ensureProfileExtensionsLoaded(profile.ProfileId, port, []string{extension}); warning != "" {
 			t.Fatal(warning)
 		}
@@ -94,7 +98,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	// The same temporary profile and unpacked path are reused for all three
 	// stages, matching an installed instance upgraded in place.
 	restore := coldOutlookLegacyBundle(t, extension, "1.0.0")
-	oldPort, closeOld := launch()
+	oldPort, closeOld := launch(nil)
 	checkColdOutlookTransport(t, oldPort)
 	oldCDP, oldDebug := newColdOutlookCDP(t, oldPort, coldOutlookWorkerURL)
 	observeColdOutlookWorker(t, oldDebug, func() bool { return oldCDP.activatedRunning.Load() }, false)
@@ -102,7 +106,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	restore()
 
 	restore = coldOutlookLegacyBundle(t, extension, "1.1.0")
-	legacyPort, closeLegacy := launch()
+	legacyPort, closeLegacy := launch(nil)
 	waitColdOutlookWorkerIdle(t, legacyPort, coldOutlookWorkerURL)
 	legacyCDP, legacyDebug := newColdOutlookCDP(t, legacyPort, coldOutlookWorkerURL)
 	observeColdOutlookWorker(t, legacyDebug, func() bool {
@@ -113,7 +117,8 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	restore()
 
 	workerURL := coldOutlookBundledWorker(t, extension)
-	browserPort, _ := launch()
+	var ui coldOutlookNativeUI
+	browserPort, _ := launch(&ui)
 	cdp, debugPort := newColdOutlookCDP(t, browserPort, workerURL)
 	profile.Running, profile.DebugReady, profile.DebugPort = true, true, debugPort
 	defer func() {
@@ -171,25 +176,34 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 		if opened != attempt+1 {
 			t.Fatalf("attempt %d yielded %d successful instance-open receipts", attempt+1, opened)
 		}
-		if attempt == 0 {
-			waitColdOutlook(t, coldOutlookRedirectTime+10*time.Second, "locally routed Add email page", func() bool {
-				return coldOutlookTarget(t, browserPort, "page", coldOutlookChallenge) != ""
-			})
-		}
 	}
-	if cdp.readyReplies.Load() != 2 {
-		t.Fatalf("actual worker readiness acknowledgements = %d, want 2", cdp.readyReplies.Load())
+	if cdp.readyReplies.Load() != 1 {
+		t.Fatalf("actual worker readiness acknowledgements = %d, want 1", cdp.readyReplies.Load())
 	}
 	key.mu.Lock()
 	requests := append([]string(nil), key.requests...)
 	key.mu.Unlock()
-	wantRequests := []string{"claim", "outlook-credentials", "complete", "claim", "outlook-credentials", "complete"}
+	wantRequests := []string{"claim", "outlook-credentials", "complete", "claim", "complete"}
 	if !reflect.DeepEqual(requests, wantRequests) {
 		t.Fatalf("signed device request order = %v, want %v", requests, wantRequests)
 	}
 
-	// An acknowledgement is an opened browser tab. The Microsoft page remains
-	// an unsubmitted manual challenge, including after replay of the ticket.
+	observeColdOutlookStagedCredential(t, browserPort)
+	waitColdOutlook(t, 2*time.Second, "only the initial tab after the handoff and inspection tabs close", func() bool {
+		pages, err := keyPouchPageIDs(context.Background(), browserPort)
+		return err == nil && len(pages) == 1 && coldOutlookTarget(t, browserPort, "page", "about:blank") != ""
+	})
+	web.mu.Lock()
+	beforeClick := append([]string(nil), web.visits...)
+	web.mu.Unlock()
+	if len(beforeClick) != 0 {
+		t.Fatalf("unexpected Microsoft fixture traffic before toolbar click: %v", beforeClick)
+	}
+	t.Log("The signed instance open staged the Outlook credential, and replay retained it without opening Outlook.")
+	ui.activateOutlookToolbar(t, profileDir)
+	waitColdOutlook(t, coldOutlookRedirectTime+10*time.Second, "locally routed Add email page", func() bool {
+		return coldOutlookTarget(t, browserPort, "page", coldOutlookChallenge) != ""
+	})
 	observeColdOutlookChallenge(t, browserPort)
 	web.mu.Lock()
 	visits := append([]string(nil), web.visits...)
@@ -202,7 +216,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	if err != nil || len(pages) != 2 {
 		t.Fatalf("expected the fixture's initial tab and one Outlook tab; got %d tabs, %v", len(pages), err)
 	}
-	t.Log("The cold worker waited for the delayed Outlook redirect, submitted the email and modern consumer password once, and kept Add email open.")
+	t.Log("Two native toolbar activations during one attempt opened a single Outlook tab, submitted the email and password once, and left Add email untouched.")
 }
 
 func waitColdOutlook(t *testing.T, timeout time.Duration, description string, condition func() bool) {
@@ -284,14 +298,16 @@ func coldOutlookLegacyBundle(t *testing.T, extension, version string) func() {
 		}
 	} else {
 		background["type"] = "module"
-		script = `import { outlookSelectorURL, registerOutlookLogin } from './login.js'
+		script = `import { outlookSelectorURL } from './login.js'
 
 chrome.action.onClicked.addListener(({ windowId }) => {
   chrome.tabs.create({ windowId, url: outlookSelectorURL })
     .catch(() => console.warn('无法打开 Outlook 登录页'))
 })
 
-registerOutlookLogin(chrome)
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.type === 'start-outlook-login' && sender.id === chrome.runtime.id) reply(false)
+})
 `
 	}
 	manifest["background"] = background
@@ -313,7 +329,102 @@ registerOutlookLogin(chrome)
 	}
 }
 
-func launchColdOutlookChrome(t *testing.T, chrome, profile, proxyURL, pin string) (int, func()) {
+type coldOutlookNativeUI struct {
+	display, session, runtime string
+}
+
+func (ui coldOutlookNativeUI) activateOutlookToolbar(t *testing.T, profile string) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	session, err := dbus.Connect(ui.session, dbus.WithContext(ctx))
+	if err != nil {
+		t.Fatal("isolated Chrome D-Bus session is unavailable:", err)
+	}
+	defer session.Close()
+	var address string
+	socket := "unix:path=" + filepath.Join(ui.runtime, "at-spi", "bus_"+strings.TrimPrefix(ui.display, ":"))
+	if err := session.Object("org.a11y.Bus", "/org/a11y/bus").CallWithContext(ctx, "org.a11y.Bus.GetAddress", 0).Store(&address); err != nil {
+		t.Fatal("isolated Chrome accessibility bus is unavailable:", err)
+	}
+	if path, _, _ := strings.Cut(address, ","); path != socket || strings.Contains(address, ";") {
+		t.Fatal("Chrome accessibility bus is outside the isolated display")
+	}
+	connection, err := dbus.Connect(address, dbus.WithContext(ctx))
+	if err != nil {
+		t.Fatal("isolated Chrome accessibility connection failed:", err)
+	}
+	defer connection.Close()
+	bus := &browserPasswordAXBus{connection: connection, ctx: ctx}
+	registry := browserPasswordAccessible{Bus: "org.a11y.atspi.Registry", Path: "/org/a11y/atspi/accessible/root"}
+	var button browserPasswordAccessible
+	waitColdOutlook(t, 8*time.Second, "Outlook button in the isolated Chrome toolbar", func() bool {
+		apps, _ := bus.Children(registry)
+		for _, app := range apps {
+			pid, err := bus.pid(app.Bus)
+			if err != nil {
+				continue
+			}
+			if _, err := browserPasswordProcessIdentity("/proc", profile, pid); err != nil {
+				continue
+			}
+			button = coldOutlookToolbarButton(bus, app)
+			if button.Path != "" {
+				return true
+			}
+		}
+		return false
+	})
+	actions, err := bus.Actions(button)
+	if err != nil {
+		t.Fatal("could not read the Outlook toolbar button's native action:", err)
+	}
+	for index, action := range actions {
+		switch action {
+		case "open", "click", "press", "activate":
+			for click := range 2 {
+				if click > 0 {
+					time.Sleep(500 * time.Millisecond)
+				}
+				var activated bool
+				if err := bus.call(button, "org.a11y.atspi.Action.DoAction", int32(index)).Store(&activated); err != nil || !activated {
+					t.Fatalf("native Outlook toolbar activation %d failed: %v", click+1, err)
+				}
+			}
+			return
+		}
+	}
+	t.Fatal("Outlook toolbar button has no native activation action")
+}
+
+func coldOutlookToolbarButton(bus *browserPasswordAXBus, root browserPasswordAccessible) browserPasswordAccessible {
+	queue := []browserPasswordAccessible{root}
+	seen := make(map[browserPasswordAccessible]bool)
+	for len(queue) > 0 && len(seen) < 300 {
+		node := queue[0]
+		queue = queue[1:]
+		if seen[node] {
+			continue
+		}
+		seen[node] = true
+		role, err := bus.Role(node)
+		if err != nil || browserPasswordAXPruned(role) {
+			continue
+		}
+		if role == 43 { // push button
+			name, _ := bus.Name(node)
+			states, _ := bus.State(node)
+			if name == "Outlook 登录" && browserPasswordAXVisible(states) {
+				return node
+			}
+		}
+		children, _ := bus.Children(node)
+		queue = append(queue, children...)
+	}
+	return browserPasswordAccessible{}
+}
+
+func launchColdOutlookChrome(t *testing.T, chrome, profile, proxyURL, pin string, ui *coldOutlookNativeUI) (int, func()) {
 	t.Helper()
 	xvfb, err := exec.LookPath("xvfb-run")
 	if err != nil {
@@ -323,16 +434,45 @@ func launchColdOutlookChrome(t *testing.T, chrome, profile, proxyURL, pin string
 	if err := os.Remove(portFile); err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
-	command := exec.Command(xvfb, "-a", chrome,
-		"--user-data-dir="+profile,
+	chromeArgs := []string{
+		"--user-data-dir=" + profile,
 		"--remote-debugging-port=0", "--remote-debugging-address=127.0.0.1",
 		"--no-sandbox", "--ozone-platform=x11", "--no-first-run", "--no-default-browser-check", "--password-store=basic",
 		"--disable-background-networking", "--disable-component-update", "--disable-quic",
 		"--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
-		"--proxy-server="+proxyURL,
-		"--ignore-certificate-errors-spki-list="+pin,
-		"about:blank",
-	)
+		"--proxy-server=" + proxyURL,
+		"--ignore-certificate-errors-spki-list=" + pin,
+	}
+	if ui != nil {
+		// Enable the native accessibility tree on the private display to locate the toolbar.
+		chromeArgs = append(chromeArgs, "--force-renderer-accessibility=basic")
+	}
+	chromeArgs = append(chromeArgs, "about:blank")
+	var sessionFile string
+	command := exec.Command(xvfb, append([]string{"-a", chrome}, chromeArgs...)...)
+	if ui != nil {
+		dbusRun, err := exec.LookPath("dbus-run-session")
+		if err != nil {
+			t.Fatal(err)
+		}
+		uiDirectory := t.TempDir()
+		ui.runtime = filepath.Join(uiDirectory, "runtime")
+		if err := os.Mkdir(ui.runtime, 0700); err != nil {
+			t.Fatal(err)
+		}
+		sessionFile = filepath.Join(uiDirectory, "isolated-display")
+		const captureSession = `printf '%s\n' "$DISPLAY" "$DBUS_SESSION_BUS_ADDRESS" > "$1"
+shift
+exec "$@"`
+		args := []string{"-a", dbusRun, "--", "sh", "-c", captureSession, "outlook-fixture", sessionFile, chrome}
+		command = exec.Command(xvfb, append(args, chromeArgs...)...)
+		for _, variable := range os.Environ() {
+			if !strings.HasPrefix(variable, "NO_AT_BRIDGE=") && !strings.HasPrefix(variable, "AT_SPI_BUS_ADDRESS=") {
+				command.Env = append(command.Env, variable)
+			}
+		}
+		command.Env = append(command.Env, "ACCESSIBILITY_ENABLED=1", "GSETTINGS_BACKEND=memory", "XDG_RUNTIME_DIR="+ui.runtime)
+	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
 		t.Fatal(err)
@@ -379,6 +519,17 @@ func launchColdOutlookChrome(t *testing.T, chrome, profile, proxyURL, pin string
 		port, _ = strconv.Atoi(first)
 		return port > 0 && strings.HasPrefix(rest, "/devtools/browser/")
 	})
+	if ui != nil {
+		data, err := os.ReadFile(sessionFile)
+		fields := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
+		if err != nil || len(fields) != 2 || !strings.HasPrefix(fields[0], ":") || !strings.HasPrefix(fields[1], "unix:") || strings.Contains(fields[1], ";") {
+			t.Fatal("isolated Chrome did not provide an Xvfb display and private D-Bus session")
+		}
+		if _, err := strconv.Atoi(strings.TrimPrefix(fields[0], ":")); err != nil {
+			t.Fatal("isolated Chrome display is invalid")
+		}
+		ui.display, ui.session = fields[0], fields[1]
+	}
 	return port, closeChrome
 }
 
@@ -550,12 +701,15 @@ func (fixture *coldOutlookKeyPouch) serve(w http.ResponseWriter, r *http.Request
 
 	switch operation {
 	case "claim":
-		// Return the active assignment even on replay to exercise the actual
-		// extension's deduplication, independent of server-side ticket state.
-		_ = json.NewEncoder(w).Encode(keyPouchOpenClaim{
+		claim := keyPouchOpenClaim{
 			Action: "create-open", RecordID: coldOutlookRecord, Email: coldOutlookRecordEmail,
-			GroupID: 1, GroupName: "original-group", OpenOutlook: true, OutlookCredentials: true,
-		})
+			GroupID: 1, GroupName: "original-group",
+		}
+		if fixture.opened == 0 {
+			syncOutlook := true
+			claim.OutlookCredentialSync = &syncOutlook
+		}
+		_ = json.NewEncoder(w).Encode(claim)
 	case "outlook-credentials":
 		var request struct {
 			Profile string `json:"profile_id"`
@@ -851,6 +1005,31 @@ func observeColdOutlookWorker(t *testing.T, port int, registrationReady func() b
 		if err != nil || value["value"] != "timeout" {
 			t.Fatalf("legacy runtime channel did not reproduce the no-reply fault: result=%v, err=%v", value["value"], err)
 		}
+	}
+}
+
+func observeColdOutlookStagedCredential(t *testing.T, port int) {
+	t.Helper()
+	id, closeTarget := coldOutlookNewPage(t, port, "chrome://version/")
+	defer closeTarget()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	page, closePage := coldOutlookPage(t, ctx, port, id)
+	defer closePage()
+	if err := navigateGPTSession(page, coldOutlookHandoff); err != nil {
+		t.Fatal(err)
+	}
+	holder, err := waitGPTSessionValue(ctx, page, fmt.Sprintf(`window === window.top && location.href === %q && chrome.runtime?.id === %q && chrome.storage?.session || null`, coldOutlookHandoff, browser.OutlookLoginExtensionID), false)
+	objectID, _ := holder["objectId"].(string)
+	if err != nil || objectID == "" {
+		t.Fatal("could not verify the Outlook extension fixture's handoff document")
+	}
+	const check = `async function (email, password) {
+		const { antOutlookLogin } = await this.get('antOutlookLogin')
+		return antOutlookLogin?.email === email && antOutlookLogin.password === password
+	}`
+	if !callExtensionHandoff(page, objectID, check, []map[string]any{{"value": coldOutlookMailEmail}, {"value": coldOutlookPassword}}) {
+		t.Fatal("the Outlook extension did not retain the exact synthetic credential after replay")
 	}
 }
 

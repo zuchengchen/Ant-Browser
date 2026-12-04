@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -15,21 +16,67 @@ import (
 	"testing"
 
 	"ant-chrome/backend/internal/browser"
+	"ant-chrome/backend/internal/keypouch"
 	"github.com/gorilla/websocket"
 )
 
-func TestKeyPouchOpenOutlookUsesSignedClaim(t *testing.T) {
-	const outlookURL = "https://outlook.live.com/mail/?prompt=select_account"
+func TestKeyPouchOutlookRenameRollback(t *testing.T) {
+	isolateKeyPouchUser(t)
+	app, db := startPersistenceTestApp(t)
+	m := app.browserMgr
+	m.ExtensionDAO = browser.NewSQLiteExtensionDAO(db.GetConn())
+	if err := m.SyncBuiltinExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	old := outlookSnapshotFixture()
+	p := m.Profiles["target"]
+	p.ProfileName = old.RecordEmail
+	profileDir := m.ResolveUserDataDir(p)
+	if err := os.MkdirAll(profileDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	extension := app.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
+	probe := testRetainedCredentialDebug(t, profileDir, extension, browser.OutlookLoginExtensionID)
+	p.Running, p.DebugPort = true, probe.port
+	ctx := context.Background()
+	if err := keypouch.SaveLocalOutlookCredential(app.appRoot, p.ProfileId, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.publishOutlookCredentialLocked(ctx, p, []string{extension}, &old); err != nil {
+		t.Fatal(err)
+	}
+	next := keyPouchOpenClaim{RecordID: old.RecordID, Email: "renamed@example.test"}
+	probe.loseClearReply.Store(true)
+	if _, err := app.retireRenamedKeyPouchCredentialLocked(ctx, p, old.Site, next); !errors.Is(err, errOutlookSession) || !probe.hasSession.Load() {
+		t.Fatal("a lost reply during a rename must restore the original staged credential")
+	}
+	restore, err := app.retireRenamedKeyPouchCredentialLocked(ctx, p, old.Site, next)
+	if err != nil || restore == nil || probe.hasSession.Load() {
+		t.Fatal("rename did not retire the live Outlook credential")
+	}
+	if stored, err := keypouch.ReadLocalOutlookCredential(app.appRoot, p.ProfileId); err != nil || stored != nil {
+		t.Fatal("rename did not retire the saved Outlook credential")
+	}
+	if err := restore(); err != nil || !probe.hasSession.Load() {
+		t.Fatal("rollback of the database rename did not restore the live credential")
+	}
+	saved, err := keypouch.ReadLocalOutlookCredential(app.appRoot, p.ProfileId)
+	if err != nil || saved == nil || *saved != old {
+		t.Fatal("rollback did not restore the correct Outlook vault snapshot")
+	}
+}
+
+func TestKeyPouchOpenOnlyOpensInstance(t *testing.T) {
 	const ticket = "test-ticket"
 	const recordID = 42
 	for _, tc := range []struct {
-		name        string
-		openOutlook bool
-		rejectOpen  bool
+		name  string
+		field string
+		value bool
 	}{
-		{name: "legacy claim"},
-		{name: "open Outlook", openOutlook: true},
-		{name: "report opening failure", openOutlook: true, rejectOpen: true},
+		{name: "completed ticket replay"},
+		{name: "older server asks to open Outlook", field: "open_outlook", value: true},
+		{name: "current server with no mailbox", field: "outlook_credential_sync", value: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateKeyPouchUser(t)
@@ -37,17 +84,11 @@ func TestKeyPouchOpenOutlookUsesSignedClaim(t *testing.T) {
 			app.browserMgr.GroupDAO = browser.NewSQLiteGroupDAO(db.GetConn())
 			profile := app.browserMgr.Profiles["target"]
 			profile.ProfileName = "record@example.invalid"
-			// The CDP failure must also fail the browser-process fallback.
 			profile.CoreId = "missing-test-core"
 			if err := app.browserMgr.ProfileDAO.Upsert(profile); err != nil {
 				t.Fatal(err)
 			}
 
-			var opens atomic.Int32
-			var wantOpens int32
-			if tc.openOutlook {
-				wantOpens = 1
-			}
 			debug := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/json/list":
@@ -57,24 +98,8 @@ func TestKeyPouchOpenOutlookUsesSignedClaim(t *testing.T) {
 				case "/json/version":
 					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws://" + r.Host + "/devtools/browser/test"})
 				case "/devtools/browser/test":
-					upgrader := websocket.Upgrader{}
-					conn, err := upgrader.Upgrade(w, r, nil)
-					if err != nil {
-						t.Error(err)
-						return
-					}
-					defer conn.Close()
-					var req cdpMessage
-					if err := conn.ReadJSON(&req); err != nil || req.Method != "Target.createTarget" || req.Params["url"] != outlookURL {
-						t.Errorf("unexpected CDP request: %+v, %v", req, err)
-						return
-					}
-					opens.Add(1)
-					if tc.rejectOpen {
-						_ = conn.WriteJSON(map[string]any{"id": req.Id, "error": map[string]string{"message": "test opening failure"}})
-						return
-					}
-					_ = conn.WriteJSON(map[string]any{"id": req.Id, "result": map[string]string{"targetId": "outlook-tab"}})
+					t.Error("created a browser target during an instance-only open")
+					http.Error(w, "unexpected browser command", http.StatusBadRequest)
 				default:
 					http.NotFound(w, r)
 				}
@@ -90,8 +115,8 @@ func TestKeyPouchOpenOutlookUsesSignedClaim(t *testing.T) {
 				"action": "create-open", "record_id": recordID, "email": profile.ProfileName,
 				"group_id": 1, "group_name": "original-group",
 			}
-			if tc.openOutlook {
-				claim["open_outlook"] = true
+			if tc.field != "" {
+				claim[tc.field] = tc.value
 			}
 			type report struct {
 				ProfileID string `json:"profile_id"`
@@ -114,8 +139,8 @@ func TestKeyPouchOpenOutlookUsesSignedClaim(t *testing.T) {
 					if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
 						t.Error(err)
 					}
-					if got.Opened != (r.URL.Path == path+"complete") || opens.Load() != wantOpens {
-						t.Errorf("incorrect report after %d Outlook attempts: %s, %+v", opens.Load(), r.URL.Path, got)
+					if got.Opened != (r.URL.Path == path+"complete") {
+						t.Errorf("incorrect report: %s, %+v", r.URL.Path, got)
 					}
 					reports <- got
 				default:
@@ -143,9 +168,6 @@ func TestKeyPouchOpenOutlookUsesSignedClaim(t *testing.T) {
 				t.Fatalf("expected one report, got %d", len(reports))
 			}
 			want := report{ProfileID: profile.ProfileId, Opened: true}
-			if tc.rejectOpen {
-				want = report{Reason: "outlook_open_failed"}
-			}
 			if got := <-reports; got != want {
 				t.Fatalf("open report = %+v, want %+v", got, want)
 			}
@@ -166,9 +188,10 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 	for _, tc := range []struct {
 		name                        string
 		bad                         string
-		readiness, requests, starts int32
+		readiness, requests, stages int32
 	}{
-		{name: "matched instance", readiness: 1, requests: 1, starts: 1},
+		{name: "new server", readiness: 1, requests: 1, stages: 1},
+		{name: "older server with credential flags", bad: "legacy", readiness: 1, requests: 1, stages: 1},
 		{name: "wrong live profile", bad: "profile"},
 		{name: "wrong live extension directory", bad: "directory"},
 		{name: "wrong runtime extension identity", bad: "identity"},
@@ -176,7 +199,8 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 		{name: "worker readiness timeout", bad: "worker", readiness: 1},
 		{name: "credential request failure", bad: "request", readiness: 1, requests: 1},
 		{name: "wrong response record", bad: "record", readiness: 1, requests: 1},
-		{name: "extension declined", bad: "start", readiness: 1, requests: 1, starts: 1},
+		{name: "empty password", bad: "empty", readiness: 1, requests: 1},
+		{name: "extension declined staging", bad: "stage", readiness: 1, requests: 1, stages: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateKeyPouchUser(t)
@@ -199,13 +223,17 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 				}
 			}
 			profileDir := m.ResolveUserDataDir(profile)
+			if err := os.MkdirAll(profileDir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			extensionID := browser.OutlookLoginExtensionID
 			if tc.bad == "identity" {
 				extensionID = otherID
 			}
 			handoffPage := "chrome-extension://" + extensionID + "/handoff.html"
 			var verified, workerReady atomic.Bool
-			var readiness, requests, starts atomic.Int32
+			var readiness, requests, stages, clears atomic.Int32
+			var replay, unassigned, unavailable atomic.Bool
 			debug := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/json/list":
@@ -280,13 +308,22 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 							result["result"] = map[string]any{"value": workerReady.Load()}
 							break
 						}
-						starts.Add(1)
-						args := []any{map[string]any{"value": ticket}, map[string]any{"value": outlookEmail}, map[string]any{"value": password}}
-						if !workerReady.Load() || !strings.Contains(source, "startOutlookLogin(ticket, email, password)") ||
+						if strings.Contains(source, "this.remove('antOutlookLogin')") {
+							args, ok := req.Params["arguments"].([]any)
+							if !ok || len(args) != 0 {
+								t.Error("expected a credential-free clear")
+							}
+							clears.Add(1)
+							result["result"] = map[string]any{"value": true}
+							break
+						}
+						stages.Add(1)
+						args := []any{map[string]any{"value": outlookEmail}, map[string]any{"value": password}}
+						if !workerReady.Load() || !strings.Contains(source, "stageOutlookLogin(email, password)") ||
 							!reflect.DeepEqual(req.Params["arguments"], args) {
 							t.Error("wrong target or credentials in the Outlook handoff")
 						}
-						result["result"] = map[string]any{"value": tc.bad != "start"}
+						result["result"] = map[string]any{"value": tc.bad != "stage"}
 					default:
 						t.Errorf("unexpected CDP method %s", req.Method)
 					}
@@ -311,10 +348,17 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 				}
 				switch r.URL.Path {
 				case route + "claim":
-					_ = json.NewEncoder(w).Encode(keyPouchOpenClaim{
+					claim := keyPouchOpenClaim{
 						Action: "create-open", RecordID: recordID, Email: recordEmail, GroupID: 1,
-						GroupName: "original-group", OpenOutlook: true, OutlookCredentials: true,
-					})
+						GroupName: "original-group",
+					}
+					if tc.bad == "legacy" {
+						claim.OpenOutlook, claim.OutlookCredentials = true, true
+					} else if !replay.Load() {
+						sync := !unassigned.Load()
+						claim.OutlookCredentialSync = &sync
+					}
+					_ = json.NewEncoder(w).Encode(claim)
 				case route + "outlook-credentials":
 					requests.Add(1)
 					var got struct {
@@ -328,7 +372,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 						w.WriteHeader(http.StatusBadRequest)
 						return
 					}
-					if tc.bad == "request" {
+					if tc.bad == "request" || unavailable.Load() {
 						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
@@ -336,7 +380,11 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 					if tc.bad == "record" {
 						responseRecord++
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"record_id": responseRecord, "outlook_email": outlookEmail, "password": password})
+					responsePassword := password
+					if tc.bad == "empty" {
+						responsePassword = ""
+					}
+					_ = json.NewEncoder(w).Encode(map[string]any{"record_id": responseRecord, "outlook_email": outlookEmail, "password": responsePassword})
 				case route + "complete", route + "fail":
 					var receipt struct {
 						ID     string `json:"profile_id"`
@@ -376,14 +424,55 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := "opened"
-			if tc.bad != "" {
+			if tc.bad != "" && tc.bad != "legacy" {
 				want = "outlook_login_failed"
 			}
 			if len(reports) != 1 {
 				t.Fatalf("expected exactly one open receipt, got %d", len(reports))
 			}
-			if got := <-reports; got != want || readiness.Load() != tc.readiness || requests.Load() != tc.requests || starts.Load() != tc.starts {
-				t.Fatalf("got receipt %q, %d readiness checks, %d credential requests and %d start commands", got, readiness.Load(), requests.Load(), starts.Load())
+			if got := <-reports; got != want || readiness.Load() != tc.readiness || requests.Load() != tc.requests || stages.Load() != tc.stages {
+				t.Fatalf("got receipt %q, %d readiness checks, %d credential requests and %d staging commands", got, readiness.Load(), requests.Load(), stages.Load())
+			}
+			stored, err := keypouch.ReadLocalOutlookCredential(app.appRoot, profile.ProfileId)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.stages == 0 && stored != nil || tc.stages == 1 && (stored == nil || stored.Password != password || stored.Email != outlookEmail || stored.RecordEmail != recordEmail || stored.Site != site.URL || stored.RecordID != recordID) {
+				t.Fatal("unexpected Outlook vault snapshot after handoff")
+			}
+			if tc.name != "new server" {
+				return
+			}
+			openAgain := func(expectedReceipt string, hasSnapshot bool) {
+				t.Helper()
+				if err := app.openKeyPouchRecord(context.Background(), site.URL, "create-open", ticket, func(int) bool { return true }); err != nil {
+					t.Fatal(err)
+				}
+				if len(reports) != 1 || <-reports != expectedReceipt {
+					t.Fatal("unexpected open receipt")
+				}
+				c, err := keypouch.ReadLocalOutlookCredential(app.appRoot, profile.ProfileId)
+				if err != nil || (c != nil) != hasSnapshot {
+					t.Fatal("unexpected saved assignment")
+				}
+			}
+			replay.Store(true)
+			openAgain("opened", true)
+			if clears.Load() != 0 || requests.Load() != 1 || stages.Load() != 1 {
+				t.Fatal("a completed ticket replay changed the saved assignment")
+			}
+			replay.Store(false)
+			unassigned.Store(true)
+			openAgain("opened", false)
+			if clears.Load() != 1 || requests.Load() != 1 || stages.Load() != 1 {
+				t.Fatal("unassigning the mailbox must clear only the previous staging slot")
+			}
+			unassigned.Store(false)
+			openAgain("opened", true)
+			unavailable.Store(true)
+			openAgain("outlook_login_failed", false)
+			if clears.Load() != 2 || requests.Load() != 3 || stages.Load() != 2 {
+				t.Fatal("a failed fresh delivery left the previous credentials available")
 			}
 		})
 	}

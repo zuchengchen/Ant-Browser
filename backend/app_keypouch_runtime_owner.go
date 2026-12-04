@@ -6,48 +6,82 @@ import (
 	"os"
 	"path/filepath"
 	"time"
+
+	"ant-chrome/backend/internal/browser"
+	"ant-chrome/backend/internal/keypouch"
 )
 
 // The marker contains only the unpacked built-in's installation path. Keep it
 // before publishing so a lost CDP reply or an Ant restart cannot hide a live
 // session. A newly created Chromium process starts with empty storage.session.
-const gptSessionMarker = ".ant-gpt-session"
+const (
+	gptSessionMarker     = ".ant-gpt-session"
+	outlookSessionMarker = ".ant-outlook-session"
+)
 
 var errGPTSharedRuntime = errors.New("GPT 实例的数据目录或运行中的浏览器由多个配置使用，请为各实例设置独立目录并重新启动")
 var errGPTSessionRecovery = errors.New("无法确认运行中实例的 GPT 登录凭据，请关闭该浏览器后重新启动实例")
+var errOutlookSharedRuntime = errors.New("Outlook 实例的数据目录或运行中的浏览器由多个配置使用，请为各实例设置独立目录并重新启动")
+var errOutlookSessionRecovery = errors.New("无法确认运行中实例的 Outlook 登录凭据，请关闭该浏览器后重新启动实例")
 
 func gptSessionExtension(dir string) (string, error) {
-	path := filepath.Join(dir, gptSessionMarker)
+	return readCredentialSessionExtension(dir, gptSessionMarker, filepath.Base(keyPouchExtensionDirectory), errGPTSessionRecovery)
+}
+
+func outlookSessionExtension(dir string) (string, error) {
+	return readCredentialSessionExtension(dir, outlookSessionMarker, browser.OutlookLoginExtensionID, errOutlookSessionRecovery)
+}
+
+func readCredentialSessionExtension(dir, marker, extensionBase string, recoveryErr error) (string, error) {
+	path := filepath.Join(dir, marker)
 	info, err := os.Lstat(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return "", nil
 	}
 	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > 32768 {
-		return "", errGPTSessionRecovery
+		return "", recoveryErr
 	}
 	data, err := os.ReadFile(path)
 	extension := string(data)
-	if err != nil || !filepath.IsAbs(extension) || filepath.Base(extension) != filepath.Base(keyPouchExtensionDirectory) {
-		return "", errGPTSessionRecovery
+	if err != nil || !filepath.IsAbs(extension) || filepath.Base(extension) != extensionBase {
+		return "", recoveryErr
 	}
 	return extension, nil
 }
 
 func rememberGPTSessionExtension(dir, extension string) error {
-	if previous, err := gptSessionExtension(dir); err == nil && previous == extension {
+	return rememberCredentialSessionExtension(dir, gptSessionMarker, extension, errGPTSessionRecovery)
+}
+
+func rememberOutlookSessionExtension(dir, extension string) error {
+	return rememberCredentialSessionExtension(dir, outlookSessionMarker, extension, errOutlookSessionRecovery)
+}
+
+func rememberCredentialSessionExtension(dir, marker, extension string, recoveryErr error) error {
+	if previous, err := readCredentialSessionExtension(dir, marker, filepath.Base(extension), recoveryErr); err == nil && previous == extension {
 		return nil
 	}
-	f, err := os.CreateTemp(dir, ".ant-gpt-session-*")
+	f, err := os.CreateTemp(dir, marker+"-*")
 	if err != nil {
-		return errGPTSessionRecovery
+		return recoveryErr
 	}
 	defer os.Remove(f.Name())
 	if _, err = f.WriteString(extension); err == nil {
 		err = f.Sync()
 	}
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || os.Rename(f.Name(), filepath.Join(dir, gptSessionMarker)) != nil {
+	if err != nil || closeErr != nil || os.Rename(f.Name(), filepath.Join(dir, marker)) != nil {
+		return recoveryErr
+	}
+	return nil
+}
+
+func credentialRuntimeRecoveryError(dir string) error {
+	if _, err := os.Lstat(filepath.Join(dir, gptSessionMarker)); !errors.Is(err, os.ErrNotExist) {
 		return errGPTSessionRecovery
+	}
+	if _, err := os.Lstat(filepath.Join(dir, outlookSessionMarker)); !errors.Is(err, os.ErrNotExist) {
+		return errOutlookSessionRecovery
 	}
 	return nil
 }
@@ -61,7 +95,7 @@ func (a *App) runtimeUserDataDirLocked(id string) string {
 
 // Ordinary profiles may share a directory. An encrypted credential or a live
 // marked runtime makes that ambiguity unsafe for both the owner and the alias.
-func (a *App) checkGPTBrowserOwnerLocked(p *BrowserProfile, detection browserRuntimeDetection) error {
+func (a *App) checkKeyPouchBrowserOwnerLocked(p *BrowserProfile, detection browserRuntimeDetection) error {
 	if a.appRoot == "" {
 		return nil
 	}
@@ -72,6 +106,10 @@ func (a *App) checkGPTBrowserOwnerLocked(p *BrowserProfile, detection browserRun
 		previous, err := gptSessionExtension(ownRuntime)
 		if err != nil || previous != "" {
 			return errGPTSharedRuntime
+		}
+		previous, err = outlookSessionExtension(ownRuntime)
+		if err != nil || previous != "" {
+			return errOutlookSharedRuntime
 		}
 	}
 	for id, other := range m.Profiles {
@@ -91,6 +129,12 @@ func (a *App) checkGPTBrowserOwnerLocked(p *BrowserProfile, detection browserRun
 				return errGPTSharedRuntime
 			}
 		}
+		for _, candidate := range []string{id, p.ProfileId} {
+			c, err := keypouch.ReadLocalOutlookCredential(a.appRoot, candidate)
+			if err != nil || c != nil {
+				return errOutlookSharedRuntime
+			}
+		}
 		if sameRuntime {
 			if activeDir == "" {
 				activeDir = m.ResolveUserDataDir(other)
@@ -100,12 +144,24 @@ func (a *App) checkGPTBrowserOwnerLocked(p *BrowserProfile, detection browserRun
 				return errGPTSharedRuntime
 			}
 		}
+		// A retained process may be undetected until this launch, with every
+		// profile's in-memory Running flag still false after restarting Ant.
+		if sameRuntime || detection.PID > 0 || detection.DebugPort > 0 {
+			markedDir := dir
+			if sameRuntime && activeDir != "" {
+				markedDir = activeDir
+			}
+			previous, err := outlookSessionExtension(markedDir)
+			if err != nil || previous != "" {
+				return errOutlookSharedRuntime
+			}
+		}
 	}
 	return nil
 }
 
 func (a *App) adoptDetectedBrowserLocked(ctx context.Context, p *BrowserProfile, d browserRuntimeDetection) error {
-	if err := a.checkGPTBrowserOwnerLocked(p, d); err != nil {
+	if err := a.checkKeyPouchBrowserOwnerLocked(p, d); err != nil {
 		p.LastError = err.Error()
 		return err
 	}
@@ -115,8 +171,11 @@ func (a *App) adoptDetectedBrowserLocked(ctx context.Context, p *BrowserProfile,
 	candidate.DebugPort = d.DebugPort
 	warning, err := a.prepareProfileExtensionsLocked(ctx, &candidate, a.browserMgr.ProfileExtensionLoadPaths(p), true)
 	if err != nil {
-		p.LastError = errGPTSessionRecovery.Error()
-		return errGPTSessionRecovery
+		if !errors.Is(err, errOutlookSessionRecovery) {
+			err = errGPTSessionRecovery
+		}
+		p.LastError = err.Error()
+		return err
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -136,7 +195,15 @@ func clearRecoveredGPTSession(ctx context.Context, port int, dir, extension stri
 }
 
 func forgetGPTSessionExtension(dir string) error {
-	err := os.Remove(filepath.Join(dir, gptSessionMarker))
+	return forgetCredentialSessionExtension(dir, gptSessionMarker)
+}
+
+func forgetOutlookSessionExtension(dir string) error {
+	return forgetCredentialSessionExtension(dir, outlookSessionMarker)
+}
+
+func forgetCredentialSessionExtension(dir, marker string) error {
+	err := os.Remove(filepath.Join(dir, marker))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}

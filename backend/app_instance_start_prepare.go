@@ -86,7 +86,7 @@ func (a *App) resolveBrowserStartProfile(input browserStartInput) (*BrowserProfi
 		return nil, false, err
 	}
 	a.ensureProfileLaunchCode(profile)
-	if err := a.checkGPTBrowserOwnerLocked(profile, browserRuntimeDetection{}); err != nil {
+	if err := a.checkKeyPouchBrowserOwnerLocked(profile, browserRuntimeDetection{}); err != nil {
 		profile.LastError = err.Error()
 		return profile, false, err
 	}
@@ -343,13 +343,12 @@ func (a *App) prepareBrowserLaunchContext(input browserStartInput, profile *Brow
 		// Fixed-port processes can lack the file; some kernels only write
 		// a port. Reconcile marked directories and incomplete endpoint files
 		// against the OS process's actual user-data directory.
-		_, markerErr := os.Lstat(filepath.Join(userDataDir, gptSessionMarker))
+		recoveryErr := credentialRuntimeRecoveryError(userDataDir)
 		_, endpointErr := os.Lstat(filepath.Join(userDataDir, "DevToolsActivePort"))
-		marked := !os.IsNotExist(markerErr)
-		if marked || endpointErr == nil {
+		if recoveryErr != nil || endpointErr == nil {
 			detection, detected = detectBrowserRuntimeFromProcesses(userDataDir)
-			if marked && detected && !detection.DebugReady {
-				return nil, nil, nil, "", "", errGPTSessionRecovery
+			if recoveryErr != nil && detected && !detection.DebugReady {
+				return nil, nil, nil, "", "", recoveryErr
 			}
 		}
 	}

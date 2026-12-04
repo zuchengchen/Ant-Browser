@@ -20,15 +20,28 @@ import (
 )
 
 type keyPouchOpenClaim struct {
-	Action             string `json:"action"`
-	RecordID           int64  `json:"record_id"`
-	Email              string `json:"email"`
-	GroupID            int64  `json:"group_id"`
-	GroupName          string `json:"group_name"`
-	CredentialSync     bool   `json:"credential_sync"`
-	LoginReporting     bool   `json:"login_reporting"`
-	OpenOutlook        bool   `json:"open_outlook,omitempty"`
-	OutlookCredentials bool   `json:"outlook_credentials,omitempty"`
+	Action                string `json:"action"`
+	RecordID              int64  `json:"record_id"`
+	Email                 string `json:"email"`
+	GroupID               int64  `json:"group_id"`
+	GroupName             string `json:"group_name"`
+	CredentialSync        bool   `json:"credential_sync"`
+	LoginReporting        bool   `json:"login_reporting"`
+	OpenOutlook           bool   `json:"open_outlook,omitempty"`
+	OutlookCredentials    bool   `json:"outlook_credentials,omitempty"`
+	OutlookCredentialSync *bool  `json:"outlook_credential_sync,omitempty"`
+}
+
+// A completed ticket replay carries no sync decision. Legacy claims with
+// both flags can still deliver credentials after a desktop-first upgrade.
+func (c keyPouchOpenClaim) outlookSync() *bool {
+	if c.OutlookCredentialSync != nil {
+		return c.OutlookCredentialSync
+	}
+	if c.OpenOutlook && c.OutlookCredentials {
+		return &c.OutlookCredentials
+	}
+	return nil
 }
 
 const keyPouchTemplate = "KeyPouch 实例模板"
@@ -190,13 +203,24 @@ func (a *App) keyPouchProfileCredentialEmail(id, site string, recordID int64) (s
 	if err != nil {
 		return "", "storage_error"
 	}
-	if credential == nil {
-		return "", ""
+	outlook, err := keypouch.ReadLocalOutlookCredential(a.appRoot, id)
+	if err != nil {
+		return "", "storage_error"
 	}
-	if credential.Site != site || credential.RecordID != recordID {
+	if credential != nil && (credential.Site != site || credential.RecordID != recordID) ||
+		outlook != nil && (outlook.Site != site || outlook.RecordID != recordID) {
 		return "", "profile_conflict"
 	}
-	return credential.Email, ""
+	if outlook != nil {
+		if credential != nil && credential.Email != outlook.RecordEmail {
+			return "", "profile_conflict"
+		}
+		return outlook.RecordEmail, ""
+	}
+	if credential != nil {
+		return credential.Email, ""
+	}
+	return "", ""
 }
 
 func (a *App) updateKeyPouchBoundProfileLocked(ctx context.Context, site string, c keyPouchOpenClaim, bound *BrowserProfile) (*BrowserProfile, string) {

@@ -17,6 +17,27 @@ var errGPTCredentialTarget = errors.New("无法确认 GPT 凭据所属的实例�
 // The manager lock also excludes starts, credential refreshes and explicit clones.
 // The caller runs restore under the same lock if the database commit fails.
 func (a *App) retireRenamedKeyPouchCredentialLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim) (restore func() error, err error) {
+	restoreGPT, err := a.retireRenamedKeyPouchGPTLocked(ctx, p, site, claim)
+	if err != nil {
+		return nil, err
+	}
+	restoreOutlook, err := a.retireKeyPouchOutlookLocked(ctx, p, site, claim, claim.outlookSync() != nil)
+	if err != nil {
+		if restoreGPT != nil {
+			err = errors.Join(err, restoreGPT())
+		}
+		return nil, err
+	}
+	if restoreOutlook == nil {
+		return restoreGPT, nil
+	}
+	if restoreGPT == nil {
+		return restoreOutlook, nil
+	}
+	return func() error { return errors.Join(restoreGPT(), restoreOutlook()) }, nil
+}
+
+func (a *App) retireRenamedKeyPouchGPTLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim) (restore func() error, err error) {
 	if p == nil || p.DeletedAt != "" {
 		return nil, errGPTCredentialTarget
 	}
@@ -46,7 +67,7 @@ func (a *App) retireRenamedKeyPouchCredentialLocked(ctx context.Context, p *Brow
 	}
 	port := 0
 	if extension != "" {
-		port, err = a.keyPouchCredentialSessionPortLocked(ctx, p, dir)
+		port, err = a.keyPouchCredentialSessionPortLocked(ctx, p, dir, errGPTSessionRecovery)
 		if err != nil {
 			return nil, err
 		}
@@ -92,7 +113,7 @@ func (a *App) retireRenamedKeyPouchCredentialLocked(ctx context.Context, p *Brow
 	return restore, nil
 }
 
-func (a *App) keyPouchCredentialSessionPortLocked(ctx context.Context, p *BrowserProfile, dir string) (int, error) {
+func (a *App) keyPouchCredentialSessionPortLocked(ctx context.Context, p *BrowserProfile, dir string, recoveryErr error) (int, error) {
 	d := browserRuntimeDetection{PID: p.Pid, DebugPort: p.DebugPort}
 	if !p.Running {
 		// A marked browser can outlive Ant. Never interpret an unsuccessful
@@ -101,7 +122,7 @@ func (a *App) keyPouchCredentialSessionPortLocked(ctx context.Context, p *Browse
 		if d, live = detectBrowserRuntimeByActivePort(dir); !live {
 			dirs, err := keyPouchRunningDirs(ctx)
 			if err != nil {
-				return 0, errGPTSessionRecovery
+				return 0, recoveryErr
 			}
 			if d, live = dirs[keyPouchDirKey(dir)]; !live {
 				return 0, nil
@@ -109,9 +130,9 @@ func (a *App) keyPouchCredentialSessionPortLocked(ctx context.Context, p *Browse
 		}
 	}
 	if d.DebugPort <= 0 {
-		return 0, errGPTSessionRecovery
+		return 0, recoveryErr
 	}
-	return d.DebugPort, a.checkGPTBrowserOwnerLocked(p, d)
+	return d.DebugPort, a.checkKeyPouchBrowserOwnerLocked(p, d)
 }
 
 func (a *App) reconcileKeyPouchCredential(ctx context.Context, id, site string, claim keyPouchOpenClaim) error {

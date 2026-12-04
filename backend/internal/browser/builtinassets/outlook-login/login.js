@@ -4,15 +4,23 @@ export const outlookSelectorURL = 'https://outlook.live.com/mail/?prompt=select_
 const loginOrigins = new Set(['https://login.microsoftonline.com', 'https://login.live.com'])
 const outlookOrigin = 'https://outlook.live.com'
 const handoffPage = 'handoff.html'
-const requestType = 'start-outlook-login'
 const readyType = 'outlook-login-ready'
-const ticketPrefix = 'outlook-open:'
-const ticketLifetime = 60 * 60 * 1000
+const loginKey = 'antOutlookLogin'
 const loginLifetime = 75_000
 const pageSettleTime = 12_000
 
+function inHandoffPage() {
+  return window === window.top && location.href === chrome.runtime.getURL(handoffPage)
+}
+
+function normalizeOutlookCredentials(email, password) {
+  const address = typeof email === 'string' ? email.trim() : ''
+  if (!/^[^\s@]+@[^\s@]+$/.test(address) || typeof password !== 'string' || !password.trim()) return null
+  return { email: address, password }
+}
+
 export async function waitForOutlookLoginWorker() {
-  if (location.href !== chrome.runtime.getURL(handoffPage)) return false
+  if (!inHandoffPage()) return false
 
   // Time out inside the page so a stranded message does not hold the CDP
   // connection until the entire handoff budget expires.
@@ -34,67 +42,54 @@ export async function waitForOutlookLoginWorker() {
   return false
 }
 
-export async function startOutlookLogin(ticket, email, password) {
-  if (location.href !== chrome.runtime.getURL(handoffPage)) return false
+export async function stageOutlookLogin(email, password) {
+  if (!inHandoffPage()) return false
+  const credentials = normalizeOutlookCredentials(email, password)
+  if (!credentials) return false
   try {
-    return await chrome.runtime.sendMessage({ type: requestType, ticket, email, password }) === true
+    await chrome.storage.session.set({ [loginKey]: credentials })
+    return true
   } catch {
     return false
   }
 }
 
 export function registerOutlookWorker(api) {
-  api.action.onClicked.addListener(({ windowId }) => {
-    api.tabs.create({ windowId, url: outlookSelectorURL })
-      .catch(() => console.warn('无法打开 Outlook 登录页'))
+  let attemptActive = false
+  api.action.onClicked.addListener(async ({ windowId }) => {
+    if (attemptActive || !Number.isInteger(windowId) || windowId < 0) return
+    attemptActive = true
+    try {
+      const credentials = await readOutlookCredentials(api)
+      const { id: tabId } = await api.tabs.create({ windowId, url: outlookSelectorURL })
+      if (!credentials || !Number.isInteger(tabId) || tabId < 0) return
+      const state = await automateOutlookLogin(api, tabId, credentials)
+      await showOutlookStatus(api, tabId, state).catch(() => {})
+    } catch {
+      console.warn('无法打开 Outlook 登录页')
+    } finally {
+      attemptActive = false
+    }
   })
   registerOutlookLogin(api)
 }
 
 export function registerOutlookLogin(api) {
-  const starting = new Map()
   api.runtime.onMessage.addListener((message, sender, reply) => {
-    if ((message?.type !== readyType && message?.type !== requestType) || sender.id !== api.runtime.id ||
+    if (message?.type !== readyType || sender.id !== api.runtime.id ||
         sender.url !== api.runtime.getURL(handoffPage) || sender.frameId !== 0 ||
         !Number.isInteger(sender.tab?.windowId) || sender.tab.windowId < 0) return
-    if (message.type === readyType) {
-      reply(true)
-      return
-    }
-    const { ticket, email, password } = message
-    if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(ticket) ||
-        typeof email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(email) ||
-        typeof password !== 'string' || !password) {
-      reply(false)
-      return
-    }
-
-    if (!starting.has(ticket)) {
-      starting.set(ticket, openOutlookAttempt(api, sender.tab.windowId, ticket, { email, password })
-        .finally(() => starting.delete(ticket)))
-    }
-    starting.get(ticket).then(reply, () => reply(false))
-    return true
+    reply(true)
   })
 }
 
-async function openOutlookAttempt(api, windowId, ticket, credentials) {
-  // Keep only handled ticket markers across service-worker restarts.
-  const key = ticketPrefix + ticket
-  const session = api.storage.session
-  const markers = await session.get(null)
-  const now = Date.now()
-  if (markers[key] > now) return true
-  const expired = Object.keys(markers).filter(name => name.startsWith(ticketPrefix) && markers[name] <= now)
-  if (expired.length) await session.remove(expired)
-
-  const { id: tabId } = await api.tabs.create({ windowId, url: outlookSelectorURL })
-  if (!Number.isInteger(tabId) || tabId < 0) return false
-  await session.set({ [key]: now + ticketLifetime })
-  void automateOutlookLogin(api, tabId, credentials)
-    .then(state => showOutlookStatus(api, tabId, state))
-    .catch(() => {})
-  return true
+async function readOutlookCredentials(api) {
+  try {
+    const { [loginKey]: credentials } = await api.storage.session.get(loginKey)
+    return normalizeOutlookCredentials(credentials?.email, credentials?.password)
+  } catch {
+    return null
+  }
 }
 
 async function automateOutlookLogin(api, tabId, credentials) {

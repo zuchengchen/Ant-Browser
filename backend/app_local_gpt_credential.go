@@ -30,8 +30,11 @@ func (a *App) BrowserProfileHasLocalGPTCredential(profileID string) (bool, error
 // tree. Check traversal roots, vault directories, and symlinks before archiving
 // them. Ordinary files in unrelated directories require no lookup.
 func isLocalCredentialArchiveEntry(sourceRoot, path string, entry fs.DirEntry) (bool, error) {
-	if base := filepath.Base(path); base == gptSessionMarker || strings.HasPrefix(base, gptSessionMarker+"-") {
-		return true, nil
+	base := filepath.Base(path)
+	for _, marker := range []string{gptSessionMarker, outlookSessionMarker} {
+		if base == marker || strings.HasPrefix(base, marker+"-") {
+			return true, nil
+		}
 	}
 	if entry != nil && sourceRoot != path && entry.Type()&os.ModeSymlink == 0 &&
 		(!entry.IsDir() || !strings.EqualFold(entry.Name(), keypouch.LocalGPTVaultName) && !strings.EqualFold(entry.Name(), mofaSettingsDirectoryName)) {

@@ -32,7 +32,7 @@ func (a *App) BrowserInstanceStop(profileId string) (*BrowserProfile, error) {
 				profile.LastError = err.Error()
 				return profile, err
 			}
-			if err := a.checkGPTBrowserOwnerLocked(profile, detection); err != nil {
+			if err := a.checkKeyPouchBrowserOwnerLocked(profile, detection); err != nil {
 				profile.LastError = err.Error()
 				return profile, err
 			}

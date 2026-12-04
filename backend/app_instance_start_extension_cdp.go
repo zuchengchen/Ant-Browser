@@ -2,11 +2,15 @@ package backend
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
+	"ant-chrome/backend/internal/browser"
+	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/logger"
 )
 
@@ -45,6 +49,53 @@ func (a *App) prepareProfileExtensionsLocked(ctx context.Context, p *BrowserProf
 	if a.browserMgr == nil || a.appRoot == "" {
 		return warning, nil
 	}
+	if err := a.prepareProfileOutlookSessionLocked(ctx, p, paths, recovered); err != nil {
+		if recovered {
+			return warning, errOutlookSessionRecovery
+		}
+		warning = joinBrowserStartWarnings(warning, "Outlook 登录凭据尚未就绪，请检查实例的内置扩展后重试")
+	}
+	return a.prepareProfileGPTSessionLocked(ctx, p, paths, warning, recovered)
+}
+
+func (a *App) prepareProfileOutlookSessionLocked(ctx context.Context, p *BrowserProfile, paths []string, recovered bool) error {
+	profileDir := a.browserMgr.ResolveUserDataDir(p)
+	builtin := a.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
+	selected := slices.ContainsFunc(paths, func(path string) bool { return sameGPTDirectory(path, builtin) })
+	var credential *keypouch.LocalOutlookCredential
+	var readErr error
+	if selected {
+		credential, readErr = keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
+		if credential != nil && (p.DeletedAt != "" || p.ProfileName != credential.RecordEmail) {
+			credential = nil
+		}
+	}
+	if recovered {
+		previous, err := outlookSessionExtension(profileDir)
+		if err != nil {
+			return err
+		}
+		if previous != "" {
+			if !sameGPTDirectory(previous, builtin) {
+				return errOutlookSessionRecovery
+			}
+			if credential == nil {
+				// A retained extension can still have the slot after the profile
+				// was renamed, the snapshot removed, or the extension deselected.
+				return errors.Join(readErr, a.publishOutlookCredentialLocked(ctx, p, []string{builtin}, nil))
+			}
+		}
+	} else if credential == nil {
+		// A freshly started Chromium process starts with empty storage.session.
+		return errors.Join(readErr, forgetOutlookSessionExtension(profileDir))
+	}
+	if credential != nil {
+		return a.publishOutlookCredentialLocked(ctx, p, paths, credential)
+	}
+	return readErr
+}
+
+func (a *App) prepareProfileGPTSessionLocked(ctx context.Context, p *BrowserProfile, paths []string, warning string, recovered bool) (string, error) {
 	credential, err := a.readLocalGPTCredential(p.ProfileId)
 	if err != nil {
 		return warning, err

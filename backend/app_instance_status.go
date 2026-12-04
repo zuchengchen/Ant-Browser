@@ -85,7 +85,7 @@ func (a *App) BrowserInstanceOpenUrl(profileId string, targetUrl string) (bool, 
 		return false, fmt.Errorf("%s", profile.LastError)
 	}
 
-	if err := a.checkGPTBrowserOwnerLocked(profile, browserRuntimeDetection{}); err != nil {
+	if err := a.checkKeyPouchBrowserOwnerLocked(profile, browserRuntimeDetection{}); err != nil {
 		a.browserMgr.Mutex.Unlock()
 		return false, err
 	}

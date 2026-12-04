@@ -3,10 +3,9 @@ package backend
 import (
 	"context"
 	"errors"
-	"net/mail"
+	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"time"
 
 	"ant-chrome/backend/internal/browser"
@@ -20,68 +19,169 @@ const (
 	errOutlookWorker            outlookHandoffFailure = "worker_ready"
 	errOutlookCredentialRequest outlookHandoffFailure = "credential_request"
 	errOutlookCredential        outlookHandoffFailure = "credential_validation"
-	errOutlookLogin             outlookHandoffFailure = "login_acknowledgement"
+	errOutlookVault             outlookHandoffFailure = "credential_storage"
+	errOutlookSession           outlookHandoffFailure = "session_storage"
 )
 
 func (failure outlookHandoffFailure) Error() string { return string(failure) }
 
-func (a *App) startKeyPouchOutlookLogin(ctx context.Context, device *keypouch.Device, path, ticket string, claim keyPouchOpenClaim, id string) error {
-	m := a.browserMgr
-	m.Mutex.Lock()
-	defer m.Mutex.Unlock()
-	p := m.Profiles[id]
-	if p == nil || p.ProfileId != id || p.DeletedAt != "" || !p.Running || p.ProfileName != claim.Email || p.DebugPort <= 0 || !a.uniqueGPTProfileDirLocked(p) {
+// Both signed opens and ordinary browser restarts can stage a snapshot. Only
+// the extension's toolbar listener opens Outlook or submits a sign-in form.
+func (a *App) withOutlookHandoffLocked(ctx context.Context, p *BrowserProfile, paths []string, allowUnloaded bool, apply func(gptSessionCall, string, string, string) error) error {
+	if p == nil || p.DeletedAt != "" || p.DebugPort <= 0 || !a.uniqueGPTProfileDirLocked(p) {
 		return errOutlookTarget
 	}
 	dir := a.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
-	if !slices.ContainsFunc(m.ProfileExtensionLoadPaths(p), func(path string) bool { return sameGPTDirectory(path, dir) }) {
+	if !slices.ContainsFunc(paths, func(path string) bool { return sameGPTDirectory(path, dir) }) ||
+		browser.VerifyOutlookLoginFiles(dir) != nil {
 		return errOutlookTarget
 	}
-	if err := browser.VerifyOutlookLoginFiles(dir); err != nil {
-		return errOutlookTarget
-	}
-
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	err := withBuiltinExtensionPage(ctx, p.DebugPort, m.ResolveUserDataDir(p), dir, "handoff.html", false, false, func(page gptSessionCall, objectID, extensionRoot string) error {
-		if extensionRoot != "chrome-extension://"+browser.OutlookLoginExtensionID+"/" {
+	profileDir := a.browserMgr.ResolveUserDataDir(p)
+	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, func(page gptSessionCall, objectID, root string) error {
+		if root != "chrome-extension://"+browser.OutlookLoginExtensionID+"/" {
 			return errOutlookTarget
 		}
-		const ready = `async function () {
-			const {waitForOutlookLoginWorker} = await import(chrome.runtime.getURL('login.js'))
-			return await waitForOutlookLoginWorker() === true
-		}`
-		// A credential-free message wakes a dormant worker and verifies that
-		// the current worker can receive the login before fetching credentials.
-		if !callExtensionHandoff(page, objectID, ready, []map[string]any{}) {
-			return errOutlookWorker
-		}
-		input := map[string]any{"profile_id": id, "record_id": claim.RecordID, "email": claim.Email}
-		var credential struct {
-			RecordID int64  `json:"record_id"`
-			Email    string `json:"outlook_email"`
-			Password string `json:"password"`
-		}
-		if err := device.Post(ctx, path+"outlook-credentials", input, &credential); err != nil {
-			return errOutlookCredentialRequest
-		}
-		email, err := mail.ParseAddress(credential.Email)
-		if err != nil || email.Name != "" || email.Address != credential.Email || credential.RecordID != claim.RecordID || strings.TrimSpace(credential.Password) == "" {
-			return errOutlookCredential
-		}
-
-		const launch = `async function (ticket, email, password) {
-			const {startOutlookLogin} = await import(chrome.runtime.getURL('login.js'))
-			return await startOutlookLogin(ticket, email, password) === true
-		}`
-		arguments := []map[string]any{{"value": ticket}, {"value": credential.Email}, {"value": credential.Password}}
-		if !callExtensionHandoff(page, objectID, launch, arguments) {
-			return errOutlookLogin
-		}
-		return nil
+		return apply(page, objectID, profileDir, dir)
 	})
 	if errors.Is(err, errGPTCredentialTarget) {
 		return errOutlookTarget
 	}
 	return err
+}
+
+func stageOutlookCredential(page gptSessionCall, objectID, profileDir, dir string, c *keypouch.LocalOutlookCredential) error {
+	if err := rememberOutlookSessionExtension(profileDir, dir); err != nil {
+		return errOutlookSession
+	}
+	const stage = `async function (email, password) {
+		const {stageOutlookLogin} = await import(chrome.runtime.getURL('login.js'))
+		return await stageOutlookLogin(email, password) === true
+	}`
+	if !callExtensionHandoff(page, objectID, stage, []map[string]any{{"value": c.Email}, {"value": c.Password}}) {
+		return errOutlookSession
+	}
+	return nil
+}
+
+func (a *App) publishOutlookCredentialLocked(ctx context.Context, p *BrowserProfile, paths []string, c *keypouch.LocalOutlookCredential) error {
+	if c != nil && (p == nil || c.RecordEmail != p.ProfileName || c.Validate() != nil) {
+		return errOutlookCredential
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	err := a.withOutlookHandoffLocked(ctx, p, paths, c == nil, func(page gptSessionCall, objectID, profileDir, dir string) error {
+		if c != nil {
+			return stageOutlookCredential(page, objectID, profileDir, dir, c)
+		}
+		if !callExtensionHandoff(page, objectID, `async function () { await this.remove('antOutlookLogin'); return true }`, []map[string]any{}) {
+			return errOutlookSession
+		}
+		return nil
+	})
+	if err != nil || c != nil {
+		return err
+	}
+	return forgetOutlookSessionExtension(a.browserMgr.ResolveUserDataDir(p))
+}
+
+func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouch.Device, path, site string, claim keyPouchOpenClaim, id string) error {
+	m := a.browserMgr
+	m.Mutex.Lock()
+	defer m.Mutex.Unlock()
+	p := m.Profiles[id]
+	if p == nil || p.ProfileId != id || !p.Running || p.ProfileName != claim.Email {
+		return errOutlookTarget
+	}
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return a.withOutlookHandoffLocked(ctx, p, m.ProfileExtensionLoadPaths(p), false, func(page gptSessionCall, objectID, profileDir, dir string) error {
+		const ready = `async function () {
+			const {waitForOutlookLoginWorker} = await import(chrome.runtime.getURL('login.js'))
+			return await waitForOutlookLoginWorker() === true
+		}`
+		if !callExtensionHandoff(page, objectID, ready, []map[string]any{}) {
+			return errOutlookWorker
+		}
+		input := map[string]any{"profile_id": id, "record_id": claim.RecordID, "email": claim.Email}
+		var response struct {
+			RecordID int64  `json:"record_id"`
+			Email    string `json:"outlook_email"`
+			Password string `json:"password"`
+		}
+		if err := device.Post(ctx, path+"outlook-credentials", input, &response); err != nil {
+			return errOutlookCredentialRequest
+		}
+		c := keypouch.LocalOutlookCredential{Site: site, RecordID: response.RecordID, RecordEmail: claim.Email, Email: response.Email, Password: response.Password}
+		if c.RecordID != claim.RecordID || c.Validate() != nil {
+			return errOutlookCredential
+		}
+		if err := keypouch.SaveLocalOutlookCredential(a.appRoot, id, c); err != nil {
+			return errOutlookVault
+		}
+		return stageOutlookCredential(page, objectID, profileDir, dir, &c)
+	})
+}
+
+// Called under the manager lock before renaming or refreshing a bound record.
+// Retire the live slot first so a retained Chromium cannot use a removed
+// assignment. A failed database rename can restore the preceding snapshot.
+func (a *App) retireKeyPouchOutlookLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim, refresh bool) (func() error, error) {
+	old, err := keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
+	if err != nil {
+		return nil, err
+	}
+	if old != nil {
+		if old.Site != site || old.RecordID != claim.RecordID {
+			return nil, errOutlookTarget
+		}
+		if old.RecordEmail == claim.Email && !refresh {
+			return nil, nil
+		}
+	}
+	dir := a.browserMgr.ResolveUserDataDir(p)
+	extension, err := outlookSessionExtension(dir)
+	if err != nil || old == nil && extension == "" {
+		return nil, err
+	}
+	if !a.uniqueGPTProfileDirLocked(p) {
+		return nil, errOutlookTarget
+	}
+	candidate := *p
+	candidate.DebugPort = 0
+	restore := func() error {
+		if err := keypouch.SaveLocalOutlookCredential(a.appRoot, p.ProfileId, *old); err != nil {
+			return err
+		}
+		if candidate.DebugPort == 0 || candidate.ProfileName != old.RecordEmail {
+			return nil
+		}
+		return a.publishOutlookCredentialLocked(context.WithoutCancel(ctx), &candidate, []string{extension}, old)
+	}
+	if extension != "" {
+		port, err := a.keyPouchCredentialSessionPortLocked(ctx, p, dir, errOutlookSessionRecovery)
+		if err != nil {
+			return nil, err
+		}
+		candidate.DebugPort = port
+		if port != 0 {
+			if err := a.publishOutlookCredentialLocked(ctx, &candidate, []string{extension}, nil); err != nil {
+				// The key may already be gone even though the storage reply or
+				// marker unlink failed. A failed rename keeps the old account.
+				var markerErr *os.PathError
+				if old != nil && old.RecordEmail != claim.Email && (errors.Is(err, errOutlookSession) || errors.As(err, &markerErr)) {
+					err = errors.Join(err, restore())
+				}
+				return nil, err
+			}
+		} else if err := forgetOutlookSessionExtension(dir); err != nil {
+			return nil, err
+		}
+	}
+	if old == nil {
+		return nil, nil
+	}
+	if err := keypouch.RemoveLocalOutlookCredential(a.appRoot, p.ProfileId); err != nil {
+		return nil, errors.Join(err, restore())
+	}
+	return restore, nil
 }

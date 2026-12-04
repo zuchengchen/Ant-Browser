@@ -74,6 +74,7 @@ type retainedGPTDebug struct {
 	port           int
 	tabs           atomic.Int32
 	closed         atomic.Int32
+	activated      atomic.Int32
 	clears         atomic.Int32
 	writes         atomic.Int32
 	wrongDir       atomic.Bool
@@ -90,7 +91,11 @@ type receivedGPTRequest struct {
 
 func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedGPTDebug {
 	t.Helper()
-	const extensionID = "abcdefghijklmnopabcdefghijklmnop"
+	return testRetainedCredentialDebug(t, profileDir, extension, "abcdefghijklmnopabcdefghijklmnop")
+}
+
+func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionID string) *retainedGPTDebug {
+	t.Helper()
 	probe := &retainedGPTDebug{requested: make(chan receivedGPTRequest, 4)}
 	probe.hasSession.Store(true)
 	upgrader := websocket.Upgrader{}
@@ -124,6 +129,8 @@ func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedG
 				result["targetId"] = "handoff-test"
 			case "Target.closeTarget":
 				probe.closed.Add(1)
+			case "Target.activateTarget":
+				probe.activated.Add(1)
 			case cdpMethodExtensionsGet:
 				result["extensions"] = []map[string]any{{"id": extensionID, "path": extension}}
 			case "Runtime.evaluate":
@@ -143,6 +150,21 @@ func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedG
 				switch {
 				case cmd.Params["objectId"] != "verified-storage":
 					t.Error("write to an unverified storage object")
+				case extensionID == browser.OutlookLoginExtensionID && len(args) == 0 && strings.Contains(f, "remove('antOutlookLogin')"):
+					probe.hasSession.Store(false)
+					probe.clears.Add(1)
+					if probe.loseClearReply.Swap(false) {
+						return
+					}
+				case extensionID == browser.OutlookLoginExtensionID && len(args) == 2 && strings.Contains(f, "stageOutlookLogin"):
+					if previous, err := outlookSessionExtension(profileDir); err != nil || previous != extension {
+						t.Error("Outlook delivery started before persisting the recovery marker")
+					}
+					probe.hasSession.Store(true)
+					arg, _ := args[0].(map[string]any)
+					email, _ := arg["value"].(string)
+					probe.email.Store(email)
+					probe.writes.Add(1)
 				case len(args) == 0 && strings.Contains(f, "remove('antLocalGPT')"):
 					probe.hasSession.Store(false)
 					probe.email.Store("")

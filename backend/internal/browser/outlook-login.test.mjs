@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-const { outlookSelectorURL, startOutlookLogin, waitForOutlookLoginWorker } = await import(new URL('login.js', assets))
+const { outlookSelectorURL, stageOutlookLogin, waitForOutlookLoginWorker } = await import(new URL('login.js', assets))
 const { outlookSignInPage } = await import(new URL('sign-in-page.js', assets))
 const extensionOrigin = 'chrome-extension://mecapnmjhdjjejihnodlphneknhhenka'
 const handoff = extensionOrigin + '/handoff.html'
@@ -17,7 +17,6 @@ const consumerAuthorize = 'https://login.live.com/oauth20_authorize.srf?redirect
   encodeURIComponent(outlookMail)
 const email = 'mailbox@outlook.example.test'
 const password = 'synthetic ---- password '
-const ticket = 'A'.repeat(32)
 const openedTab = 27
 const windowId = 23
 const activeRect = { width: 160, height: 26, top: 10, bottom: 36, left: 10, right: 170 }
@@ -183,8 +182,10 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
     },
     storage: {
       session: {
-        async get() { return { ...session } },
-        async remove(keys) { for (const key of keys) delete session[key] },
+        async get(key) {
+          assert.equal(key, 'antOutlookLogin')
+          return Object.hasOwn(session, key) ? { [key]: session[key] } : {}
+        },
         async set(values) { Object.assign(session, values) },
       },
     },
@@ -220,9 +221,11 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
       },
     },
   }
-  const previous = { chrome: globalThis.chrome, location: globalThis.location, self: globalThis.self }
+  const previous = { chrome: globalThis.chrome, location: globalThis.location, window: globalThis.window, self: globalThis.self }
   globalThis.chrome = api
   globalThis.location = new URL(handoff)
+  globalThis.window = {}
+  globalThis.window.top = globalThis.window
   globalThis.self = {
     addEventListener(type, listener) {
       assert.equal(type, 'install')
@@ -250,13 +253,18 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
     await activation
     return skippedWaiting
   }
-  return { click, opened, injections, status, session, send, sender, loadWorker, installWorker }
+  return { click: details => click(details), opened, injections, status, session, send, sender, loadWorker, installWorker }
 }
 
-test('the Outlook action opens the account selector in the clicked window', async t => {
+test('the Outlook action opens the selector in the clicked window without valid staged credentials', async t => {
   const browser = await chromiumFixture(t)
-  browser.click({ windowId })
-  assert.deepEqual(browser.opened, [{ windowId, url: outlookSelectorURL }])
+  await browser.click({ windowId })
+  browser.session.antOutlookLogin = { email, password: ' ' }
+  await browser.click({ windowId: windowId + 1 })
+  assert.deepEqual(browser.opened, [
+    { windowId, url: outlookSelectorURL },
+    { windowId: windowId + 1, url: outlookSelectorURL },
+  ])
   assert.deepEqual(browser.injections, [])
 })
 
@@ -305,32 +313,31 @@ test('a worker that never responds stays unavailable after bounded probes', { ti
   assert.deepEqual(browser.session, {})
 })
 
-test('a handoff in an existing window submits the correct email and password once across retries', { timeout: 5000 }, async t => {
+test('a staged account waits for a toolbar click and deduplicates concurrent clicks', { timeout: 5000 }, async t => {
   const usernamePage = signInDocument('email')
   const passwordPage = signInDocument('password', { url: microsoftLogin, formEmail: email })
   const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
-  const results = await Promise.all([
-    startOutlookLogin(ticket, email, password),
-    startOutlookLogin(ticket, email, password),
-  ])
-  assert.deepEqual(results, [true, true])
-  assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
+  assert.equal(await stageOutlookLogin('  ' + email + '  ', password), true)
+  assert.deepEqual(browser.opened, [])
+  assert.deepEqual(browser.injections, [])
+  assert.deepEqual(browser.session, { antOutlookLogin: { email, password } })
   await browser.loadWorker()
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  await Promise.all([browser.click({ windowId }), browser.click({ windowId }), browser.click({ windowId: windowId + 1 })])
+  assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
   assert.deepEqual(browser.opened, [{ windowId, url: outlookSelectorURL }])
   assert.deepEqual(usernamePage.submitted, [{ kind: 'email', value: email, events: ['input', 'change'] }])
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
   assert.deepEqual(browser.injections.filter(job => job.args.includes(password)).map(job => job.target),
     [{ tabId: openedTab, documentIds: ['document-1'] }])
-  assert.deepEqual(Object.keys(browser.session), ['outlook-open:' + ticket])
-  assert.ok(Number.isFinite(browser.session['outlook-open:' + ticket]))
+  assert.deepEqual(browser.session, { antOutlookLogin: { email, password } })
 })
 
 test('a consumer account password form is also supported after the email step', { timeout: 5000 }, async t => {
   const usernamePage = signInDocument('email')
   const passwordPage = signInDocument('password', { url: 'https://login.live.com/login.srf', formEmail: email })
   const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.equal((await browser.status).text, '')
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
 })
@@ -346,7 +353,8 @@ test('modern consumer authorization submits the bound password once with the but
   assert.equal(passwordPage.run(outlookSignInPage, ['password', email]), 'password')
   assert.equal(passwordPage.passwordWasWritten, false)
   const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
   assert.deepEqual(usernamePage.submitted, [{ kind: 'email', value: email, events: ['input', 'change'] }])
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
@@ -388,7 +396,8 @@ test('a different account at the password step keeps the page and gets no passwo
   const usernamePage = signInDocument('email')
   const passwordPage = signInDocument('password', { identity: 'other@example.test' })
   const browser = await chromiumFixture(t, [usernamePage, passwordPage])
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.deepEqual(await browser.status, { title: '请在当前页面继续 Outlook 登录', text: '!' })
   assert.equal(usernamePage.submitted.length, 1)
   assert.deepEqual(passwordPage.submitted, [])
@@ -399,7 +408,8 @@ test('a password document replaced after probing is never retried', { timeout: 5
   const usernamePage = signInDocument('email')
   const passwordPage = signInDocument('password')
   const browser = await chromiumFixture(t, [usernamePage, passwordPage], { replaceDocument: true })
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.equal((await browser.status).text, '!')
   assert.equal(usernamePage.submitted.length, 1)
   assert.deepEqual(passwordPage.submitted, [])
@@ -407,10 +417,13 @@ test('a password document replaced after probing is never retried', { timeout: 5
     [{ tabId: openedTab, documentIds: ['document-1'] }])
 })
 
-test('a lookalike origin gets no injection', { timeout: 5000 }, async t => {
+test('a lookalike origin gets no injection and a later toolbar click can retry', { timeout: 5000 }, async t => {
   const browser = await chromiumFixture(t, [{ url: 'https://login.microsoftonline.com.example.test/common/login' }])
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.equal((await browser.status).text, '!')
+  await browser.click({ windowId })
+  assert.equal(browser.opened.length, 2)
   assert.deepEqual(browser.injections, [])
 })
 
@@ -454,7 +467,8 @@ test('Microsoft Add email and other security verification remain in the current 
   const usernamePage = signInDocument('email')
   const passwordPage = signInDocument('password')
   const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: 'https://account.live.com/proofs/Add' }])
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.deepEqual(await browser.status, { title: '请在当前页面继续 Outlook 登录', text: '!' })
   assert.equal(browser.opened.length, 1)
   assert.equal(passwordPage.submitted.length, 1)
@@ -470,21 +484,32 @@ test('password rejection stops after one submission and differs from a handoff',
   const passwordPage = signInDocument('password')
   const error = signInDocument('error')
   const browser = await chromiumFixture(t, [usernamePage, passwordPage, error])
-  assert.equal(await startOutlookLogin(ticket, email, password), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  await browser.click({ windowId })
   assert.deepEqual(await browser.status, { title: 'Outlook 登录失败，请查看微软页面的提示', text: '!' })
   assert.equal(passwordPage.submitted.length, 1)
   assert.deepEqual(error.submitted, [])
 })
 
-test('the handoff message is accepted only from the extension handoff page', async t => {
+test('only the top-level handoff page can stage one account and a runtime message cannot start it', async t => {
   const browser = await chromiumFixture(t)
-  const request = { type: 'start-outlook-login', ticket, email, password }
-  assert.equal(await browser.send(request, { ...browser.sender, url: outlookMail }), undefined)
-  assert.equal(await browser.send(request, { ...browser.sender, frameId: 1 }), undefined)
-  assert.equal(await browser.send({ ...request, ticket: '' }, browser.sender), false)
+  const request = { type: 'start-outlook-login', ticket: 'A'.repeat(32), email, password }
+  assert.equal(await browser.send(request, browser.sender), undefined)
+  assert.deepEqual(browser.session, {})
   globalThis.location = new URL(outlookMail)
-  assert.equal(await startOutlookLogin(ticket, email, password), false)
+  assert.equal(await stageOutlookLogin(email, password), false)
+  globalThis.location = new URL(handoff)
+  globalThis.window.top = {}
+  assert.equal(await stageOutlookLogin(email, password), false)
+  globalThis.window.top = globalThis.window
+  assert.equal(await stageOutlookLogin('invalid account', password), false)
+  assert.equal(await stageOutlookLogin(email, '  '), false)
+  assert.deepEqual(browser.session, {})
+  assert.equal(await stageOutlookLogin('previous@example.test', 'previous password'), true)
+  assert.equal(await stageOutlookLogin(email, password), true)
+  assert.deepEqual(browser.session, { antOutlookLogin: { email, password } })
   assert.deepEqual(browser.opened, [])
+  assert.deepEqual(browser.injections, [])
 })
 
 test('manifest host permissions are limited to the Outlook and Microsoft sign-in origins', () => {

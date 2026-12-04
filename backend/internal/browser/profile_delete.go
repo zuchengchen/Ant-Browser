@@ -239,7 +239,10 @@ func (m *Manager) deleteProfileRelatedDataLocked(log *logger.Logger, profile *Pr
 		}
 	}
 	if firstErr == nil && m.AppRoot != "" {
-		firstErr = keypouch.RemoveLocalGPTCredential(m.AppRoot, profile.ProfileId)
+		firstErr = errors.Join(
+			keypouch.RemoveLocalGPTCredential(m.AppRoot, profile.ProfileId),
+			keypouch.RemoveLocalOutlookCredential(m.AppRoot, profile.ProfileId),
+		)
 	}
 	return firstErr
 }
