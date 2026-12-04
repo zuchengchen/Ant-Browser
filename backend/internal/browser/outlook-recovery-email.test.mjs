@@ -83,47 +83,113 @@ async function browserFixture(t) {
   let pageURL
   let html
   let interceptionError
+  let extensionOrigin
+  const contentWorlds = new Map()
   const unexpected = []
   const send = devTools(browser, event => {
+    if (event.method === 'Runtime.executionContextCreated') {
+      const context = event.params.context
+      if (context.origin === extensionOrigin && context.auxData?.type === 'isolated') {
+        contentWorlds.set(event.sessionId, context.id)
+      }
+      return
+    }
     if (event.method !== 'Fetch.requestPaused') return
     const { requestId, request } = event.params
     const document = event.params.resourceType === 'Document' && request.method === 'GET' && request.url === pageURL
+    if (document) pageURL = undefined
     const favicon = new URL(request.url).pathname === '/favicon.ico'
     if (!document && !favicon) unexpected.push([request.method, request.url])
     void send('Fetch.fulfillRequest', {
       requestId, responseCode: document ? 200 : favicon ? 204 : 403,
-      responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+      responseHeaders: [
+        { name: 'Content-Type', value: 'text/html; charset=utf-8' },
+        { name: 'Cache-Control', value: 'no-store' },
+      ],
       body: document ? Buffer.from(html).toString('base64') : '',
     }, event.sessionId).catch(error => { interceptionError = error })
   })
   await send('Fetch.enable', { patterns: [{ urlPattern: 'https://*/*' }] })
   const { id } = await send('Extensions.loadUnpacked', { path: fileURLToPath(assets) })
-  const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
-  const evaluate = async expression => {
+  extensionOrigin = 'chrome-extension://' + id
+  async function newTab() {
+    const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
+    const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
+    return { targetId, sessionId }
+  }
+  const settingsTab = await newTab()
+  const pages = []
+  const evaluate = async (expression, tab = pages.at(-1), contextId) => {
     if (interceptionError) throw interceptionError
-    const result = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }, sessionId)
+    const result = await send('Runtime.evaluate', { expression, contextId, awaitPromise: true, returnByValue: true }, tab.sessionId)
     if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text)
     return result.result.value
   }
-  async function navigate(url) {
-    await send('Page.navigate', { url }, sessionId)
-    await until(() => evaluate('location.href === ' + JSON.stringify(url) + " && document.readyState === 'complete'"),
-      'Test page did not finish loading')
+  async function navigate(url, tab) {
+    await evaluate('window.previousTestDocument = true', tab)
+    await send('Page.navigate', { url }, tab.sessionId)
+    await until(() => evaluate('location.href === ' + JSON.stringify(url) +
+      " && document.readyState === 'complete' && !window.previousTestDocument", tab), 'Test page did not finish loading')
   }
+  const activate = tab => send('Target.activateTarget', { targetId: tab.targetId })
+  async function newPage() {
+    const page = await newTab()
+    pages.push(page)
+    await activate(page)
+    return page
+  }
+  async function openSettings() {
+    await activate(settingsTab)
+    await navigate(extensionOrigin + '/options.html', settingsTab)
+    await until(() => evaluate("!document.querySelector('#controls').disabled", settingsTab), 'Options did not load')
+  }
+  async function click(selector, tab = pages.at(-1)) {
+    const point = await evaluate(`(() => {
+      const rect = document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    })()`, tab)
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await send('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 }, tab.sessionId)
+    }
+  }
+  await openSettings()
+  const saveSettings = settings => evaluate('chrome.storage.local.set(' + JSON.stringify(settings) + ')', settingsTab)
   return {
     evaluate,
     unexpected,
-    async configure(address) {
-      await navigate('chrome-extension://' + id + '/options.html')
-      if (address === undefined) await evaluate("chrome.storage.local.remove('recoveryEmail')")
-      else await evaluate('chrome.storage.local.set(' + JSON.stringify({ recoveryEmail: address }) + ')')
+    saveSettings,
+    settingsTab,
+    openSettings,
+    click,
+    activate,
+    newPage,
+    input: (method, params) => send('Input.' + method, params, pages.at(-1).sessionId),
+    async watchCodeReads(tab = pages.at(-1)) {
+      await send('Runtime.enable', {}, tab.sessionId)
+      await until(() => contentWorlds.has(tab.sessionId), 'Recovery content script context did not load')
+      const inExtension = expression => evaluate(expression, tab, contentWorlds.get(tab.sessionId))
+      // Page scripts and extension scripts have separate prototypes. Count only extension reads.
+      await inExtension(`(() => {
+        window.verificationValueReads = 0
+        const descriptor = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')
+        Object.defineProperty(HTMLInputElement.prototype, 'value', { ...descriptor, get() {
+          if (this.autocomplete === 'one-time-code') window.verificationValueReads++
+          return descriptor.get.call(this)
+        } })
+      })()`)
+      return () => inExtension('window.verificationValueReads')
     },
-    async show(url, markup) {
+    async configure(address, autoClickRecoveryNext) {
+      for (const tab of pages.splice(0)) await send('Target.closeTarget', { targetId: tab.targetId })
+      await evaluate("chrome.storage.local.remove(['recoveryEmail', 'autoClickRecoveryNext'])", settingsTab)
+      await saveSettings({ recoveryEmail: address, autoClickRecoveryNext })
+      return newPage()
+    },
+    async show(url, markup, tab = pages.at(-1)) {
       pageURL = url
       html = markup
-      await navigate(url)
-      await until(() => evaluate('Array.isArray(window.events)'), 'Synthetic form did not load')
+      await navigate(url, tab)
+      await until(() => evaluate('Array.isArray(window.events)', tab), 'Synthetic form did not load')
     },
   }
 }
@@ -136,29 +202,42 @@ const invitation = `
     <button type="submit" data-testid="primaryButton">Add email</button>
   </form>`
 
-function addressForm(value = '') {
-  return `<form>
+const nextButton = (attributes = '') => `<button type="submit" data-testid="primaryButton" ${attributes}>Next</button>`
+
+function addressForm(value = '', actions = nextButton()) {
+  return `<form id="recovery-form">
     <h1 data-testid="title">Add an email address</h1>
     <label for="floatingLabelInput17">Email</label>
     <input id="floatingLabelInput17" type="text" value="${value}">
     <button type="button">Back</button>
-    <button type="submit" data-testid="primaryButton">Next</button>
+    ${actions}
   </form>`
 }
 
-function fixtureHTML(initial, { delayed = false } = {}) {
+const challenge = `<form><h1 data-testid="title">Enter code</h1>
+  <label for="code">Verification code</label><input id="code" type="text" autocomplete="one-time-code">
+  ${nextButton()}</form>`
+
+function fixtureHTML(initial, { delayed = false, afterSubmit } = {}) {
   return `<!doctype html><html lang="en"><meta charset="utf-8">
     <main>${delayed ? '' : initial}</main>
     <script>
       window.events = []
+      window.submittedValues = []
+      window.trustedClicks = []
       document.addEventListener('click', e => {
         const button = e.target.closest('button')
-        if (button) events.push(button.textContent)
+        if (button) {
+          events.push(button.textContent)
+          if (e.isTrusted) trustedClicks.push(button.textContent)
+        }
       })
       document.addEventListener('submit', e => {
         e.preventDefault()
         if (e.target.dataset.testid !== 'messagePageViewForm') {
           events.push('submitted address')
+          submittedValues.push(e.target.querySelector('input')?.value ?? null)
+          ${afterSubmit === undefined ? '' : `document.querySelector('main').innerHTML = ${JSON.stringify(afterSubmit)}`}
           return
         }
         const main = document.querySelector('main')
@@ -177,16 +256,16 @@ function fixtureHTML(initial, { delayed = false } = {}) {
 const browserAvailable = spawnSync(chromeBinary, ['--version'], { stdio: 'ignore', timeout: 5000 }).status === 0
 test('the installed Outlook extension handles the recovery email interrupt', {
   skip: browserAvailable ? false : 'Set ANT_OUTLOOK_TEST_CHROME or CHROMIUM_BIN to Chromium with CDP extension support',
-  timeout: 30_000,
+  timeout: 45_000,
 }, async t => {
   const browser = await browserFixture(t)
-  const fieldValue = () => browser.evaluate("document.querySelector('main input')?.value")
-  const events = () => browser.evaluate('window.events')
-  // Drain the observer after another DOM change. None of the tests clicks Next.
-  const settle = () => browser.evaluate(`new Promise(resolve => {
+  const fieldValue = tab => browser.evaluate("document.querySelector('main input')?.value", tab)
+  const events = tab => browser.evaluate('window.events', tab)
+  // Exercise the observer once more after either automation or a user action.
+  const settle = tab => browser.evaluate(`new Promise(resolve => {
     document.querySelector('main').append(document.createElement('span'))
     setTimeout(resolve, 120)
-  })`)
+  })`, tab)
 
   await t.test('clicks Add email once, waits for the text field, and fills it without submitting', async () => {
     await browser.configure(email)
@@ -209,9 +288,6 @@ test('the installed Outlook extension handles the recovery email interrupt', {
   })
 
   const typed = 'typed-by-user@example.test'
-  const challenge = `<form><h1 data-testid="title">Enter code</h1>
-    <label for="code">Verification code</label><input id="code" type="text" autocomplete="one-time-code">
-    <button data-testid="primaryButton" type="submit">Next</button></form>`
   for (const [reason, configured, url, initial, originalValue] of [
     ['unconfigured profile', undefined, interrupt, invitation, undefined],
     ['invalid saved address', 'no-at-sign', interrupt, invitation, undefined],
@@ -230,5 +306,297 @@ test('the installed Outlook extension handles the recovery email interrupt', {
       assert.equal(await fieldValue(), originalValue)
     })
   }
-  assert.deepEqual(browser.unexpected, [], 'Recovery autofill must not make a submission or leave the fixture')
+
+  const filled = ['input:' + email, 'change:' + email]
+  const submitted = [...filled, 'Next', 'submitted address']
+  const primary = "document.querySelector('main button[data-testid=\"primaryButton\"]')"
+  const pending = addressForm('', nextButton('disabled'))
+  const waitForFill = tab => until(async () => (await fieldValue(tab)) === email, 'The address field stayed empty')
+  const waitForSubmit = tab => until(async () => (await events(tab)).includes('submitted address'), 'Next was not submitted')
+  async function showRecoveryPage(markup, setting = true) {
+    await browser.configure(email, setting)
+    await browser.show(interrupt, fixtureHTML(markup))
+  }
+
+  await t.test('opt-in clicks Next after input and change once per recovery flow', async () => {
+    const url = interrupt + '?case=opt-in'
+    const tab = await browser.configure(email, true)
+    await browser.show(url, fixtureHTML(invitation, { delayed: true, afterSubmit: challenge }), tab)
+    await waitForSubmit(tab)
+    await settle(tab)
+    assert.deepEqual(await events(tab), ['Add email', 'opened form', ...submitted])
+    assert.deepEqual(await browser.evaluate('window.submittedValues', tab), [email])
+    assert.equal(await fieldValue(tab), '', 'The verification field should be left for the user')
+
+    await browser.evaluate("document.querySelector('main').innerHTML = " + JSON.stringify(addressForm()), tab)
+    await settle(tab)
+    assert.deepEqual(await events(tab), ['Add email', 'opened form', ...submitted])
+    assert.equal(await fieldValue(tab), '', 'A rerender after submission must stay untouched')
+
+    await browser.show(url, fixtureHTML(addressForm()), tab)
+    await settle(tab)
+    assert.deepEqual(await events(tab), [], 'A new document at the same step must not repeat the submission')
+    assert.equal(await fieldValue(tab), '')
+
+    const newTab = await browser.newPage()
+    await browser.show(url, fixtureHTML(addressForm()), newTab)
+    await waitForSubmit(newTab)
+    await settle(newTab)
+    assert.deepEqual(await events(newTab), submitted)
+    assert.deepEqual(await browser.evaluate('window.submittedValues', newTab), [email])
+  })
+
+  for (const [name, initial, mutation] of [
+    ['enables the disabled Next', pending, primary + '.disabled = false'],
+    ['replaces an aria-disabled Next', addressForm('', nextButton('aria-disabled="true"')),
+      primary + '.outerHTML = ' + JSON.stringify(nextButton('hidden') + nextButton())],
+  ]) {
+    await t.test('submits once when the original address form ' + name, async () => {
+      await showRecoveryPage(initial)
+      await waitForFill()
+      await settle()
+      assert.deepEqual(await events(), filled)
+      await browser.evaluate(mutation)
+      await waitForSubmit()
+      await settle()
+      assert.deepEqual(await events(), submitted)
+      assert.deepEqual(await browser.evaluate('window.submittedValues'), [email])
+    })
+  }
+
+  for (const [name, buttons, outside = ''] of [
+    ['two visible Next buttons', nextButton() + nextButton()],
+    ['a second Next button associated from outside the form', nextButton(), nextButton('form="recovery-form"')],
+    ['a hidden Next button', nextButton('style="visibility:hidden"')],
+    ['a Next button owned by another form', nextButton('form="different"')],
+    ['a cross-origin submission target', nextButton('formaction="https://other.example.test/submit"')],
+    ['a submission targeting a new tab', nextButton('formtarget="_blank"')],
+    ['a non-submit Next button', '<button type="button" data-testid="primaryButton">Next</button>'],
+    ['a Next button without the official marker', '<button type="submit">Next</button>'],
+    ['a different primary action', '<button type="submit" data-testid="primaryButton">Verify</button>'],
+  ]) {
+    await t.test('does not auto-submit with ' + name, async () => {
+      await showRecoveryPage(addressForm('', buttons) + outside + '<form id="different"></form>')
+      await waitForFill()
+      await settle()
+      assert.deepEqual(await events(), filled)
+    })
+  }
+
+  for (const value of [false, 'true']) {
+    await t.test('requires the Boolean opt-in for setting ' + JSON.stringify(value), async () => {
+      await showRecoveryPage(addressForm(), value)
+      await waitForFill()
+      await settle()
+      assert.deepEqual(await events(), filled)
+    })
+  }
+
+  const errorMessage = '<p role="alert">Please use a different email address.</p>'
+  for (const [name, initial, value] of [
+    ['a user-entered address', addressForm(typed), typed],
+    ['an existing address identical to the saved one', addressForm(email), email],
+    ['an address form already showing an error', addressForm('', errorMessage + nextButton()), ''],
+    ['a verification-code screen', challenge, ''],
+  ]) {
+    await t.test('leaves ' + name + ' untouched even after opt-in', async () => {
+      await showRecoveryPage(initial)
+      await settle()
+      assert.deepEqual(await events(), [])
+      assert.equal(await fieldValue(), value)
+    })
+  }
+
+  await t.test('yields to edits even when the user restores the saved address', async () => {
+    await showRecoveryPage(pending)
+    await waitForFill()
+    for (const text of [typed, email]) {
+      await browser.evaluate("document.querySelector('main input').focus(); document.querySelector('main input').select()")
+      await browser.input('insertText', { text })
+      assert.equal(await fieldValue(), text)
+    }
+    await browser.evaluate(primary + '.disabled = false')
+    await settle()
+    assert.deepEqual(await events(), [...filled, 'input:' + typed, 'input:' + email])
+  })
+
+  await t.test('does not send again after a trusted click on Next', async () => {
+    await showRecoveryPage(addressForm('', nextButton('aria-disabled="true"')))
+    await waitForFill()
+    await browser.click('main button[data-testid="primaryButton"]')
+    await waitForSubmit()
+    await browser.evaluate(primary + ".removeAttribute('aria-disabled')")
+    await settle()
+    assert.deepEqual(await browser.evaluate('window.trustedClicks'), ['Next'])
+    assert.deepEqual(await events(), submitted)
+  })
+
+  await t.test('does not send again after the user submits by keyboard', async () => {
+    await showRecoveryPage(pending)
+    await waitForFill()
+    await browser.evaluate(`(() => {
+      const field = document.querySelector('main input')
+      field.focus()
+      field.addEventListener('keydown', event => {
+        if (event.key === 'Enter' && event.isTrusted) {
+          event.preventDefault()
+          field.form.requestSubmit()
+        }
+      })
+    })()`)
+    for (const type of ['keyDown', 'keyUp']) {
+      await browser.input('dispatchKeyEvent', { type, key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
+    }
+    await waitForSubmit()
+    await browser.evaluate(primary + '.disabled = false')
+    await settle()
+    assert.deepEqual(await events(), [...filled, 'submitted address'])
+  })
+
+  await t.test('stops when validation fails while Next is pending', async () => {
+    await showRecoveryPage(pending)
+    await waitForFill()
+    await browser.evaluate(`${primary}.insertAdjacentHTML('beforebegin', ${JSON.stringify(errorMessage)})`)
+    await settle()
+    await browser.evaluate("document.querySelector('[role=alert]').remove(); " + primary + '.disabled = false')
+    await settle()
+    assert.deepEqual(await events(), filled)
+  })
+
+  await t.test('abandons a pending Next when the address-entry screen is replaced', async () => {
+    await showRecoveryPage(pending)
+    await waitForFill()
+    for (const markup of [challenge, addressForm()]) {
+      await browser.evaluate("document.querySelector('main').innerHTML = " + JSON.stringify(markup))
+      await settle()
+      assert.equal(await fieldValue(), '')
+      assert.deepEqual(await events(), filled)
+    }
+  })
+
+  const reuseFieldForCode = `
+    const field = document.querySelector('main input')
+    field.form.querySelector('h1').textContent = 'Enter code'
+    field.labels[0].textContent = 'Verification code'
+    field.autocomplete = 'one-time-code'
+    field.value = 'fixture-code'
+    ${primary}.disabled = false`
+  for (const notify of [false, true]) {
+    await t.test('never reads the address field reused for a code' + (notify ? ' during a framework input event' : ''), async () => {
+      await showRecoveryPage(pending)
+      await waitForFill()
+      const codeReads = await browser.watchCodeReads()
+      await browser.evaluate(`(() => {
+        ${reuseFieldForCode}
+        ${notify ? "field.dispatchEvent(new Event('input', { bubbles: true }))" : ''}
+      })()`)
+      await settle()
+      assert.equal(await codeReads(), 0)
+      assert.equal(await fieldValue(), 'fixture-code')
+      assert.deepEqual(await events(), notify ? [...filled, 'input:fixture-code'] : filled)
+    })
+  }
+  await t.test('stops before change when the address input handler opens verification', async () => {
+    await showRecoveryPage('')
+    const codeReads = await browser.watchCodeReads()
+    await browser.evaluate(`
+      document.addEventListener('input', () => { ${reuseFieldForCode} }, { once: true })
+      document.querySelector('main').innerHTML = ${JSON.stringify(addressForm())}`)
+    await until(async () => (await fieldValue()) === 'fixture-code', 'The fixture should advance on input')
+    await settle()
+    assert.equal(await codeReads(), 0)
+    assert.deepEqual(await events(), ['input:' + email])
+  })
+
+  await t.test('abandons a pending Next when the tab navigates to a different step', async () => {
+    await showRecoveryPage(pending)
+    await waitForFill()
+    await browser.evaluate("history.pushState(null, '', '/proofs/verify'); " + primary + '.disabled = false')
+    await settle()
+    assert.deepEqual(await events(), filled)
+    await browser.evaluate("history.replaceState(null, '', '/interrupt/credentialaction')")
+    await settle()
+    assert.deepEqual(await events(), filled)
+  })
+
+  await t.test('enabling from options sends only after returning to the foreground recovery tab', async () => {
+    const first = await browser.configure(email)
+    await browser.show(interrupt + '?case=first', fixtureHTML(addressForm()), first)
+    await waitForFill(first)
+    const second = await browser.newPage()
+    await browser.show(interrupt + '?case=second', fixtureHTML(addressForm()), second)
+    await waitForFill(second)
+    await browser.openSettings()
+    for (const tab of [first, second]) {
+      await until(() => browser.evaluate('document.hidden', tab), 'Recovery tab should be in the background')
+    }
+    const inOptions = expression => browser.evaluate(expression, browser.settingsTab)
+    assert.equal(await inOptions("document.querySelector('#email').value"), email)
+    assert.equal(await inOptions("document.querySelector('#auto-next').checked"), false)
+    await browser.click('#auto-next', browser.settingsTab)
+    await browser.click('#save', browser.settingsTab)
+    await until(() => inOptions("chrome.storage.local.get('autoClickRecoveryNext').then(s => s.autoClickRecoveryNext === true)"),
+      'Options did not persist opt-in')
+    for (const tab of [first, second]) {
+      await settle(tab)
+      assert.deepEqual(await events(tab), filled)
+    }
+    await browser.openSettings()
+    assert.equal(await inOptions("document.querySelector('#auto-next').checked"), true)
+    await browser.activate(second)
+    await waitForSubmit(second)
+    await settle(first)
+    assert.deepEqual(await events(first), filled)
+    assert.deepEqual(await events(second), submitted)
+  })
+
+  await t.test('preconfigured opt-in waits for a background address tab to be selected', async () => {
+    const tab = await browser.configure(email, true)
+    await browser.show(interrupt, fixtureHTML(pending), tab)
+    await waitForFill(tab)
+    await settle(tab)
+    await browser.newPage()
+    await until(() => browser.evaluate('document.hidden', tab), 'Recovery tab should be in the background')
+    await browser.evaluate(primary + '.disabled = false', tab)
+    await settle(tab)
+    assert.deepEqual(await events(tab), filled)
+    await browser.activate(tab)
+    await waitForSubmit(tab)
+    assert.deepEqual(await events(tab), submitted)
+  })
+
+  await t.test('clears the saved address from options after opt-in', async () => {
+    await browser.configure(email, true)
+    await browser.openSettings()
+    await browser.evaluate(`(() => {
+      const field = document.querySelector('#email')
+      field.value = ''
+      field.dispatchEvent(new Event('input', { bubbles: true }))
+    })()`, browser.settingsTab)
+    await browser.click('#save', browser.settingsTab)
+    await until(() => browser.evaluate("chrome.storage.local.get('recoveryEmail').then(s => !('recoveryEmail' in s))",
+      browser.settingsTab), 'Options did not remove the saved address')
+    const tab = await browser.newPage()
+    await browser.show(interrupt, fixtureHTML(addressForm()), tab)
+    await settle(tab)
+    assert.equal(await fieldValue(tab), '')
+    assert.deepEqual(await events(tab), [])
+  })
+
+  for (const [name, settings] of [
+    ['disabling the option', { autoClickRecoveryNext: false }],
+    ['changing the saved address', { recoveryEmail: typed }],
+  ]) {
+    await t.test(name + ' prevents a pending Next', async () => {
+      await showRecoveryPage(pending)
+      await waitForFill()
+      await browser.saveSettings(settings)
+      await settle()
+      await browser.evaluate(primary + '.disabled = false')
+      await settle()
+      assert.deepEqual(await events(), filled)
+      assert.equal(await fieldValue(), email)
+    })
+  }
+  assert.deepEqual(browser.unexpected, [], 'The extension must not trigger extra network requests or navigation')
 })

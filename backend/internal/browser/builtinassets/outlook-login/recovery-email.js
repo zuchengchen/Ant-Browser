@@ -4,16 +4,28 @@
     location.pathname === '/interrupt/credentialaction'
   if (!onRecoveryPage()) return
 
-  const { recoveryEmail } = await chrome.storage.local.get('recoveryEmail')
-  const address = typeof recoveryEmail === 'string' ? recoveryEmail.trim() : ''
+  // This top-level tab is one Outlook login attempt. A full-page retry must also yield to the user.
+  const handledKey = 'antBrowser.outlookRecoveryHandled'
+  try {
+    if (sessionStorage.getItem(handledKey) === '1') return
+  } catch { /* Filling the address can still work when the site cannot store a submit marker. */ }
+
+  const settingsKeys = ['recoveryEmail', 'autoClickRecoveryNext']
+  const settings = {}
   const validator = document.createElement('input')
   validator.type = 'email'
-  validator.value = address
-  if (!address || address.length > 254 || validator.value !== address || !validator.validity.valid) return
-
   const addEmail = /^(?:add (?:an )?e-?mail(?: address)?|添加(?:电子邮件|電子郵件|(?:电子)?邮箱|(?:電子)?郵箱|電郵)(?:地址)?)$/i
   const emailLabel = /^(?:e-?mail(?: address)?|(?:电子邮件|電子郵件|(?:电子)?邮箱|(?:電子)?郵箱|電郵)(?:地址)?)$/i
-  let clicked = false
+  const nextLabel = /^(?:next|下一步)$/i
+  const invitation = 'form[data-testid="messagePageViewForm"]'
+  const headingSelector = 'h1[data-testid="title"]'
+  const listeners = new AbortController()
+  const fillEvents = new WeakSet()
+  let settingsReady = false
+  let address = ''
+  let opened = false
+  let filled = null
+  let renderFrame = 0
 
   function visible(element) {
     if (element.closest('[hidden], [inert], [aria-hidden="true"]') ||
@@ -24,51 +36,164 @@
 
   function stop() {
     observer.disconnect()
-    document.removeEventListener('animationend', advance, true)
-    document.removeEventListener('transitionend', advance, true)
+    listeners.abort()
+    cancelAnimationFrame(renderFrame)
+    if (chrome.runtime?.id) chrome.storage.onChanged.removeListener(settingsChanged)
   }
 
-  function advance() {
-    if (!onRecoveryPage()) return stop()
-    const headings = [...document.querySelectorAll('h1[data-testid="title"]')].filter(visible)
+  function handOff() {
+    stop()
+    try {
+      if (sessionStorage.getItem(handledKey) === '1') return false
+      sessionStorage.setItem(handledKey, '1')
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  function primaryButton(form, caption) {
+    const buttons = [...document.querySelectorAll('[data-testid="primaryButton"]')]
+      .filter(node => (node.form === form || form.contains(node)) && visible(node))
+    if (buttons.length !== 1) return
+    const [button] = buttons
+    if (button instanceof HTMLButtonElement && button.form === form && form.contains(button) &&
+        !button.matches(':disabled') && !button.closest('[aria-disabled="true"]') &&
+        caption.test(button.innerText.trim())) return button
+  }
+
+  function currentPrompt() {
+    const headings = [...document.querySelectorAll(headingSelector)].filter(visible)
     if (headings.length !== 1) return
     const [heading] = headings
     const form = heading.closest('form')
     if (!form) return
-    if ([...form.querySelectorAll('[role="alert"]')].some(node => visible(node) && node.textContent.trim())) return stop()
     const editable = 'input:not([type="submit"]):not([type="button"]), textarea, select, [contenteditable="true"]'
     const fields = [...form.querySelectorAll(editable)].filter(visible)
-
-    if (form.matches('[data-testid="messagePageViewForm"]')) {
-      if (clicked || fields.length) return
-      const buttons = [...form.querySelectorAll('button[data-testid="primaryButton"]')].filter(visible)
-      if (buttons.length !== 1) return
-      const [button] = buttons
-      if (button.form !== form || button.matches(':disabled') || button.getAttribute('aria-disabled') === 'true' ||
-          !addEmail.test(button.innerText.trim())) return
-      // This button opens the address-entry view. Its confirmation button belongs to a different form.
-      clicked = true
-      button.click()
+    if (form.matches(invitation)) {
+      if (!fields.length) return { form }
       return
     }
-
     if (!addEmail.test(heading.innerText.trim()) || fields.length !== 1) return
     const [field] = fields
     if (!(field instanceof HTMLInputElement) || field.form !== form || !['text', 'email'].includes(field.type) ||
-        !['', 'on', 'off', 'email'].includes(field.autocomplete) || field.matches(':disabled') || field.readOnly ||
-        ![...field.labels].some(label => emailLabel.test(label.innerText.trim()))) return
-    stop()
-    if (field.value || field.getAttribute('aria-invalid') === 'true') return
-    // Use the native setter so Microsoft's controlled input receives the edit like a typed address.
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, address)
-    field.dispatchEvent(new Event('input', { bubbles: true, composed: true }))
-    field.dispatchEvent(new Event('change', { bubbles: true }))
+        !['', 'on', 'off', 'email'].includes(field.autocomplete)) return
+    if ([...field.labels].some(label => form.contains(label) && visible(label) && emailLabel.test(label.innerText.trim()))) {
+      return { form, field }
+    }
+  }
+
+  function hasError(field) {
+    function visibleMessage(node) {
+      return node && visible(node) && ((node.innerText ?? node.textContent).trim() || node.getAttribute('aria-label')?.trim())
+    }
+    if ([...document.querySelectorAll('[role="alert"]')].some(visibleMessage)) return true
+    const errorIds = (field?.getAttribute('aria-errormessage') || '').split(/\s+/)
+    return field?.getAttribute('aria-invalid') === 'true' || errorIds.some(id => id && visibleMessage(document.getElementById(id)))
+  }
+
+  function notifyEdit(field, type) {
+    const event = new Event(type, { bubbles: true, composed: type === 'input' })
+    fillEvents.add(event)
+    field.dispatchEvent(event)
+  }
+
+  function advance() {
+    if (listeners.signal.aborted) return
+    if (!chrome.runtime?.id || !onRecoveryPage()) return stop()
+    const prompt = address && currentPrompt()
+    // React can reuse an input for a code challenge. Confirm its purpose before reading its value.
+    if (filled && (prompt?.form !== filled.form || prompt?.field !== filled.field || address !== filled.address)) return handOff()
+    if (!prompt) return
+    const { form, field } = prompt
+    if (hasError(field)) return handOff()
+    if (!field) {
+      const button = primaryButton(form, addEmail)
+      if (!opened && button) {
+        opened = true
+        button.click()
+      }
+      return
+    }
+    if (field.matches(':disabled') || field.readOnly || field.closest('[aria-disabled="true"]')) return
+    if (!filled) {
+      if (field.value) return handOff()
+      filled = { field, form, address, rendered: false }
+      // React needs the native setter and input events before it can enable or replace Next.
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, address)
+      notifyEdit(field, 'input')
+      if (listeners.signal.aborted) return
+      const afterInput = onRecoveryPage() && currentPrompt()
+      if (afterInput?.form !== form || afterInput?.field !== field || hasError(field) || field.value !== address) return handOff()
+      notifyEdit(field, 'change')
+      if (listeners.signal.aborted) return
+      renderFrame = requestAnimationFrame(() => {
+        filled.rendered = true
+        advance()
+      })
+      return
+    }
+    if (field.value !== filled.address) return handOff()
+    // An options save or a browser restart can wake several tabs. Only the active form sends its address.
+    if (settings.autoClickRecoveryNext !== true || !filled.rendered || document.hidden || !document.hasFocus() ||
+        !field.validity.valid) return
+    const button = primaryButton(form, nextLabel)
+    if (!button?.matches('[type="submit"]')) return
+    const target = button.getAttribute('formtarget') ?? form.getAttribute('target') ?? document.querySelector('base[target]')?.target
+    const action = button.hasAttribute('formaction') ? button.formAction : form.action
+    if ((target && !['_top', '_self'].includes(target.toLowerCase())) || !action.startsWith(location.origin + '/')) return
+    if (handOff()) button.click()
+  }
+
+  function userAction(event) {
+    if (fillEvents.has(event)) return
+    let form = event.target.form
+    if (event.type === 'click') {
+      form = event.target.closest?.('button, input[type="submit"], input[type="image"]')?.form
+    } else if (event.type === 'submit') {
+      form = event.target
+    } else if (event.type === 'keydown') {
+      if (event.key !== 'Enter') return
+    }
+    if (!form) return
+    if (form.matches(invitation)) {
+      opened = true
+      return
+    }
+    const heading = form.querySelector(headingSelector)
+    if (form === filled?.form || (heading && addEmail.test(heading.innerText.trim()))) handOff()
+  }
+
+  function applySettings() {
+    const saved = typeof settings.recoveryEmail === 'string' ? settings.recoveryEmail.trim() : ''
+    validator.value = saved
+    address = saved.length <= 254 && validator.value === saved && validator.validity.valid ? saved : ''
+    advance()
+  }
+
+  function settingsChanged(changes, area) {
+    if (area !== 'local' || !settingsKeys.some(key => key in changes)) return
+    for (const key of settingsKeys) {
+      if (key in changes) settings[key] = changes[key].newValue
+    }
+    if (settingsReady) applySettings()
   }
 
   // Microsoft replaces the two forms asynchronously at the same URL.
   const observer = new MutationObserver(advance)
   observer.observe(document.documentElement, { childList: true, subtree: true, attributes: true, characterData: true })
-  document.addEventListener('animationend', advance, true)
-  document.addEventListener('transitionend', advance, true)
-  advance()
+  const capture = { capture: true, signal: listeners.signal }
+  for (const type of ['animationend', 'transitionend', 'visibilitychange']) document.addEventListener(type, advance, capture)
+  window.addEventListener('focus', advance, capture)
+  window.navigation?.addEventListener('currententrychange', advance, { signal: listeners.signal })
+  for (const type of ['click', 'submit', 'input', 'change', 'keydown']) document.addEventListener(type, userAction, capture)
+  chrome.storage.onChanged.addListener(settingsChanged)
+  try {
+    const stored = await chrome.storage.local.get(settingsKeys)
+    for (const key of settingsKeys) {
+      if (!(key in settings)) settings[key] = stored[key]
+    }
+    settingsReady = true
+    applySettings()
+  } catch { stop() }
 })().catch(() => {})

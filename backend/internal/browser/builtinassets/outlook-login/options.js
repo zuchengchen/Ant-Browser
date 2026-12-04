@@ -1,6 +1,7 @@
 const form = document.getElementById('settings')
 const controls = document.getElementById('controls')
 const email = document.getElementById('email')
+const autoNext = document.getElementById('auto-next')
 const copy = document.getElementById('copy')
 const status = document.getElementById('status')
 
@@ -12,6 +13,7 @@ email.addEventListener('input', () => {
   updateCopyButton()
   status.textContent = ''
 })
+autoNext.addEventListener('change', () => { status.textContent = '' })
 
 form.addEventListener('submit', async event => {
   event.preventDefault()
@@ -19,10 +21,11 @@ form.addEventListener('submit', async event => {
   controls.disabled = true
   try {
     if (address) {
-      await chrome.storage.local.set({ recoveryEmail: address })
-      status.textContent = '备用邮箱已保存到此实例。'
+      await chrome.storage.local.set({ recoveryEmail: address, autoClickRecoveryNext: autoNext.checked })
+      status.textContent = '已保存到此实例。'
     } else {
       await chrome.storage.local.remove('recoveryEmail')
+      await chrome.storage.local.set({ autoClickRecoveryNext: autoNext.checked })
       status.textContent = '已清除备用邮箱。'
     }
   } catch {
@@ -44,8 +47,9 @@ copy.addEventListener('click', async () => {
 })
 
 try {
-  const { recoveryEmail } = await chrome.storage.local.get('recoveryEmail')
+  const { recoveryEmail, autoClickRecoveryNext } = await chrome.storage.local.get(['recoveryEmail', 'autoClickRecoveryNext'])
   email.value = typeof recoveryEmail === 'string' ? recoveryEmail : ''
+  autoNext.checked = autoClickRecoveryNext === true
   controls.disabled = false
   updateCopyButton()
 } catch {
