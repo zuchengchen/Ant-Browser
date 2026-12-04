@@ -33,16 +33,17 @@ import (
 )
 
 const (
-	coldOutlookExtension   = "chrome-extension://" + browser.OutlookLoginExtensionID + "/"
-	coldOutlookHandoff     = coldOutlookExtension + "handoff.html"
-	coldOutlookWorkerURL   = coldOutlookExtension + "toolbar.js"
-	coldOutlookAuthorize   = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=https%3A%2F%2Foutlook.live.com%2Fmail%2F"
-	coldOutlookChallenge   = "https://account.live.com/proofs/Add"
-	coldOutlookTicket      = "cold_outlook_fixture_ticket_0001"
-	coldOutlookRecord      = 42
-	coldOutlookRecordEmail = "record@example.test"
-	coldOutlookMailEmail   = "cold-worker-fixture@outlook.com"
-	coldOutlookPassword    = "  local----fixture + &  "
+	coldOutlookExtension    = "chrome-extension://" + browser.OutlookLoginExtensionID + "/"
+	coldOutlookHandoff      = coldOutlookExtension + "handoff.html"
+	coldOutlookWorkerURL    = coldOutlookExtension + "toolbar.js"
+	coldOutlookAuthorize    = "https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=https%3A%2F%2Foutlook.live.com%2Fmail%2F"
+	coldOutlookRedirectTime = 13500 * time.Millisecond
+	coldOutlookChallenge    = "https://account.live.com/proofs/Add"
+	coldOutlookTicket       = "cold_outlook_fixture_ticket_0001"
+	coldOutlookRecord       = 42
+	coldOutlookRecordEmail  = "record@example.test"
+	coldOutlookMailEmail    = "cold-worker-fixture@outlook.com"
+	coldOutlookPassword     = "  local----fixture + &  "
 )
 
 func TestKeyPouchOutlookColdWorker(t *testing.T) {
@@ -170,7 +171,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 			t.Fatalf("attempt %d yielded %d successful instance-open receipts", attempt+1, opened)
 		}
 		if attempt == 0 {
-			waitColdOutlook(t, 10*time.Second, "locally routed Add email page", func() bool {
+			waitColdOutlook(t, coldOutlookRedirectTime+10*time.Second, "locally routed Add email page", func() bool {
 				return coldOutlookTarget(t, browserPort, "page", coldOutlookChallenge) != ""
 			})
 		}
@@ -200,7 +201,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	if err != nil || len(pages) != 2 {
 		t.Fatalf("expected the fixture's initial tab and one Outlook tab; got %d tabs, %v", len(pages), err)
 	}
-	t.Log("The renamed cold worker acknowledged both opens, submitted each field once, and kept Add email open.")
+	t.Log("The cold worker acknowledged both opens, waited for the delayed Outlook redirect, submitted each field once, and kept Add email open.")
 }
 
 func waitColdOutlook(t *testing.T, timeout time.Duration, description string, condition func() bool) {
@@ -440,7 +441,10 @@ func (fixture *coldOutlookWeb) serve(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case r.Host == "outlook.live.com" && r.URL.Path == "/mail/" && r.URL.Query().Get("prompt") == "select_account" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "entry")
-		http.Redirect(w, r, coldOutlookAuthorize, http.StatusSeeOther)
+		// Outlook's selector loads before its script redirects to Microsoft sign-in.
+		_, _ = fmt.Fprintf(w, `<!doctype html><title>Outlook</title><script>
+setTimeout(() => location.replace(%q), %d)
+</script>`, coldOutlookAuthorize, coldOutlookRedirectTime.Milliseconds())
 	case r.Host == "login.microsoftonline.com" && r.URL.Path == "/common/oauth2/v2.0/authorize" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "authorize")
 		_, _ = io.WriteString(w, `<!doctype html><form method="post" action="/common/login" target="_top">

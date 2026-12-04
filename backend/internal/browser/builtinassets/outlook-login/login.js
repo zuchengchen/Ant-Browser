@@ -114,11 +114,14 @@ async function automateOutlookLogin(api, tabId, credentials) {
       const loaded = tab.status === 'complete'
       const blank = !address || address === 'about:blank'
       if (loaded && blank && sawPage) return 'continue'
+      let awaitingOutlookRedirect = false
       if (loaded && !blank) {
         sawPage = true
         const url = new URL(address)
         if (url.origin === outlookOrigin && /^\/mail(?:\/|$)/.test(url.pathname)) {
           if (step === 'result') return 'check-result'
+          // Outlook can finish loading well before its script starts Microsoft sign-in.
+          awaitingOutlookRedirect = step === 'email'
         } else if (loginOrigins.has(url.origin)) {
           const [observed] = await api.scripting.executeScript({
             target: { tabId, frameIds: [0] },
@@ -143,7 +146,7 @@ async function automateOutlookLogin(api, tabId, credentials) {
           return 'continue'
         }
       }
-      if (Date.now() - settledAt >= pageSettleTime) return 'continue'
+      if (!awaitingOutlookRedirect && Date.now() - settledAt >= pageSettleTime) return 'continue'
       await new Promise(resolve => setTimeout(resolve, 250))
     }
     return 'continue'
