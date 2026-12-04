@@ -5,10 +5,34 @@ const loginOrigins = new Set(['https://login.microsoftonline.com', 'https://logi
 const outlookOrigin = 'https://outlook.live.com'
 const handoffPage = 'handoff.html'
 const requestType = 'start-outlook-login'
+const readyType = 'outlook-login-ready'
 const ticketPrefix = 'outlook-open:'
 const ticketLifetime = 60 * 60 * 1000
 const loginLifetime = 75_000
 const pageSettleTime = 12_000
+
+export async function waitForOutlookLoginWorker() {
+  if (location.href !== chrome.runtime.getURL(handoffPage)) return false
+
+  // Time out inside the page so a stranded message does not hold the CDP
+  // connection until the entire handoff budget expires.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    let timer
+    try {
+      const reply = await Promise.race([
+        chrome.runtime.sendMessage({ type: readyType }),
+        new Promise(resolve => { timer = setTimeout(resolve, 600, false) }),
+      ])
+      if (reply === true) return true
+    } catch {
+      // The worker may still be starting.
+    } finally {
+      clearTimeout(timer)
+    }
+    if (attempt < 2) await new Promise(resolve => setTimeout(resolve, 100))
+  }
+  return false
+}
 
 export async function startOutlookLogin(ticket, email, password) {
   if (location.href !== chrome.runtime.getURL(handoffPage)) return false
@@ -19,12 +43,24 @@ export async function startOutlookLogin(ticket, email, password) {
   }
 }
 
+export function registerOutlookWorker(api) {
+  api.action.onClicked.addListener(({ windowId }) => {
+    api.tabs.create({ windowId, url: outlookSelectorURL })
+      .catch(() => console.warn('无法打开 Outlook 登录页'))
+  })
+  registerOutlookLogin(api)
+}
+
 export function registerOutlookLogin(api) {
   const starting = new Map()
   api.runtime.onMessage.addListener((message, sender, reply) => {
-    if (message?.type !== requestType || sender.id !== api.runtime.id ||
+    if ((message?.type !== readyType && message?.type !== requestType) || sender.id !== api.runtime.id ||
         sender.url !== api.runtime.getURL(handoffPage) || sender.frameId !== 0 ||
         !Number.isInteger(sender.tab?.windowId) || sender.tab.windowId < 0) return
+    if (message.type === readyType) {
+      reply(true)
+      return
+    }
     const { ticket, email, password } = message
     if (typeof ticket !== 'string' || !/^[A-Za-z0-9_-]{32}$/.test(ticket) ||
         typeof email !== 'string' || !/^[^\s@]+@[^\s@]+$/.test(email) ||

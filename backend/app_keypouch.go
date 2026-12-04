@@ -181,6 +181,9 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	}
 	if claim.OutlookCredentials {
 		if err := a.startKeyPouchOutlookLogin(ctx, d, path, ticket, claim, id); err != nil {
+			stage := errOutlookTarget
+			_ = errors.As(err, &stage)
+			logger.New("KeyPouch").Warn("Outlook 自动登录准备失败", logger.F("stage", string(stage)))
 			return d.Post(ctx, path+"fail", map[string]string{"reason": "outlook_login_failed"}, nil)
 		}
 	} else if claim.OpenOutlook {

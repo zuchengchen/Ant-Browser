@@ -5,7 +5,7 @@ import { runInNewContext } from 'node:vm'
 
 const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-const { outlookSelectorURL, startOutlookLogin } = await import(new URL('login.js', assets))
+const { outlookSelectorURL, startOutlookLogin, waitForOutlookLoginWorker } = await import(new URL('login.js', assets))
 const { outlookSignInPage } = await import(new URL('sign-in-page.js', assets))
 const extensionOrigin = 'chrome-extension://mecapnmjhdjjejihnodlphneknhhenka'
 const handoff = extensionOrigin + '/handoff.html'
@@ -114,6 +114,8 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
   let index = 0
   let click
   let receive
+  let install
+  let skippedWaiting = 0
   let resolveStatus
   const opened = []
   const injections = []
@@ -178,9 +180,16 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
       },
     },
   }
-  const previous = { chrome: globalThis.chrome, location: globalThis.location }
+  const previous = { chrome: globalThis.chrome, location: globalThis.location, self: globalThis.self }
   globalThis.chrome = api
   globalThis.location = new URL(handoff)
+  globalThis.self = {
+    addEventListener(type, listener) {
+      assert.equal(type, 'install')
+      install = listener
+    },
+    async skipWaiting() { skippedWaiting++ },
+  }
   t.after(() => Object.assign(globalThis, previous))
 
   function send(message, source) {
@@ -194,7 +203,14 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
     await import(script)
   }
   await loadWorker()
-  return { click, opened, injections, status, session, send, sender, loadWorker }
+  async function installWorker() {
+    let activation
+    install({ waitUntil(promise) { activation = promise } })
+    assert.ok(activation instanceof Promise)
+    await activation
+    return skippedWaiting
+  }
+  return { click, opened, injections, status, session, send, sender, loadWorker, installWorker }
 }
 
 test('the Outlook action opens the account selector in the clicked window', async t => {
@@ -202,6 +218,51 @@ test('the Outlook action opens the account selector in the clicked window', asyn
   browser.click({ windowId })
   assert.deepEqual(browser.opened, [{ windowId, url: outlookSelectorURL }])
   assert.deepEqual(browser.injections, [])
+})
+
+test('an installed worker activates when an unpacked extension is upgraded', async t => {
+  const browser = await chromiumFixture(t)
+  assert.equal(await browser.installWorker(), 1)
+})
+
+test('the readiness message only acknowledges the verified handoff sender', async t => {
+  const browser = await chromiumFixture(t)
+  const message = { type: 'outlook-login-ready' }
+  assert.equal(await browser.send(message, { ...browser.sender, id: 'another-extension' }), undefined)
+  assert.equal(await browser.send(message, { ...browser.sender, url: outlookMail }), undefined)
+  assert.equal(await browser.send(message, { ...browser.sender, frameId: 1 }), undefined)
+  assert.equal(await browser.send(message, { ...browser.sender, tab: undefined }), undefined)
+  assert.equal(await waitForOutlookLoginWorker(), true)
+  globalThis.location = new URL(outlookMail)
+  assert.equal(await waitForOutlookLoginWorker(), false)
+  assert.deepEqual(browser.opened, [])
+  assert.deepEqual(browser.session, {})
+})
+
+test('a stalled readiness message can retry without handing off credentials', { timeout: 5000 }, async t => {
+  const browser = await chromiumFixture(t)
+  const messages = []
+  globalThis.chrome.runtime.sendMessage = message => {
+    messages.push(message)
+    if (messages.length === 1) return new Promise(() => {})
+    return browser.send(message, browser.sender)
+  }
+  assert.equal(await waitForOutlookLoginWorker(), true)
+  assert.deepEqual(messages, [{ type: 'outlook-login-ready' }, { type: 'outlook-login-ready' }])
+  assert.deepEqual(browser.opened, [])
+})
+
+test('a worker that never responds stays unavailable after bounded probes', { timeout: 5000 }, async t => {
+  const browser = await chromiumFixture(t)
+  let attempts = 0
+  globalThis.chrome.runtime.sendMessage = () => {
+    attempts++
+    return new Promise(() => {})
+  }
+  assert.equal(await waitForOutlookLoginWorker(), false)
+  assert.equal(attempts, 3)
+  assert.deepEqual(browser.opened, [])
+  assert.deepEqual(browser.session, {})
 })
 
 test('a handoff in an existing window submits the correct email and password once across retries', { timeout: 5000 }, async t => {

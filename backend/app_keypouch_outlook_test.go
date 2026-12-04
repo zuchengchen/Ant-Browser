@@ -161,19 +161,22 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 		recordEmail  = "record@example.test"
 		outlookEmail = "mailbox@outlook.example.test"
 		password     = "  synthetic----pass  "
-		handoffPage  = "chrome-extension://" + browser.OutlookLoginExtensionID + "/handoff.html"
+		otherID      = "abcdefabcdefabcdefabcdefabcdefab"
 	)
 	for _, tc := range []struct {
-		name               string
-		bad                string
-		requests, handoffs int32
+		name                        string
+		bad                         string
+		readiness, requests, starts int32
 	}{
-		{name: "matched instance", requests: 1, handoffs: 1},
+		{name: "matched instance", readiness: 1, requests: 1, starts: 1},
 		{name: "wrong live profile", bad: "profile"},
 		{name: "wrong live extension directory", bad: "directory"},
+		{name: "wrong runtime extension identity", bad: "identity"},
 		{name: "modified extension files", bad: "files"},
-		{name: "wrong response record", bad: "record", requests: 1},
-		{name: "extension declined", bad: "start", requests: 1, handoffs: 1},
+		{name: "worker readiness timeout", bad: "worker", readiness: 1},
+		{name: "credential request failure", bad: "request", readiness: 1, requests: 1},
+		{name: "wrong response record", bad: "record", readiness: 1, requests: 1},
+		{name: "extension declined", bad: "start", readiness: 1, requests: 1, starts: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			isolateKeyPouchUser(t)
@@ -196,8 +199,13 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 				}
 			}
 			profileDir := m.ResolveUserDataDir(profile)
-			var verified atomic.Bool
-			var requests, handoffs atomic.Int32
+			extensionID := browser.OutlookLoginExtensionID
+			if tc.bad == "identity" {
+				extensionID = otherID
+			}
+			handoffPage := "chrome-extension://" + extensionID + "/handoff.html"
+			var verified, workerReady atomic.Bool
+			var readiness, requests, starts atomic.Int32
 			debug := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/json/list":
@@ -238,7 +246,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 						if tc.bad == "directory" {
 							loadedDir = filepath.Join(dir, "different")
 						}
-						result["extensions"] = []map[string]any{{"id": browser.OutlookLoginExtensionID, "path": loadedDir}}
+						result["extensions"] = []map[string]any{{"id": extensionID, "path": loadedDir}}
 					case "Page.navigate":
 						if req.Params["url"] != handoffPage {
 							t.Error("unexpected handoff page")
@@ -258,10 +266,23 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 							t.Error("missing verification of the extension document")
 						}
 					case "Runtime.callFunctionOn":
-						handoffs.Add(1)
 						source, _ := req.Params["functionDeclaration"].(string)
+						if r.URL.Path != "/devtools/page/handoff-tab" || !verified.Load() || req.Params["objectId"] != "outlook-extension-session" {
+							t.Error("handoff used the wrong extension object")
+						}
+						if strings.Contains(source, "waitForOutlookLoginWorker()") {
+							readiness.Add(1)
+							args, ok := req.Params["arguments"].([]any)
+							if !ok || len(args) != 0 {
+								t.Error("expected a credential-free readiness check")
+							}
+							workerReady.Store(tc.bad != "worker")
+							result["result"] = map[string]any{"value": workerReady.Load()}
+							break
+						}
+						starts.Add(1)
 						args := []any{map[string]any{"value": ticket}, map[string]any{"value": outlookEmail}, map[string]any{"value": password}}
-						if req.Params["objectId"] != "outlook-extension-session" || !strings.Contains(source, "startOutlookLogin(ticket, email, password)") ||
+						if !workerReady.Load() || !strings.Contains(source, "startOutlookLogin(ticket, email, password)") ||
 							!reflect.DeepEqual(req.Params["arguments"], args) {
 							t.Error("wrong target or credentials in the Outlook handoff")
 						}
@@ -302,9 +323,13 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 						Email  string `json:"email"`
 					}
 					if err := json.NewDecoder(r.Body).Decode(&got); err != nil || got.ID != profile.ProfileId ||
-						got.Record != recordID || got.Email != recordEmail || !verified.Load() {
+						got.Record != recordID || got.Email != recordEmail || !workerReady.Load() {
 						t.Error("credential requested before validating the associated instance and extension")
 						w.WriteHeader(http.StatusBadRequest)
+						return
+					}
+					if tc.bad == "request" {
+						w.WriteHeader(http.StatusServiceUnavailable)
 						return
 					}
 					responseRecord := recordID
@@ -357,8 +382,8 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if len(reports) != 1 {
 				t.Fatalf("expected exactly one open receipt, got %d", len(reports))
 			}
-			if got := <-reports; got != want || requests.Load() != tc.requests || handoffs.Load() != tc.handoffs {
-				t.Fatalf("got receipt %q, %d credential requests and %d handoffs", got, requests.Load(), handoffs.Load())
+			if got := <-reports; got != want || readiness.Load() != tc.readiness || requests.Load() != tc.requests || starts.Load() != tc.starts {
+				t.Fatalf("got receipt %q, %d readiness checks, %d credential requests and %d start commands", got, readiness.Load(), requests.Load(), starts.Load())
 			}
 		})
 	}

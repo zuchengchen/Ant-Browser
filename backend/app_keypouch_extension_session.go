@@ -46,7 +46,7 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 		}`
 		args = []map[string]any{{"value": gptCredentialFields(*credential)}}
 	}
-	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, func(page gptSessionCall, objectID string) error {
+	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, func(page gptSessionCall, objectID, _ string) error {
 		if !callExtensionHandoff(page, objectID, write, args) {
 			return errGPTSessionWrite
 		}
@@ -66,7 +66,7 @@ func gptCredentialFields(credential localGPTCredential) map[string]any {
 }
 
 func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, credential localGPTCredential) error {
-	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, func(page gptSessionCall, objectID string) error {
+	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, func(page gptSessionCall, objectID, _ string) error {
 		launch := `async function (ticket, record) {
 			const {startRequestedLogin} = await import(chrome.runtime.getURL('accounts.js'))
 			return await startRequestedLogin(ticket, record) === true
@@ -79,7 +79,7 @@ func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, t
 	})
 }
 
-func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, apply func(gptSessionCall, string) error) error {
+func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, apply func(page gptSessionCall, objectID, extensionRoot string) error) error {
 	var version cdpBrowserVersion
 	if err := fetchBrowserDebugJSONContext(ctx, keyPouchDebugClient, port, "/json/version", &version); err != nil {
 		return errGPTCredentialTarget
@@ -150,7 +150,8 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		}
 		return errGPTCredentialTarget
 	}
-	handoff := "chrome-extension://" + extID + "/" + pagePath
+	extensionRoot := "chrome-extension://" + extID + "/"
+	handoff := extensionRoot + pagePath
 	if err := navigateGPTSession(page, handoff); err != nil {
 		return err
 	}
@@ -162,7 +163,7 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 	if err != nil || objectID == "" {
 		return errGPTCredentialTarget
 	}
-	if err := apply(page, objectID); err != nil {
+	if err := apply(page, objectID, extensionRoot); err != nil {
 		return err
 	}
 	if activateOnSuccess {

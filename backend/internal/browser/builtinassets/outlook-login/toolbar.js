@@ -1,8 +1,4 @@
-import { outlookSelectorURL, registerOutlookLogin } from './login.js'
+import { registerOutlookWorker } from './login.js'
 
-chrome.action.onClicked.addListener(({ windowId }) => {
-  chrome.tabs.create({ windowId, url: outlookSelectorURL })
-    .catch(() => console.warn('无法打开 Outlook 登录页'))
-})
-
-registerOutlookLogin(chrome)
+// Ant upgrades unpacked extensions in place and retains this legacy entry.
+registerOutlookWorker(chrome)
