@@ -15,6 +15,12 @@ import (
 
 const mofaStockFixtureEmail = "chat+test@example.invalid"
 
+const mofaStockFixtureExpired401 = `Authentication failed (401): {
+	"error":{"type":"invalid_request_error","code":"token_expired","message":"Provided authentication token is expired.","param":null},
+	"status":401,
+	"detail":{"code":"token_expired","message":"Provided authentication token is expired."}
+}`
+
 func mofaStockFixtureAccount(id int64, name, email, status string, groups ...int64) map[string]any {
 	return map[string]any{
 		"id": id, "name": name, "platform": "openai", "type": "oauth", "status": status, "group_ids": groups,
@@ -95,6 +101,13 @@ func TestMofaStockLookup(t *testing.T) {
 	expired["credentials_status"] = map[string]bool{"has_access_token": true}
 	refreshableExpired := account("active", 7)
 	refreshableExpired["credentials"].(map[string]any)["expires_at"] = "1"
+	rejectedExpired := account("error", 7)
+	rejectedExpired["credentials"].(map[string]any)["expires_at"] = "1"
+	rejectedExpired["error_message"] = mofaStockFixtureExpired401
+	expiryMention := account("error", 7)
+	expiryMention["error_message"] = `Authentication failed (401): {"error":{"code":"other_error","message":"token_expired"}}`
+	wrongStatus := account("error", 7)
+	wrongStatus["error_message"] = `Rate limited (429): {"error":{"code":"token_expired"}}`
 	revoked := account("error", 7)
 	revoked["error_message"] = `Authentication failed (401): {"error":{"code":"token_invalidated","message":"fixture-error-detail"}}`
 	revokedOutsideGroup := account("error", 8)
@@ -127,6 +140,9 @@ func TestMofaStockLookup(t *testing.T) {
 		{"revoked authorization", []map[string]any{revoked}, result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
 		{"revoked authorization outside group", []map[string]any{revokedOutsideGroup}, result("reauthorization_required", "Fixture ChatGPT", 31, false), nil},
 		{"expired without refresh", []map[string]any{expired}, result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
+		{"provider rejected expired token", []map[string]any{rejectedExpired}, result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
+		{"expiry code mentioned only in message", []map[string]any{expiryMention}, mofaStockResult{}, errMofaStockHealth},
+		{"expiry code in rate limit error", []map[string]any{wrongStatus}, mofaStockResult{}, errMofaStockHealth},
 		{"inactive without credentials", []map[string]any{empty}, result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
 		{"missing credential indicators", []map[string]any{unknownCredentials}, mofaStockResult{}, errMofaStockHealth},
 		{"expired with refresh", []map[string]any{refreshableExpired}, mofaStockResult{}, errMofaStockHealth},

@@ -337,5 +337,11 @@ func mofaStockOAuthRejected(message string) bool {
 			codes = append(codes, item.Code)
 		}
 	}
-	return slices.Contains(codes, "token_revoked") || slices.Contains(codes, "token_invalidated")
+	for _, code := range codes {
+		switch code {
+		case "token_revoked", "token_invalidated", "token_expired":
+			return true
+		}
+	}
+	return false
 }
