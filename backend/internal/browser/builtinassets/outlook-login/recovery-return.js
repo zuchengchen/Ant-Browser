@@ -99,7 +99,7 @@ function noteOutlookRecoveryNext() {
     listeners.abort()
     // A sign-in or verification prompt sent back by Outlook belongs to Microsoft.
     try { sessionStorage.setItem(outlookRecoveryHandledKey, '1') } catch { /* The worker already consumed this attempt. */ }
-    location.assign('https://outlook.live.com/mail')
+    location.assign('https://outlook.live.com/mail/?prompt=select_account')
   }
 
   function observe() {

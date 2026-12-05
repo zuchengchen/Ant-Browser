@@ -1,9 +1,7 @@
 import { outlookSignInPage } from './sign-in-page.js'
 import { handleRecoveryReturnMessage, recoveryPromptURL } from './recovery-return-worker.js'
 
-const outlookMailURL = 'https://outlook.live.com/mail'
-// Earlier toolbar workers import this name while an unpacked extension is upgraded.
-export { outlookMailURL as outlookSelectorURL }
+export const outlookSelectorURL = 'https://outlook.live.com/mail/?prompt=select_account'
 const loginOrigins = new Set(['https://login.microsoftonline.com', 'https://login.live.com'])
 const outlookOrigin = 'https://outlook.live.com'
 const handoffPage = 'handoff.html'
@@ -73,7 +71,7 @@ export function registerOutlookWorker(api) {
     attemptActive = true
     try {
       const credentials = await readOutlookCredentials(api)
-      const { id: tabId } = await api.tabs.create({ windowId, url: outlookMailURL })
+      const { id: tabId } = await api.tabs.create({ windowId, url: outlookSelectorURL })
       if (!credentials || !Number.isInteger(tabId) || tabId < 0) return
       const state = await automateOutlookLogin(api, tabId, credentials)
       await showOutlookStatus(api, tabId, state).catch(() => {})

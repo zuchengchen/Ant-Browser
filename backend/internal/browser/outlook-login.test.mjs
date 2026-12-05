@@ -9,7 +9,7 @@ const { stageOutlookLogin, waitForOutlookLoginWorker } = await import(new URL('l
 const { outlookSignInPage } = await import(new URL('sign-in-page.js', assets))
 const extensionOrigin = 'chrome-extension://mecapnmjhdjjejihnodlphneknhhenka'
 const handoff = extensionOrigin + '/handoff.html'
-const toolbarMailURL = 'https://outlook.live.com/mail'
+const toolbarMailURL = 'https://outlook.live.com/mail/?prompt=select_account'
 const outlookMail = 'https://outlook.live.com/mail/'
 const microsoftLogin = 'https://login.microsoftonline.com/common/login'
 const microsoftAuthorize = 'https://login.microsoftonline.com/common/oauth2/v2.0/authorize?redirect_uri=' +
@@ -273,7 +273,7 @@ async function chromiumFixture(t, pages = [], { replaceDocument = false } = {}) 
   }
 }
 
-test('the Outlook action opens the mailbox in the clicked window without valid staged credentials', async t => {
+test('the Outlook action opens the account selector in the clicked window without valid staged credentials', async t => {
   const browser = await chromiumFixture(t)
   browser.session.outlookRecoveryNextEmail = recoveryEmail
   await browser.click({ windowId })

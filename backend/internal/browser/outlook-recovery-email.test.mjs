@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url'
 
 const assets = new URL('./builtinassets/outlook-login/', import.meta.url)
 const interrupt = 'https://account.live.com/interrupt/credentialaction'
-const outlookMail = 'https://outlook.live.com/mail'
+const outlookMail = 'https://outlook.live.com/mail/?prompt=select_account'
 const microsoftAuthorize = 'https://login.live.com/oauth20_authorize.srf?uaid=fixture&opid=fixture'
 const email = 'binginingbot3@gmail.com'
 const previousEmail = 'previous-recovery@example.test'

@@ -597,7 +597,7 @@ func (fixture *coldOutlookWeb) serve(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch {
-	case r.Host == "outlook.live.com" && r.URL.RequestURI() == "/mail" && r.Method == http.MethodGet:
+	case r.Host == "outlook.live.com" && r.URL.RequestURI() == "/mail/?prompt=select_account" && r.Method == http.MethodGet:
 		fixture.visits = append(fixture.visits, "entry")
 		// The Outlook mailbox entry loads before its script redirects to Microsoft sign-in.
 		_, _ = fmt.Fprintf(w, `<!doctype html><title>Outlook</title><script>
