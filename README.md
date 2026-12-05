@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-26` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-27` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 ## 推荐内核项目
 
@@ -239,7 +239,7 @@ Ant Browser 适合以下场景：
 
 微软显示 `Add email` 提示时，插件会点击该按钮并自动填入固定备用邮箱 `binginingbot3@gmail.com`。要为本机的插件登录启用自动提交，请在系统用户配置目录的 `ant-browser/outlook-auto-next-email` 文件中单独一行写入该地址（Linux 默认为 `~/.config/ant-browser/outlook-auto-next-email`），然后重新打开实例。点击「Outlook 登录」并使用实例绑定的账号登录后，插件会在该标签页自动点击一次 `Next`。
 
-点击 `Next` 后的 75 秒内，如果当前登录页或与它关联的弹窗在微软的 `credentialaction` 页面显示独立错误 `Something went wrong.`，插件会在该错误页面直接打开一次 `https://outlook.live.com/mail/?prompt=select_account`。遇到验证码或身份确认时，请按微软页面的提示继续。
+点击 `Next` 后的 75 秒内，如果当前登录页或与它关联的弹窗在微软的 `credentialaction` 页面显示独立错误 `Something went wrong.`，插件会在该错误页面直接打开一次 `https://outlook.live.com/mail/`。遇到验证码或身份确认时，请按微软页面的提示继续。
 
 右键「Outlook 登录」图标打开「选项」可以复制固定地址，也可以单独设置当前实例。勾选「填入备用邮箱后自动点击 Next」并保存，会对该实例手动打开的添加邮箱页面同样生效。取消勾选并保存，会让该实例停在表单上供你核对。
 
