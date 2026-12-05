@@ -308,6 +308,9 @@ func mofaStockOAuthRejected(message string) bool {
 			return true
 		}
 	}
+	if code, ok := strings.CutPrefix(message, "OpenAI upstream authentication failed (401):"); ok {
+		return mofaStockRejectedTokenCode(strings.TrimSpace(code))
+	}
 	body, ok := strings.CutPrefix(message, "Authentication failed (401):")
 	if !ok {
 		return false
@@ -337,11 +340,13 @@ func mofaStockOAuthRejected(message string) bool {
 			codes = append(codes, item.Code)
 		}
 	}
-	for _, code := range codes {
-		switch code {
-		case "token_revoked", "token_invalidated", "token_expired":
-			return true
-		}
+	return slices.ContainsFunc(codes, mofaStockRejectedTokenCode)
+}
+
+func mofaStockRejectedTokenCode(code string) bool {
+	switch code {
+	case "token_revoked", "token_invalidated", "token_expired", "invalid_token":
+		return true
 	}
 	return false
 }
