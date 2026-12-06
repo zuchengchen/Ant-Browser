@@ -129,6 +129,7 @@ async function runFixture(functionSource, pageUrl, mobile) {
   const lookups = queries.slice();
   show([43]);
   const alreadyEnabled = await enable('43');
+  const alreadyEnabledLookups = queries.slice(lookups.length);
   show([44]);
   const locked = await enable('44');
   duplicateId = true;
@@ -148,9 +149,15 @@ async function runFixture(functionSource, pageUrl, mobile) {
   discardUpdate = false;
 
   const automatic = await enable('45');
+  const started = Date.now();
   const afterEnable = await enable('46');
   setTimeout(() => stored.set(47, 3), 6000);
   const afterEnabledRead = await enable('47');
+  const pairDuration = Date.now() - started;
+  const clicksBeforeReview = clicks.length;
+  await new Promise(resolve => setTimeout(resolve, 6000));
+  const laterReview = await operate(['46', '47'], true);
+  const reviewClicks = clicks.slice(clicksBeforeReview);
 
   show([43]);
   const failedQueries = [];
@@ -165,17 +172,19 @@ async function runFixture(functionSource, pageUrl, mobile) {
   stored.set(44, 3);
   input.value = '';
   const queryIndex = queries.length;
+  const listIndex = lists.length;
   const summary = await operate(['42', '43', '44', '99', '9999'], true);
   const summaryQueries = queries.slice(queryIndex);
-  const summaryLists = lists.slice();
+  const summaryLists = lists.slice(listIndex);
   failure = 'http';
   const failedSummary = await operate(['42', '43'], true);
   failure = 'interrupted';
   const interrupted = await operate(['42', '43'], true);
   const preservedEdit = input.value;
   document.querySelector('output').textContent = JSON.stringify({
-    activated, restored, lookups, alreadyEnabled, locked, ambiguous, delayed, unconfirmed, clicks,
-    automatic, afterEnable, afterEnabledRead, failedQueries, stale, clean: XMLHttpRequest.prototype.open === nativeOpen,
+    activated, restored, lookups, alreadyEnabled, alreadyEnabledLookups, locked, ambiguous, delayed, unconfirmed, clicks,
+    automatic, afterEnable, afterEnabledRead, pairDuration, laterReview, reviewClicks,
+    failedQueries, stale, clean: XMLHttpRequest.prototype.open === nativeOpen,
     summary, summaryQueries, summaryLists, failedSummary, interrupted, preservedEdit,
   });
 }
@@ -224,7 +233,11 @@ for (const mobile of [false, true]) test(`verifies exact ID after delayed update
   assert.equal(result.ambiguous.state, 'activation_pending');
   assert.equal(result.delayed.state, 'enabled');
   assert.equal(result.unconfirmed.state, 'activation_pending');
-  for (const response of [result.automatic, result.afterEnable, result.afterEnabledRead]) {
+  assert.equal(result.afterEnable.state, 'enabled');
+  assert.equal(result.afterEnabledRead.state, 'enabled');
+  assert.ok(result.pairDuration < 1000, `Two consecutive successes took ${result.pairDuration}ms of fixture time`);
+  assert.deepEqual(result.reviewClicks, []);
+  for (const response of [result.automatic, result.laterReview[46], result.laterReview[47]]) {
     assert.equal(response.state, 'auto_disabled');
     assert.match(response.message, /认证或权限/);
     assert.match(response.message, /禁用时间 2026/);
@@ -234,7 +247,8 @@ for (const mobile of [false, true]) test(`verifies exact ID after delayed update
   assert.equal(result.stale.state, 'activation_pending');
   assert.equal(result.clean, true);
   assert.deepEqual(result.clicks, [42, 42, 42, 46]);
-  assert.deepEqual(result.lookups, ['42', '42', '42', 'original']);
+  assert.deepEqual(result.lookups, ['42', '42', 'original']);
+  assert.deepEqual(result.alreadyEnabledLookups, ['43', 'original']);
   assert.equal(result.restored, 'original');
   assert.deepEqual(Object.keys(result.summary).sort(), ['42', '43', '44', '99', '9999']);
   for (const [id, state] of Object.entries({42:'enabled', 43:'disabled', 44:'auto_disabled', 99:'enabled', 9999:'unverified'})) {

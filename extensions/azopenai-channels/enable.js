@@ -212,21 +212,11 @@ async function operateOnPage(ids, audit = false) {
     return results;
   }
 
-  async function verifyOutcome(result) {
-    if (result.state === 'auto_disabled') return result;
-    // The site's asynchronous authentication check can change 1 to 3 a few
-    // seconds after an accepted enable. Re-read once after that interval.
-    await sleep(10000);
-    const next = filter.value === id ? await exact(id) : null;
-    if (next && next.state !== 'disabled') return next;
-    return pending(next ? '复查时渠道已禁用，请核对站点状态。' : '复查未取得该 ID 的有效状态。');
-  }
-
   try {
     if (audit) return await auditStatuses();
     const first = await exact(id);
     if (!first) return pending('站点没有返回该 ID 的有效查询结果，请核对渠道页。');
-    if (first.state !== 'disabled') return await verifyOutcome(first);
+    if (first.state !== 'disabled') return first;
     const renderDeadline = Date.now() + 2500;
     let button = enableButton();
     while (!button && Date.now() < renderDeadline && onPage() && filter.value === id && !openDialog()) {
@@ -245,7 +235,7 @@ async function operateOnPage(ids, audit = false) {
       await sleep(delay);
       const latest = filter.value === id ? await exact(id) : null;
       if (!latest) return pending('启用后未取得该 ID 的有效查询结果，请核对渠道页。');
-      if (latest.state !== 'disabled') return await verifyOutcome(latest);
+      if (latest.state !== 'disabled') return latest;
       if (errors().some(node => priorErrors.get(node) !== text(node))) {
         return pending('已点击一次启用，站点显示错误且未确认该 ID 已启用。');
       }
