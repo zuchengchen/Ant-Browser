@@ -14,7 +14,7 @@ export async function platformStep(step, value) {
     /^\/api-keys\/?$/.test(location.pathname);
   const controls = 'button, [role="button"], [role="option"]';
   const popupTrigger = '[aria-controls][aria-haspopup], [role="combobox"]';
-  const oneDay = /^1\s*day$/i;
+  const requiredExpiration = /^7\s*days$/i;
   const token = /^sk-[a-z\d_-]{20,}$/i;
   const alertSelector = '[role="alert"], [data-sonner-toast][data-type="error"]';
   const throttled = /\b(?:rate[- ]limited|rate[- ]limits? (?:exceeded|reached)|too many requests)\b/i;
@@ -91,23 +91,24 @@ export async function platformStep(step, value) {
     return field?.closest(popupTrigger) || fieldLabel?.parentElement.querySelector(popupTrigger);
   }
 
-  function expiresAfterOneDay(field) {
-    if (field?.matches('select')) return oneDay.test(text(field.selectedOptions[0]?.textContent));
+  function hasRequiredExpiration(field) {
+    if (field?.matches('select')) return requiredExpiration.test(text(field.selectedOptions[0]?.textContent));
     if (!field) return false;
-    const selected = value => oneDay.test(text(value.replace(/\bexpiration\b/gi, '')));
+    const selected = value => requiredExpiration.test(text(value.replace(/\bexpiration\b/gi, '')));
     return selected(label(field)) || selected(field.innerText ?? '');
   }
 
-  async function selectOneDay(form) {
-    const message = '无法确认有效期为 1 day。';
+  async function selectExpiration(form) {
+    const message = '无法确认有效期为 7 天。';
     const field = await waitFor(() => {
       const current = expiration(form);
       return enabled(current) && current;
     }, message, 5000, {retry: 'safe'});
-    if (expiresAfterOneDay(field)) return;
+    if (hasRequiredExpiration(field)) return;
 
     if (field.matches('select')) {
-      const option = Array.from(field.options).find(option => !option.disabled && oneDay.test(text(option.textContent)));
+      const option = Array.from(field.options)
+        .find(option => !option.disabled && requiredExpiration.test(text(option.textContent)));
       if (!option) throw new PageError(message);
       field.value = option.value;
       field.dispatchEvent(new Event('input', {bubbles: true}));
@@ -117,13 +118,13 @@ export async function platformStep(step, value) {
       const option = await waitFor(() => {
         if (field.getAttribute('aria-expanded') !== 'true') return;
         const menu = document.getElementById(field.getAttribute('aria-controls'));
-        return visible(menu) && button(menu, oneDay);
+        return visible(menu) && button(menu, requiredExpiration);
       }, message, 5000, {retry: 'safe'});
       pointerEvent(option, 'pointerup');
       await new Promise(resolve => setTimeout(resolve, 100));
       if (field.getAttribute('aria-expanded') === 'true' && option.isConnected) option.click();
     }
-    await waitFor(() => expiresAfterOneDay(expiration(form)), message, 5000, {retry: 'safe'});
+    await waitFor(() => hasRequiredExpiration(expiration(form)), message, 5000, {retry: 'safe'});
   }
 
   function revealedKey(modal) {
@@ -203,7 +204,7 @@ export async function platformStep(step, value) {
           return dialog(create);
         }, '创建 Key 表单未打开。', 15000, {retry: 'safe'});
       }
-      await selectOneDay(form);
+      await selectExpiration(form);
       await waitFor(() => {
         checkAvailability();
         return button(form, submit);
@@ -224,8 +225,8 @@ export async function platformStep(step, value) {
         const form = dialog(create);
         if (!form) throw new PageError('创建 Key 表单已关闭。', {retry: 'safe'});
         const confirm = button(form, submit);
-        if (!confirm || !expiresAfterOneDay(expiration(form))) {
-          throw new PageError('表单已变化，请检查默认项目和有效期。');
+        if (!confirm || !hasRequiredExpiration(expiration(form))) {
+          throw new PageError('表单已变化，请检查默认项目并确认有效期为 7 天。');
         }
         submission.form = form;
         submission.alerts = new Set(alerts().map(element => label(element).toLowerCase()));

@@ -93,6 +93,41 @@ func TestSyncBuiltinExtensionsKeepsUserSettings(t *testing.T) {
 	}
 }
 
+func TestSyncBuiltinExtensionsUpdatesOpenAIAPIKeysDescription(t *testing.T) {
+	manager := newIsolationManager(t)
+	old := Extension{
+		ExtensionID: OpenAIAPIKeysExtensionID,
+		Name:        "OpenAI API Keys",
+		Version:     "1.0.0",
+		Description: "创建有效期为一天的 OpenAI API Key。",
+		SourceURL:   "builtin://openai-api-keys",
+		InstallDir:  manager.ResolveRelativePath(filepath.Join("data", "extensions", OpenAIAPIKeysExtensionID)),
+		InstallMode: ExtensionInstallModePersistent,
+	}
+	if err := manager.ExtensionDAO.Upsert(old); err != nil {
+		t.Fatal(err)
+	}
+	if err := manager.SyncBuiltinExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	updated, err := manager.ExtensionDAO.Get(old.ExtensionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var manifest struct {
+		Description string `json:"description"`
+	}
+	if err := json.Unmarshal([]byte(updated.ManifestJSON), &manifest); err != nil {
+		t.Fatal(err)
+	}
+	if updated.Description == old.Description || updated.Description != manifest.Description {
+		t.Fatalf("updated description = %q, want %q", updated.Description, manifest.Description)
+	}
+	if updated.Enabled || updated.DefaultInstall {
+		t.Fatal("updating the built-in extension changed the user's install settings")
+	}
+}
+
 func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	m := newIsolationManager(t)
 	dao := m.ExtensionDAO

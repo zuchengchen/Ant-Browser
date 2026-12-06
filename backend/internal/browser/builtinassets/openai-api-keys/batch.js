@@ -1,14 +1,14 @@
 import {platformStep} from './platform.js';
 
 export const batchStorageKey = 'openaiApiKeys';
-export const batchSize = 50;
+export const defaultTargetCount = 50;
 
 const platformURL = new URL('https://platform.openai.com/api-keys');
 const alarmName = 'openaiApiKeysRetry';
 const ownedTabKey = 'openaiApiKeysTab';
 const storage = chrome.storage.local;
 const empty = {
-  keys: [], offset: 0, active: false, pending: null, tabId: null,
+  keys: [], offset: 0, targetCount: defaultTargetCount, active: false, pending: null, tabId: null,
   paused: false, retryAt: 0, retryCount: 0, reload: false, error: '',
 };
 const ready = {paused: false, retryAt: 0, retryCount: 0, reload: false, error: ''};
@@ -29,6 +29,10 @@ class BatchError extends Error {
     this.beforeSubmit = beforeSubmit;
     this.reload = reload;
   }
+}
+
+function isValidTargetCount(value) {
+  return Number.isSafeInteger(value) && value > 0;
 }
 
 export async function readBatch() {
@@ -83,13 +87,17 @@ async function saveBatch(batch, changes) {
   return next;
 }
 
-export function command(action, tab) {
+export function command(action, tab, targetCount = defaultTargetCount) {
   return serialize(async () => {
     try {
       await restrictStorage();
       const batch = await readBatch();
-      if (action === 'start' && batch.active) return {error: '已有批次正在处理。'};
-      if (action !== 'start' && !batch.active) return {};
+      if (action === 'start') {
+        if (batch.active) return {error: '已有批次正在处理。'};
+        if (!isValidTargetCount(targetCount)) return {error: '请输入有效的正整数作为创建数量。'};
+      } else if (!batch.active) {
+        return {};
+      }
       if (action === 'finish') {
         await saveBatch(batch, stopped);
         resultsTab = null;
@@ -98,7 +106,7 @@ export function command(action, tab) {
         // Arm recovery before persisting a new active batch.
         await ensureAlarm();
         if (action === 'start') {
-          await saveBatch(batch, {...stopped, active: true, offset: batch.keys.length});
+          await saveBatch(batch, {...stopped, active: true, offset: batch.keys.length, targetCount});
         } else if (batch.paused) {
           await saveBatch(batch, ready);
         }
@@ -236,7 +244,7 @@ async function advance() {
   }
 
   try {
-    if (batch.keys.length - batch.offset >= batchSize) {
+    if (batch.keys.length - batch.offset >= batch.targetCount) {
       await completeBatch(batch, update);
       await chrome.alarms.clear(alarmName);
       return false;

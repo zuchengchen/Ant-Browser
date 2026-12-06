@@ -11,13 +11,15 @@
 <body>
   <main>
     <h1>OpenAI API Keys</h1>
-    <p class="description">依次创建 50 个 Key，名称和项目沿用页面默认值，有效期 1 天。</p>
+    <p class="description">每个 Key 的有效期为 7 天，名称和项目沿用 OpenAI 表单的默认值。</p>
 
-    <div class="actions">
-      <button id="start" class="primary" type="button" disabled>创建 50 个 Key</button>
+    <form id="controls" class="actions">
+      <label for="quantity">创建数量</label>
+      <input id="quantity" type="number" min="1" step="1" required disabled>
+      <button id="start" class="primary" type="submit" disabled>创建 Key</button>
       <button id="resume" class="primary" type="button" hidden>继续创建</button>
       <button id="finish" type="button" hidden>结束本批</button>
-    </div>
+    </form>
     <p id="status" role="status">正在读取保存的结果…</p>
 
     <section id="results" hidden>

@@ -8,7 +8,7 @@ chrome.action.onClicked.addListener(tab => {
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (sender.url !== resultsURL || !['start', 'resume', 'finish'].includes(message?.batchAction)) return;
-  command(message.batchAction, sender.tab).then(respond);
+  command(message.batchAction, sender.tab, message.targetCount).then(respond);
   return true;
 });
 

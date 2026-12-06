@@ -336,6 +336,7 @@ func (m *Manager) SyncBuiltinExtensions() error {
 			continue
 		}
 		existing.Version = manifest.Version
+		existing.Description = manifest.Description
 		existing.ManifestJSON = string(manifestData)
 		existing.InstallDir = targetDir
 		existing.SourceURL = "builtin://" + spec.Dir

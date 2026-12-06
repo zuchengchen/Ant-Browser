@@ -1,10 +1,11 @@
-import {batchSize, batchStorageKey, readBatch} from './batch.js';
+import {batchStorageKey, defaultTargetCount, readBatch} from './batch.js';
 
 const storage = chrome.storage.local;
 const ui = Object.fromEntries(
-  ['start', 'resume', 'finish', 'status', 'results', 'keys', 'copy', 'download', 'notice']
+  ['controls', 'quantity', 'start', 'resume', 'finish', 'status', 'results', 'keys', 'copy', 'download', 'notice']
     .map(id => [id, document.getElementById(id)]),
 );
+ui.quantity.max = String(Number.MAX_SAFE_INTEGER);
 
 let batch;
 let busy = false;
@@ -13,28 +14,31 @@ let commandError = '';
 function render() {
   if (!batch) return;
   const count = batch.keys.length - batch.offset;
-  const status = count || batch.active ? `本批已保存 ${count}/${batchSize} 个 Key。` : '尚未创建 Key。';
+  const targetCount = batch.targetCount ?? defaultTargetCount;
+  const status = count || batch.active ? `本批已保存 ${count}/${targetCount} 个 Key。` : '尚未创建 Key。';
   const progress = batch.error || (batch.active ? '正在处理…' : '');
   const retry = batch.active && batch.retryAt ? '稍后自动继续。' : '';
   ui.status.textContent = [status, commandError || progress, retry].filter(Boolean).join(' ');
   ui.status.dataset.tone = commandError || batch.paused ? 'error' : '';
+  if (batch.active) ui.quantity.value = targetCount;
+  ui.quantity.disabled = ui.start.disabled = busy || batch.active;
   ui.start.hidden = batch.active;
   ui.resume.hidden = !batch.active || !batch.paused;
   ui.finish.hidden = !batch.active;
-  ui.start.disabled = ui.resume.disabled = ui.finish.disabled = busy;
+  ui.resume.disabled = ui.finish.disabled = busy;
   ui.results.hidden = batch.keys.length === 0;
   ui.keys.value = batch.keys.join('\n');
   ui.copy.disabled = ui.download.disabled = batch.keys.length === 0;
 }
 
-async function operate(batchAction) {
+async function operate(message) {
   if (busy) return;
   busy = true;
   commandError = '';
   ui.notice.textContent = '';
   render();
   try {
-    const response = await chrome.runtime.sendMessage({batchAction});
+    const response = await chrome.runtime.sendMessage(message);
     commandError = response?.error || '';
     batch = await readBatch();
   } catch {
@@ -45,9 +49,12 @@ async function operate(batchAction) {
   }
 }
 
-ui.start.addEventListener('click', () => operate('start'));
-ui.resume.addEventListener('click', () => operate('resume'));
-ui.finish.addEventListener('click', () => operate('finish'));
+ui.controls.addEventListener('submit', event => {
+  event.preventDefault();
+  void operate({batchAction: 'start', targetCount: ui.quantity.valueAsNumber});
+});
+ui.resume.addEventListener('click', () => operate({batchAction: 'resume'}));
+ui.finish.addEventListener('click', () => operate({batchAction: 'finish'}));
 
 ui.copy.addEventListener('click', async () => {
   try {
@@ -76,6 +83,7 @@ try {
     render();
   });
   batch = await readBatch();
+  ui.quantity.value = batch.targetCount;
   render();
 } catch {
   ui.status.textContent = '无法打开实例的本地扩展存储。';

@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-30` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-31` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 ## 推荐内核项目
 
@@ -268,7 +268,7 @@ Ant 为每个实例加密保存一份凭据。重启后仍可使用，登录 GPT
 
 ### 保存 OpenAI API Keys
 
-**OpenAI API Keys** 随默认插件安装，首次加载时固定到 Chromium 工具栏。手动配置插件的实例可在「实例 → 插件」中勾选后启动。点击工具栏图标打开插件，再点「创建 50 个 Key」，会在 OpenAI 页面逐个创建，名称和项目沿用表单默认值，有效期为 1 天。 [OpenAI API Keys 页面](https://platform.openai.com/api-keys)
+**OpenAI API Keys** 随默认插件安装，首次加载时固定到 Chromium 工具栏。手动配置插件的实例可在「实例 → 插件」中勾选后启动。点击工具栏图标，在「创建数量」中输入本批需要的个数，再点「创建 Key」。数量初始为 50，插件会记住上次使用的数量。每个新 Key 的有效期为 7 天，名称和项目沿用表单默认值。 [OpenAI API Keys 页面](https://platform.openai.com/api-keys)
 
 批次在后台运行，关闭结果页后仍会继续。遇到临时限流会延时重试，重启实例后会恢复上次保存的进度。若原提交结果无法确认，插件会保留待确认记录，并提示检查 OpenAI 页面。
 

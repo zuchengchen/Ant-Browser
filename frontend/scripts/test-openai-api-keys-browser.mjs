@@ -173,6 +173,15 @@ async function waitFor(check, message, signal, timeout) {
   assert.fail(message)
 }
 
+function setQuantity(page, value) {
+  return page.evaluate(`(() => {
+    const quantity = document.getElementById('quantity')
+    quantity.value = ${JSON.stringify(String(value))}
+    quantity.dispatchEvent(new Event('input', { bubbles: true }))
+    quantity.dispatchEvent(new Event('change', { bubbles: true }))
+  })()`)
+}
+
 async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, check) {
   const data = await mkdtemp(join(tmpdir(), 'ant-api-keys-browser-'))
   const html = fixtureHTML(narrow)
@@ -219,7 +228,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
       assert.deepEqual(body, {
         form: body.form, edits: { name: 0, project: 0 },
         name: body.form % 3 === 0 ? 'My Test Key' : '',
-        project: 'Default project', expiration: '1 day',
+        project: 'Default project', expiration: '7 days',
       })
       const attempt = ++attempted
       if (rateLimitAt.includes(attempt)) return response(429)
@@ -307,7 +316,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
     await wait(() => initialPage.evaluate(`document.querySelector("#start")?.disabled === false
       && !document.querySelector("#status").textContent.includes("正在读取保存的结果")`), 'Start did not become available')
     assert.equal(visits, 0, 'opening the extension must not load the API keys page')
-    await initialPage.click('start')
+    assert.equal(await initialPage.evaluate('document.querySelector("#quantity").valueAsNumber'), 50)
     await check({
       page: initialPage, extensionOrigin, wait, readBatch,
       send: (...args) => send(...args),
@@ -348,37 +357,59 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
 
 const unavailable = spawnSync(chromeBinary, ['--version'], { stdio: 'ignore', timeout: 5000 }).status !== 0
 
-test('Chromium saves fifty 1-day keys in sequence, reloads them after restart and copies or exports them', { skip: unavailable, timeout: 60_000 }, async (t) => {
-  await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, restart, reopen, download, counts }) => {
+test('Chromium saves fifty 7-day keys by default, restores and exports them, and appends a custom batch', { skip: unavailable, timeout: 75_000 }, async (t) => {
+  await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, readBatch, restart, reopen, download, counts }) => {
+    await page.click('start')
     await wait(async () => {
       const state = await page.evaluate(`({
         tone: document.querySelector('#status')?.dataset.tone,
         text: document.querySelector('#status')?.textContent,
         canCopy: document.querySelector('#copy')?.disabled === false,
-        done: document.querySelector('#start')?.matches(':not([hidden]):enabled'),
+        done: !!document.querySelector('#start:enabled')?.getClientRects().length,
       })`)
       assert.notEqual(state.tone, 'error', state.text)
       return state.done && state.canCopy && state.text.includes('50/50') && counts().closed === 50
     }, 'Batch did not complete', 45_000)
     assert.deepEqual(counts(), { attempted: 50, closed: 50, visits: 1 })
+    assert.equal((await readBatch()).targetCount, 50)
     const expected = Array.from({ length: 50 }, (_, index) => fixtureKey(index + 1)).join('\n')
     assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected)
+    // Older extension versions saved the same keys and offset without a target count.
+    await page.evaluate(`chrome.storage.local.get('${storageName}').then(stored => {
+      delete stored.${storageName}.targetCount
+      return chrome.storage.local.set(stored)
+    })`)
     await restart()
     const persisted = await reopen()
     await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'Saved batch was not available after restarting Chromium')
     assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), expected)
+    assert.match(await persisted.evaluate('document.querySelector("#status").textContent'), /50\/50/)
     await persisted.click('copy')
     await wait(() => persisted.evaluate('document.querySelector("#notice")?.textContent.includes("已复制")'), 'Copy did not report success')
     await send('Browser.grantPermissions', { origin: extensionOrigin, permissions: ['clipboardReadWrite'] })
     const clipboard = await wait(() => persisted.evaluate('navigator.clipboard.readText()'), 'Clipboard stayed empty')
     assert.equal(clipboard, expected)
     assert.equal(await download(persisted), expected + '\n')
+    await setQuantity(persisted, 2)
+    await persisted.click('start')
+    const appended = await wait(async () => {
+      const batch = await readBatch()
+      return batch.targetCount === 2 && !batch.active && batch
+    }, 'The second batch did not finish after two new keys', 15_000)
+    assert.equal(appended.offset, 50)
+    assert.equal(counts().attempted, 52)
+    assert.equal(counts().closed, 52)
+    assert.equal(appended.keys.join('\n'), [expected, fixtureKey(51), fixtureKey(52)].join('\n'))
+    await wait(() => persisted.evaluate('document.querySelector("#status").textContent.includes("2/2")'), 'Missing custom batch progress')
   })
 })
 
-test('Chromium retries temporary rate limits with the results tab closed and resumes after restarting', { skip: unavailable, timeout: 120_000 }, async (t) => {
+test('Chromium resumes a custom batch after temporary rate limits, closing the results tab and restarting', { skip: unavailable, timeout: 120_000 }, async (t) => {
   const rejected = [4, 9]
+  const targetCount = 10
   await withFixture(t, { rateLimitAt: rejected, narrow: true }, async ({ page, wait, readBatch, restart, reopen, counts }) => {
+    await setQuantity(page, targetCount)
+    await page.click('start')
     const waitForRetry = attempt => wait(async () => {
       if (counts().attempted !== attempt) return false
       const batch = await readBatch()
@@ -386,6 +417,7 @@ test('Chromium retries temporary rate limits with the results tab closed and res
     }, `Submission ${attempt} did not schedule a retry`, 30_000)
     const firstRetry = await waitForRetry(rejected[0])
     assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
+    assert.equal(firstRetry.targetCount, targetCount)
     assert.equal(firstRetry.pending, null, 'the rejected request should be cleared before retrying')
     assert.deepEqual(firstRetry.keys, [1, 2, 3].map(fixtureKey))
     await page.close()
@@ -397,23 +429,34 @@ test('Chromium retries temporary rate limits with the results tab closed and res
     await wait(() => counts().attempted > rejected[1], 'The background worker did not resume without the results tab', 45_000)
     await wait(async () => {
       const batch = await readBatch()
-      return batch?.active === false && counts().closed === 50
+      return batch?.active === false && counts().closed === targetCount
     }, 'Chromium did not automatically finish the saved batch after restarting', 75_000)
-    assert.deepEqual(counts(), { attempted: 52, closed: 50, visits: 3 })
-    const expected = Array.from({ length: 52 }, (_, index) => index + 1)
+    const attempts = targetCount + rejected.length
+    assert.deepEqual(counts(), { attempted: attempts, closed: targetCount, visits: 3 })
+    const expected = Array.from({ length: attempts }, (_, index) => index + 1)
       .filter(attempt => !rejected.includes(attempt)).map(fixtureKey)
     assert.deepEqual((await readBatch()).keys, expected)
     const persisted = await reopen()
     await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'The resumed batch was not available after reopening')
+    assert.equal(await persisted.evaluate('document.querySelector("#quantity").valueAsNumber'), targetCount)
     assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), expected.join('\n'))
   })
 })
 
-test('Chromium keeps an unconfirmed submission after its tab closes', { skip: unavailable, timeout: 60_000 }, async (t) => {
+test('Chromium rejects invalid quantities and keeps an unconfirmed submission after its tab closes', { skip: unavailable, timeout: 60_000 }, async (t) => {
   await withFixture(t, { holdAt: 4 }, async ({ page, wait, readBatch, closePlatform, counts }) => {
+    for (const invalid of ['', '0', '1.5', String(Number.MAX_SAFE_INTEGER + 1)]) {
+      await setQuantity(page, invalid)
+      await page.click('start')
+      assert.ok(!(await readBatch())?.active, 'Invalid quantity started a batch: ' + invalid)
+    }
+    assert.deepEqual(counts(), { attempted: 0, closed: 0, visits: 0 })
+    await setQuantity(page, 51)
+    await page.click('start')
     await wait(() => counts().attempted === 4, 'The in-flight submission did not start', 25_000)
     const submitted = await readBatch()
     assert.ok(submitted.pending)
+    assert.equal(submitted.targetCount, 51)
     const expected = [1, 2, 3].map(fixtureKey)
     assert.deepEqual(submitted.keys, expected)
     await closePlatform()
