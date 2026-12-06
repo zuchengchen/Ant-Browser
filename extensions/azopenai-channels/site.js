@@ -1,7 +1,7 @@
 import { creationReceipt } from './creation-receipt.js';
 import { channelTiers, normalizeChannelSettings } from './settings.js';
 export { prepareChannelTab } from './login.js';
-export { enableChannel } from './enable.js';
+export { enableChannel, readChannelStatuses } from './enable.js';
 
 // Chromium serializes this function into the site's isolated world. It receives
 // only the key for the current form, even when the panel holds a larger batch.
@@ -16,7 +16,8 @@ async function createChannel(key, nameValue, tier, weight) {
   // The type option contains an SVG title as well as its visible OpenAI label.
   const text = element => (element?.innerText ?? element?.textContent ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
   const visible = element => !!element?.getClientRects().length && getComputedStyle(element).visibility !== 'hidden';
-  const enabled = element => visible(element) && !element.matches(':disabled, [aria-disabled="true"]');
+  const enabled = element => visible(element) && !element.matches(':disabled, [aria-disabled="true"]') &&
+    !element.closest('[aria-hidden="true"], [inert]') && getComputedStyle(element).pointerEvents !== 'none';
   const button = (scope, label) => [...scope.querySelectorAll('button')].find(b => enabled(b) && label.test(text(b)));
   const activeDialog = () => [...document.querySelectorAll('[role="dialog"]')].find(visible);
   const noticeSelector = '[role="alert"], .semi-form-field-error-message';
@@ -25,21 +26,22 @@ async function createChannel(key, nameValue, tier, weight) {
     return !!match && match[1].toLowerCase() === tier && Number(match[2]) === weight;
   };
 
-  function waitFor(read, timeout = 8000) {
-    const current = read();
-    if (current) return Promise.resolve(current);
+  async function waitFor(read, timeout = 8000) {
+    const deadline = Date.now() + timeout;
+    const first = read();
+    if (first) return first;
     return new Promise(resolve => {
-      function finish(value) {
-        observer.disconnect();
-        clearTimeout(timer);
-        resolve(value);
-      }
-      const observer = new MutationObserver(() => {
+      function check() {
         const value = read();
-        if (value) finish(value);
-      });
-      const timer = setTimeout(() => finish(null), timeout);
+        if (!value && Date.now() < deadline) return;
+        observer.disconnect();
+        clearInterval(poll);
+        resolve(value || null);
+      }
+      const observer = new MutationObserver(check);
       observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
+      // CSS visibility can change without a mutation, while background tabs may throttle timers.
+      const poll = setInterval(check, 100);
     });
   }
 
@@ -51,18 +53,53 @@ async function createChannel(key, nameValue, tier, weight) {
     return text(combo?.querySelector('.semi-select-selection-text'));
   }
 
-  async function choose(combo, matches) {
-    if (matches(selected(combo))) return true;
-    if (!enabled(combo)) return false;
-    combo.click();
-    const option = await waitFor(() => {
+  // An occluded tab can finish a Semi exit animation without delivering animationend.
+  // Only complete an exit initiated on this particular popover or sheet.
+  const finishedAt = new WeakMap();
+  function finishHiddenExit(owner, hideClass, animationName) {
+    if (!document.hidden || !owner?.isConnected || !owner.classList.contains(hideClass)) return;
+    const animation = owner.getAnimations().find(item => item.animationName === animationName);
+    if (!animation) return;
+    if (!finishedAt.has(animation)) {
+      if (animation.playState !== 'finished') animation.finish();
+      finishedAt.set(animation, Date.now());
+    } else if (animation.playState === 'finished' && Date.now() - finishedAt.get(animation) >= 200) {
+      finishedAt.set(animation, Infinity);
+      owner.dispatchEvent(new AnimationEvent('animationend', { bubbles: true, animationName }));
+    }
+  }
+
+  async function choose(sheet, fieldId, matches) {
+    const current = () => field(sheet, fieldId, '[role="combobox"]');
+    let openedCombo;
+    let clickedOption;
+    let closingPopup;
+    const confirmed = await waitFor(() => {
+      const combo = current();
+      if (!enabled(combo)) return false;
+      if (matches(selected(combo))) return true;
+      if (combo.getAttribute('aria-expanded') !== 'true') {
+        // Semi commits a controlled Select in afterClose.
+        finishHiddenExit(closingPopup, 'semi-tooltip-animation-hide', 'semi-tooltip-zoomOut');
+        // Re-query a remounted trigger. Clicking one that is already opening closes its popover.
+        if (combo !== openedCombo && !clickedOption) {
+          openedCombo = combo;
+          combo.click();
+        }
+        return false;
+      }
       const popup = document.getElementById(combo.getAttribute('aria-controls'));
-      return popup && [...popup.querySelectorAll('[role="option"], .semi-select-option-custom')]
+      if (!visible(popup)) return false;
+      const option = [...popup.querySelectorAll('[role="option"], .semi-select-option-custom')]
         .find(item => enabled(item) && matches(text(item)));
+      if (option && option !== clickedOption) {
+        clickedOption = option;
+        closingPopup = popup.closest('.semi-popover-wrapper, .semi-tooltip-wrapper');
+        option.click();
+      }
+      return false;
     });
-    if (!option) return false;
-    option.click();
-    return !!(await waitFor(() => matches(selected(combo))));
+    return Boolean(confirmed);
   }
 
   function setInput(input, value) {
@@ -71,9 +108,16 @@ async function createChannel(key, nameValue, tier, weight) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
   }
 
-  function closeSheet(sheet) {
-    const cancel = button(sheet, /^(?:取消|Cancel)$/i);
-    if (cancel) cancel.click();
+  async function closeSheet(sheet, clickCancel = true) {
+    const owner = sheet.closest('.semi-sidesheet-inner');
+    if (clickCancel && visible(sheet) && !owner?.classList.contains('semi-sidesheet-animation-content_hide_left')) {
+      button(sheet, /^(?:取消|Cancel)$/i)?.click();
+    }
+    await waitFor(() => {
+      if (!visible(sheet)) return true;
+      finishHiddenExit(owner, 'semi-sidesheet-animation-content_hide_left', 'semi-sidesheet-slideHide_left');
+      return !visible(sheet);
+    });
   }
 
   function feedback(element, sheet) {
@@ -112,12 +156,13 @@ async function createChannel(key, nameValue, tier, weight) {
 
   let submitted = false;
   try {
-    const type = field(sheet, 'type', '[role="combobox"]');
-    const typeOK = await choose(type, value => value === 'OpenAI');
-    const tierField = field(sheet, 'openai_tier', '[role="combobox"]');
-    if (!typeOK || !await choose(tierField, matchesTier)) {
-      closeSheet(sheet);
-      return blocked('无法选中 OpenAI 和本批设置的渠道等级，请检查渠道表单。');
+    if (!await choose(sheet, 'type', value => value === 'OpenAI')) {
+      await closeSheet(sheet);
+      return blocked('无法确认渠道类型已选为 OpenAI，请检查渠道表单。');
+    }
+    if (!await choose(sheet, 'openai_tier', matchesTier)) {
+      await closeSheet(sheet);
+      return blocked(`无法确认等级 ${tier}（权重 ${weight}）已选中，请检查渠道表单。`);
     }
     const name = field(sheet, 'name', 'input');
     const secret = field(sheet, 'key', 'input');
@@ -127,9 +172,11 @@ async function createChannel(key, nameValue, tier, weight) {
     setInput(name, nameValue);
     setInput(secret, key);
     const submit = button(sheet, /^(?:提交|Submit)$/i);
+    const type = field(sheet, 'type', '[role="combobox"]');
+    const tierField = field(sheet, 'openai_tier', '[role="combobox"]');
     if (!submit || !isChannelPage() || !sheet.isConnected || name.value !== nameValue || secret.value !== key ||
         selected(type) !== 'OpenAI' || !matchesTier(selected(tierField))) {
-      closeSheet(sheet);
+      await closeSheet(sheet);
       return blocked('提交前核对未通过，请检查渠道页。');
     }
 
@@ -147,14 +194,13 @@ async function createChannel(key, nameValue, tier, weight) {
       return !isChannelPage() && uncertain();
     }, 90000);
     if (!result || result.state === 'uncertain') return uncertain();
-    if (result.state !== 'success' && visible(sheet)) closeSheet(sheet);
-    await waitFor(() => !visible(sheet));
+    await closeSheet(sheet, result.state !== 'success');
     // The site suppresses identical error messages for five seconds.
     if (result.state === 'rejected') await new Promise(resolve => setTimeout(resolve, 5100));
     return result;
   } catch {
     if (submitted) return uncertain();
-    closeSheet(sheet);
+    await closeSheet(sheet);
     return blocked('未能填好渠道表单，请检查渠道页后重试。');
   }
 }

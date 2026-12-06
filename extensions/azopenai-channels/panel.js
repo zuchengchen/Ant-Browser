@@ -1,4 +1,4 @@
-import { prepareChannelTab, submitChannel, enableChannel } from './site.js';
+import { prepareChannelTab, submitChannel, enableChannel, readChannelStatuses } from './site.js';
 import { channelTiers, defaultChannelSettings, normalizeChannelSettings } from './settings.js';
 
 const byId = id => document.getElementById(id);
@@ -12,12 +12,14 @@ const start = byId('start-batch');
 const resume = byId('continue-batch');
 const skip = byId('skip-line');
 const end = byId('end-batch');
+const refresh = byId('refresh-status');
 const loginStatus = byId('login-status');
 const loginSlot = 'azopenai.login';
 const settingsSlot = 'azopenai.channelSettings';
 const stateLabels = {
   pending: '待处理', sending: '创建中', activating: '启用中', success: '已启用', rejected: '已拒绝',
-  activation_pending: '待启用', created: '待启用',
+  activation_pending: '待启用', created: '待启用', auto_disabled: '站点自动禁用',
+  disabled: '已禁用', unverified: '状态待核实',
   uncertain: '待核实', blocked: '受阻', skipped: '已跳过', stopped: '已停止',
 };
 let rows = [];
@@ -74,6 +76,10 @@ function retryableRow() {
   return rows.find(row => row.state === 'blocked' || row.state === 'activation_pending');
 }
 
+function canReview(row) {
+  return row.creation?.channelId && ['success', 'auto_disabled', 'disabled', 'unverified'].includes(row.state);
+}
+
 function controls() {
   const inBatch = remaining() > 0 || (running && rows.length > 0);
   byId('entry').hidden = inBatch;
@@ -89,6 +95,7 @@ function controls() {
   end.hidden = !inBatch;
   end.disabled = stopRequested && running;
   end.textContent = running ? '停止剩余条目' : '结束本批';
+  refresh.hidden = inBatch || !rows.some(canReview);
   for (const field of [keysInput, username, password, byId('remember-login'), byId('clear-login')]) {
     field.disabled = running;
   }
@@ -107,7 +114,7 @@ function announce(message, attention = false) {
   const labels = [`已启用 ${counts.success || 0}`, `待创建 ${(counts.pending || 0) + (counts.blocked || 0)}`];
   const pendingActivation = (counts.created || 0) + (counts.activation_pending || 0);
   if (pendingActivation) labels.push(`已创建待启用 ${pendingActivation}`);
-  for (const state of ['sending', 'activating', 'rejected', 'uncertain', 'skipped', 'stopped']) {
+  for (const state of ['sending', 'activating', 'auto_disabled', 'disabled', 'unverified', 'rejected', 'uncertain', 'skipped', 'stopped']) {
     if (counts[state]) labels.push(`${stateLabels[state]} ${counts[state]}`);
   }
   byId('result-counts').textContent = labels.join(' · ');
@@ -183,6 +190,39 @@ function creationReceipt(channelId) {
   return Number.isSafeInteger(channelId) && channelId > 0 ? { state: 'created', channelId } : { state: 'created' };
 }
 
+function showActivation(row, result) {
+  const { channelId } = row.creation;
+  const message = siteHint(result?.message);
+  const state = result?.state;
+  if (state === 'enabled') {
+    setRow(row, 'success', `渠道 #${channelId}`);
+    return { state, channelId };
+  }
+  if (state === 'auto_disabled') {
+    setRow(row, state, `渠道 #${channelId} · ${message || '站点已自动禁用该渠道。'}`);
+    return { state, channelId, message };
+  }
+  setRow(row, state === 'disabled' ? 'disabled' : 'unverified', `渠道 #${channelId}`);
+  return row.creation;
+}
+
+async function reviewResults(tabId) {
+  const known = rows.filter(canReview);
+  if (!known.length) return tabId;
+  announce('正在向站点复查本批渠道状态…');
+  let latest;
+  try {
+    tabId ??= await prepareChannelTab(credentials());
+    latest = await readChannelStatuses(tabId, known.map(row => row.creation.channelId));
+  } catch {
+    // An unavailable status read must not leave previous successes displayed as current.
+  }
+  const receipts = {};
+  for (const row of known) receipts[row.slot] = showActivation(row, latest?.[row.creation.channelId]);
+  await chrome.storage.session.set(receipts);
+  return tabId;
+}
+
 function pauseActivation(row, hint) {
   const id = row.creation.channelId;
   const message = id ? `渠道 #${id} 已创建。${hint || '请核对后重试启用。'}` : '渠道已创建，未取得渠道 ID，请在渠道管理页核对并启用。';
@@ -222,20 +262,15 @@ async function processBatch() {
   let tabId;
   for (const row of rows) {
     if (stopRequested) break;
-    const retryActivation = row.state === 'activation_pending';
-    if (row.state !== 'pending' && row.state !== 'blocked' && !retryActivation) continue;
+    if (!['pending', 'blocked', 'activation_pending'].includes(row.state)) continue;
     currentRow = row;
     row.slot ??= await receiptSlot(row.key);
     const receipt = (await chrome.storage.session.get(row.slot))[row.slot];
-    if (receipt?.state === 'enabled') {
-      row.key = '';
-      setRow(row, 'skipped', `渠道 #${receipt.channelId} 此前已启用`);
-      continue;
-    }
-    if (receipt === 'success' || receipt?.state === 'created') {
+    if (receipt === 'success' || ['created', 'enabled', 'auto_disabled'].includes(receipt?.state)) {
       row.key = '';
       row.creation = creationReceipt(receipt.channelId);
-      if (!retryActivation || !row.creation.channelId) {
+      // A confirmed creation can resume by ID without sending the key again.
+      if (!row.creation.channelId) {
         pauseActivation(row);
         return tabId;
       }
@@ -278,14 +313,18 @@ async function processBatch() {
     } catch {
       // The created receipt remains available for an explicit activation retry.
     }
-    if (activation?.state !== 'enabled') {
+    if (!['enabled', 'auto_disabled'].includes(activation?.state)) {
       pauseActivation(row, siteHint(activation?.message));
       return tabId;
     }
-    await chrome.storage.session.set({ [row.slot]: { state: 'enabled', channelId } });
-    setRow(row, 'success', `渠道 #${channelId}`);
+    await chrome.storage.session.set({ [row.slot]: showActivation(row, activation) });
   }
-  if (!stopRequested) announce('本批处理完毕。');
+  if (!stopRequested) {
+    currentRow = undefined;
+    tabId = await reviewResults(tabId);
+    const time = new Date().toLocaleTimeString('zh-CN', { hour12: false });
+    announce(rows.some(canReview) ? `本批处理完毕。状态复查于 ${time}。` : '本批处理完毕。', Boolean(counts.unverified));
+  }
   return tabId;
 }
 
@@ -363,6 +402,9 @@ byId('batch-form').addEventListener('submit', event => {
   if (!remaining() && keysInput.value.trim()) void runBatch(false);
 });
 resume.addEventListener('click', () => void runBatch(true));
+refresh.addEventListener('click', () => {
+  if (!remaining() && rows.some(canReview)) void runBatch(true);
+});
 skip.addEventListener('click', () => {
   const row = retryableRow();
   if (!row || running) return;

@@ -53,7 +53,10 @@
 
     <p id="batch-status" role="status" aria-live="polite" aria-atomic="true"></p>
     <section id="results" aria-labelledby="results-heading" hidden>
-      <h2 id="results-heading">本次结果</h2>
+      <div class="result-heading">
+        <h2 id="results-heading">本次结果</h2>
+        <button id="refresh-status" type="button" class="plain" hidden>复查本批状态</button>
+      </div>
       <p id="result-counts"></p>
       <ol id="results-list" aria-label="各行的提交结果"></ol>
     </section>
