@@ -1,7 +1,7 @@
 // Chrome runs this in the main frame's MAIN world. The site submits the form
 // with Axios/XHR and its success toast omits the ID returned by that request.
 // Observe that one form submission without making a second network request.
-export function creationReceipt(action, runId, expectedKey) {
+export function creationReceipt(action, runId, expectedKey, name, tier) {
   const slot = '__antAzOpenAIChannelReceipt';
   const endpoint = '/api/third-party/channel';
   const previous = window[slot];
@@ -46,9 +46,9 @@ export function creationReceipt(action, runId, expectedKey) {
     try {
       const request = JSON.parse(body);
       const channel = request?.channel;
-      if (request.mode !== 'single' || channel?.key !== expectedKey || channel.name !== '1' || channel.type !== 1) return false;
+      if (request.mode !== 'single' || channel?.key !== expectedKey || channel.name !== name || channel.type !== 1) return false;
       const settings = typeof channel.settings === 'string' ? JSON.parse(channel.settings) : channel.settings;
-      return settings?.openai_tier === 'grow';
+      return settings?.openai_tier === tier;
     } catch {
       return false;
     }

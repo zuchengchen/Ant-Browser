@@ -1,7 +1,11 @@
 import { prepareChannelTab, submitChannel, enableChannel } from './site.js';
+import { channelTiers, defaultChannelSettings, normalizeChannelSettings } from './settings.js';
 
 const byId = id => document.getElementById(id);
 const keysInput = byId('api-keys');
+const channelName = byId('channel-name');
+const channelTier = byId('channel-tier');
+const settingsError = byId('settings-error');
 const username = byId('username');
 const password = byId('password');
 const start = byId('start-batch');
@@ -10,6 +14,7 @@ const skip = byId('skip-line');
 const end = byId('end-batch');
 const loginStatus = byId('login-status');
 const loginSlot = 'azopenai.login';
+const settingsSlot = 'azopenai.channelSettings';
 const stateLabels = {
   pending: '待处理', sending: '创建中', activating: '启用中', success: '已启用', rejected: '已拒绝',
   activation_pending: '待启用', created: '待启用',
@@ -21,6 +26,45 @@ let currentRow;
 let running = false;
 let stopRequested = false;
 let loginTouched = false;
+let settingsReady = false;
+let batchSettings;
+
+function showChannelSettings(settings) {
+  channelName.value = settings.name;
+  channelTier.value = settings.tier;
+}
+
+async function restoreChannelSettings() {
+  for (const tier of channelTiers) channelTier.add(new Option(tier.label, tier.value));
+  showChannelSettings(defaultChannelSettings);
+  try {
+    const saved = (await chrome.storage.local.get(settingsSlot))[settingsSlot];
+    if (saved !== undefined) showChannelSettings(normalizeChannelSettings(saved));
+  } catch {
+    settingsError.textContent = '未能恢复上次渠道设置，已使用默认值。';
+  }
+  settingsReady = true;
+  controls();
+}
+
+function readChannelSettings() {
+  try {
+    const settings = normalizeChannelSettings({ name: channelName.value, tier: channelTier.value });
+    settingsError.textContent = '';
+    return settings;
+  } catch (error) {
+    settingsError.textContent = error.message;
+    return null;
+  }
+}
+
+async function rememberChannelSettings(settings) {
+  try {
+    await chrome.storage.local.set({ [settingsSlot]: settings });
+  } catch {
+    settingsError.textContent = '未能保存渠道设置，本次仍可使用。';
+  }
+}
 
 function remaining() {
   return (counts.pending || 0) + (counts.blocked || 0) + (counts.activation_pending || 0);
@@ -34,7 +78,8 @@ function controls() {
   const inBatch = remaining() > 0 || (running && rows.length > 0);
   byId('entry').hidden = inBatch;
   start.hidden = inBatch;
-  start.disabled = running || !keysInput.value.trim();
+  start.disabled = !settingsReady || running || !keysInput.value.trim();
+  channelName.disabled = channelTier.disabled = !settingsReady || inBatch || running;
   resume.hidden = running || !remaining();
   const blocked = retryableRow();
   resume.textContent = blocked ? `重试第 ${blocked.line} 行并继续` : '继续剩余条目';
@@ -156,7 +201,7 @@ async function createRow(tabId, row) {
   announce(`正在创建第 ${row.line} 行的渠道…`);
   let result;
   try {
-    result = await submitChannel(tabId, row.key);
+    result = await submitChannel(tabId, row.key, batchSettings);
   } catch {
     // The site may already have created the channel.
   }
@@ -258,7 +303,9 @@ function stopRemaining() {
 }
 
 async function runBatch(continuing) {
-  if (running) return;
+  if (running || !settingsReady) return;
+  const settings = continuing ? batchSettings : readChannelSettings();
+  if (!settings) return;
   running = true;
   stopRequested = false;
   controls();
@@ -268,7 +315,12 @@ async function runBatch(continuing) {
         announce('另一扩展页正在提交，请等该批处理完成后再试。', true);
         return;
       }
-      if (!continuing) readBatch();
+      if (!continuing) {
+        batchSettings = Object.freeze(settings);
+        showChannelSettings(batchSettings);
+        await rememberChannelSettings(batchSettings);
+        readBatch();
+      }
       const tabId = await processBatch();
       if (Number.isInteger(tabId)) {
         const site = await chrome.tabs.get(tabId).catch(() => null);
@@ -299,6 +351,13 @@ async function runBatch(continuing) {
 }
 
 keysInput.addEventListener('input', updateInputCount);
+for (const field of [channelName, channelTier]) {
+  field.addEventListener('change', () => {
+    if (!settingsReady || running || remaining()) return;
+    const settings = readChannelSettings();
+    if (settings) void rememberChannelSettings(settings);
+  });
+}
 byId('batch-form').addEventListener('submit', event => {
   event.preventDefault();
   if (!remaining() && keysInput.value.trim()) void runBatch(false);
@@ -375,3 +434,4 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 updateInputCount();
+void restoreChannelSettings();

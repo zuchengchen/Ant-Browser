@@ -13,11 +13,12 @@
       <h1>批量添加渠道</h1>
       <a id="channel-page" href="https://llm.azopenai.com/console/third-party-channel" target="_blank" rel="noopener noreferrer">打开渠道管理 <span aria-hidden="true">↗</span></a>
     </header>
-    <dl class="channel-fields" aria-label="每条渠道的固定设置">
-      <div><dt>类型</dt><dd>OpenAI</dd></div>
-      <div><dt>名称</dt><dd>1</dd></div>
-      <div><dt>渠道等级</dt><dd>Grow <span>（权重 50）</span></dd></div>
-    </dl>
+    <div class="channel-fields" role="group" aria-label="本批渠道设置">
+      <label for="channel-type">类型<output id="channel-type">OpenAI</output></label>
+      <label for="channel-name">名称<input id="channel-name" form="batch-form" type="text" aria-required="true" autocomplete="off" spellcheck="false" disabled></label>
+      <label id="channel-tier-field" for="channel-tier">渠道等级<select id="channel-tier" form="batch-form" disabled></select></label>
+    </div>
+    <p id="settings-error" role="alert"></p>
 
     <details id="login-settings">
       <summary>站点登录设置</summary>

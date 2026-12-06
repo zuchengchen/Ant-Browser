@@ -21,29 +21,29 @@ main {
 }
 header, .label-line, .actions { display: flex; align-items: center; gap: .75rem; flex-wrap: wrap; }
 header, .label-line { justify-content: space-between; }
-h1, h2, p, dl, dd, ol { margin: 0; }
+h1, h2, p, ol { margin: 0; }
 h1 { font-size: clamp(1.55rem, 3.5vw, 2rem); line-height: 1.25; }
 h2 { font-size: 1.15rem; }
 a { color: var(--green); text-decoration-thickness: 1px; text-underline-offset: .2em; }
 a:hover { color: #104c3a; }
 
 .channel-fields {
-  display: flex;
-  flex-wrap: wrap;
-  gap: .75rem 2.5rem;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: .75rem;
   padding: 1rem 0;
   margin-top: .65rem;
   border-bottom: 1px solid var(--border);
 }
-dt, .hint, #key-count, #login-status, #result-counts, .result-note { color: var(--muted); font-size: .875rem; }
-dd { margin-top: .15rem; font-weight: 600; }
-dd span { font-weight: 400; }
+.hint, #key-count, #login-status, #result-counts, .result-note { color: var(--muted); font-size: .875rem; }
+#settings-error:not(:empty) { color: #a3322e; font-size: .875rem; margin-top: .4rem; }
 details { border-bottom: 1px solid var(--border); }
 summary { padding: .85rem 0; cursor: pointer; width: fit-content; font-weight: 600; }
 details[open] { padding-bottom: 1rem; }
 .login-fields { display: grid; grid-template-columns: 1fr 1fr; gap: .8rem; margin: .65rem 0; }
-.login-fields label { display: grid; gap: .3rem; }
-input, textarea {
+.login-fields label, .channel-fields label { display: grid; min-width: 0; gap: .3rem; }
+#channel-type { align-self: center; font-weight: 600; }
+input, select, textarea {
   width: 100%;
   min-width: 0;
   border: 1px solid #92a69a;
@@ -55,7 +55,7 @@ input, textarea {
 }
 textarea { display: block; resize: vertical; min-height: 6rem; font: .95rem/1.65 "IBM Plex Mono", ui-monospace, monospace; }
 textarea::placeholder { color: #66756d; }
-input:disabled { background: #f3f5f3; }
+input:disabled, select:disabled { background: #f3f5f3; color: var(--muted); }
 #batch-form { margin-top: 1.35rem; }
 .label-line { margin-bottom: .45rem; }
 .label-line label { font-size: 1.06rem; font-weight: 650; }
@@ -87,7 +87,7 @@ button:disabled { cursor: default; opacity: .5; }
   main { margin: 0; min-height: 100vh; border: 0; border-radius: 0; }
 }
 @media (max-width: 30rem) {
-  .channel-fields { gap: .6rem 1.4rem; }
+  .channel-fields { grid-template-columns: 1fr; }
   .login-fields { grid-template-columns: 1fr; }
   #results-list li { grid-template-columns: 4rem 1fr; }
   .result-note:not(:empty) { grid-column: 1 / -1; }

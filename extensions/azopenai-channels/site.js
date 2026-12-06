@@ -1,10 +1,11 @@
 import { creationReceipt } from './creation-receipt.js';
+import { channelTiers, normalizeChannelSettings } from './settings.js';
 export { prepareChannelTab } from './login.js';
 export { enableChannel } from './enable.js';
 
 // Chromium serializes this function into the site's isolated world. It receives
 // only the key for the current form, even when the panel holds a larger batch.
-async function createChannel(key) {
+async function createChannel(key, nameValue, tier, weight) {
   const blocked = message => ({ state: 'blocked', message });
   const uncertain = () => ({ state: 'uncertain', message: '请在渠道列表核对本条的创建结果。' });
   const isChannelPage = () => location.origin === 'https://llm.azopenai.com' &&
@@ -12,13 +13,17 @@ async function createChannel(key) {
   if (!isChannelPage()) return blocked('请先打开第三方渠道管理页并完成登录。');
   if (!key || /\s/.test(key)) return blocked('每行只能填写一条完整密钥。');
 
-  const text = element => (element?.textContent || '').normalize('NFKC').replace(/\s+/g, ' ').trim();
+  // The type option contains an SVG title as well as its visible OpenAI label.
+  const text = element => (element?.innerText ?? element?.textContent ?? '').normalize('NFKC').replace(/\s+/g, ' ').trim();
   const visible = element => !!element?.getClientRects().length && getComputedStyle(element).visibility !== 'hidden';
   const enabled = element => visible(element) && !element.matches(':disabled, [aria-disabled="true"]');
   const button = (scope, label) => [...scope.querySelectorAll('button')].find(b => enabled(b) && label.test(text(b)));
   const activeDialog = () => [...document.querySelectorAll('[role="dialog"]')].find(visible);
   const noticeSelector = '[role="alert"], .semi-form-field-error-message';
-  const grow = /^Grow\s*\(\s*(?:权重|Weight)\s*50\s*\)$/i;
+  const matchesTier = value => {
+    const match = /^(Build|Launch|Grow)\s*\(\s*(?:权重|Weight)\s*(\d+)\s*\)$/i.exec(value);
+    return !!match && match[1].toLowerCase() === tier && Number(match[2]) === weight;
+  };
 
   function waitFor(read, timeout = 8000) {
     const current = read();
@@ -46,18 +51,18 @@ async function createChannel(key) {
     return text(combo?.querySelector('.semi-select-selection-text'));
   }
 
-  async function choose(combo, pattern) {
-    if (pattern.test(selected(combo))) return true;
+  async function choose(combo, matches) {
+    if (matches(selected(combo))) return true;
     if (!enabled(combo)) return false;
     combo.click();
     const option = await waitFor(() => {
       const popup = document.getElementById(combo.getAttribute('aria-controls'));
       return popup && [...popup.querySelectorAll('[role="option"], .semi-select-option-custom')]
-        .find(item => enabled(item) && pattern.test(text(item)));
+        .find(item => enabled(item) && matches(text(item)));
     });
     if (!option) return false;
     option.click();
-    return !!(await waitFor(() => pattern.test(selected(combo))));
+    return !!(await waitFor(() => matches(selected(combo))));
   }
 
   function setInput(input, value) {
@@ -108,22 +113,22 @@ async function createChannel(key) {
   let submitted = false;
   try {
     const type = field(sheet, 'type', '[role="combobox"]');
-    const typeOK = await choose(type, /^OpenAI$/);
-    const tier = field(sheet, 'openai_tier', '[role="combobox"]');
-    if (!typeOK || !await choose(tier, grow)) {
+    const typeOK = await choose(type, value => value === 'OpenAI');
+    const tierField = field(sheet, 'openai_tier', '[role="combobox"]');
+    if (!typeOK || !await choose(tierField, matchesTier)) {
       closeSheet(sheet);
-      return blocked('无法选中 OpenAI 和 Grow（权重 50），请检查渠道表单。');
+      return blocked('无法选中 OpenAI 和本批设置的渠道等级，请检查渠道表单。');
     }
     const name = field(sheet, 'name', 'input');
     const secret = field(sheet, 'key', 'input');
     if (!enabled(name) || !enabled(secret) || secret.value) {
       return blocked('请检查新建表单中的名称和单密钥输入框。');
     }
-    setInput(name, '1');
+    setInput(name, nameValue);
     setInput(secret, key);
     const submit = button(sheet, /^(?:提交|Submit)$/i);
-    if (!submit || !isChannelPage() || !sheet.isConnected || name.value !== '1' || secret.value !== key ||
-        selected(type) !== 'OpenAI' || !grow.test(selected(tier))) {
+    if (!submit || !isChannelPage() || !sheet.isConnected || name.value !== nameValue || secret.value !== key ||
+        selected(type) !== 'OpenAI' || !matchesTier(selected(tierField))) {
       closeSheet(sheet);
       return blocked('提交前核对未通过，请检查渠道页。');
     }
@@ -154,7 +159,15 @@ async function createChannel(key) {
   }
 }
 
-export async function submitChannel(tabId, key) {
+export async function submitChannel(tabId, key, options) {
+  let settings;
+  try {
+    settings = normalizeChannelSettings(options);
+  } catch (error) {
+    return { state: 'blocked', message: error.message };
+  }
+  const { name, tier } = settings;
+  const { weight } = channelTiers.find(option => option.value === tier);
   const tab = await chrome.tabs.get(tabId).catch(() => null);
   if (!tab?.url || !/^https:\/\/llm\.azopenai\.com\/console\/third-party-channel\/?(?:[?#]|$)/.test(tab.url)) {
     return { state: 'blocked', message: '渠道页已关闭或跳转，请重新打开渠道页或完成登录。' };
@@ -169,7 +182,7 @@ export async function submitChannel(tabId, key) {
     target: { tabId, frameIds: [0] }, world: 'MAIN',
     func: creationReceipt, args: [action, runId, ...args],
   }).then(([execution]) => execution?.result).catch(() => null);
-  if (await receipt('arm', key) !== true) {
+  if (await receipt('arm', key, name, tier) !== true) {
     return { state: 'blocked', message: '无法在渠道页读取本次创建的渠道 ID，请刷新渠道页后重试。' };
   }
   let result;
@@ -177,7 +190,7 @@ export async function submitChannel(tabId, key) {
     const [execution] = await chrome.scripting.executeScript({
       target: { tabId },
       func: createChannel,
-      args: [key],
+      args: [key, name, tier, weight],
     });
     result = execution?.result;
   } catch {

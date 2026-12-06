@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { submitChannel } from './azopenai-channels/site.js';
 import { creationReceipt } from './azopenai-channels/creation-receipt.js';
+import { normalizeChannelSettings } from './azopenai-channels/settings.js';
 
 const channelUrl = 'https://llm.azopenai.com/console/third-party-channel';
 
@@ -37,11 +38,29 @@ function useTab(t, url, execute, createdId = null) {
 test('activates the Semi UI channel form before handing it one key', async t => {
   const { tab, events } = useTab(t, channelUrl, (tab, args) => {
     assert.equal(tab.active, true);
-    assert.deepEqual(args, ['sample-one']);
+    assert.deepEqual(args, ['sample-one', '1', 'grow', 50]);
     return [{ result: { state: 'success' } }];
   }, 127);
   assert.deepEqual(await submitChannel(tab.id, 'sample-one'), { state: 'success', channelId: 127 });
   assert.deepEqual(events, ['activate', 'arm', 'inject', 'take']);
+});
+
+test('uses the batch name and grade while keeping the channel type fixed to OpenAI', async t => {
+  const { tab } = useTab(t, channelUrl, (_, args) => {
+    assert.deepEqual(args, ['sample-key', '测试 A', 'launch', 30]);
+    return [{ result: { state: 'success' } }];
+  });
+  const saved = { name: '  测试 A  ', tier: 'launch', type: 14 };
+  assert.deepEqual(normalizeChannelSettings(saved), { name: '测试 A', tier: 'launch', type: 1 });
+  assert.equal((await submitChannel(tab.id, 'sample-key', saved)).state, 'success');
+});
+
+test('rejects a blank name or unknown grade before touching the site tab', async t => {
+  const { tab, events } = useTab(t, channelUrl, assert.fail);
+  for (const settings of [{ name: ' ', tier: 'grow' }, { name: '1', tier: 'invalid' }]) {
+    assert.equal((await submitChannel(tab.id, 'sample-key', settings)).state, 'blocked');
+  }
+  assert.deepEqual(events, []);
 });
 
 test('a redirect to login blocks the row before sending the key', async t => {
@@ -83,18 +102,21 @@ test('captures only the matching single-create response and restores the site tr
     delete globalThis.XMLHttpRequest;
     delete globalThis.location;
   });
-  assert.equal(creationReceipt('arm', 'run-a', 'sample-one'), true);
-  function siteSubmission(key) {
+  assert.equal(creationReceipt('arm', 'run-a', 'sample-one', '批次 A', 'build'), true);
+  function siteSubmission(key, name = '批次 A', tier = 'build', type = 1) {
     const req = new Request();
     req.open('POST', createURL);
     const body = JSON.stringify({ mode: 'single', channel: {
-      key, name: '1', type: 1, settings: JSON.stringify({ openai_tier: 'grow' }),
+      key, name, type, settings: JSON.stringify({ openai_tier: tier }),
     } });
     req.send(body);
     assert.equal(req.sent, body);
     return req;
   }
   const other = siteSubmission('another-key');
+  siteSubmission('sample-one', '批次 B').respond(203);
+  siteSubmission('sample-one', '批次 A', 'grow').respond(204);
+  siteSubmission('sample-one', '批次 A', 'build', 14).respond(205);
   const ours = siteSubmission('sample-one');
   ours.respond(201);
   other.respond(202);
