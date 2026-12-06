@@ -7,10 +7,6 @@ const platformURL = new URL('https://platform.openai.com/api-keys');
 const alarmName = 'openaiApiKeysRetry';
 const ownedTabKey = 'openaiApiKeysTab';
 const storage = chrome.storage.local;
-const empty = {
-  keys: [], offset: 0, targetCount: defaultTargetCount, active: false, pending: null, tabId: null,
-  paused: false, retryAt: 0, retryCount: 0, reload: false, error: '',
-};
 const ready = {paused: false, retryAt: 0, retryCount: 0, reload: false, error: ''};
 const stopped = {...ready, active: false, pending: null, tabId: null};
 
@@ -35,9 +31,35 @@ function isValidTargetCount(value) {
   return Number.isSafeInteger(value) && value > 0;
 }
 
-export async function readBatch() {
-  const stored = await storage.get(batchStorageKey);
-  return {...empty, ...stored[batchStorageKey]};
+export function normalizeBatch(raw) {
+  const {batches, keys = [], offset = 0, targetCount, ...execution} = raw ?? {};
+  if (Array.isArray(batches)) return {...stopped, ...execution, batches};
+
+  // Earlier versions recorded only the start of the latest batch.
+  const boundary = Number.isSafeInteger(offset) ? Math.max(0, Math.min(offset, keys.length)) : 0;
+  const records = [];
+  if (boundary > 0) {
+    records.push({id: 'legacy-history', createdAt: null, targetCount: null, keys: keys.slice(0, boundary)});
+  }
+  const hasTarget = isValidTargetCount(targetCount);
+  if (keys.length || execution.active || execution.pending || hasTarget) {
+    records.push({
+      id: 'legacy-latest', createdAt: null,
+      targetCount: hasTarget ? targetCount : defaultTargetCount,
+      keys: keys.slice(boundary),
+    });
+  }
+  return {...stopped, ...execution, batches: records};
+}
+
+export async function readBatch({migrate = false} = {}) {
+  const raw = (await storage.get(batchStorageKey))[batchStorageKey];
+  const batch = normalizeBatch(raw);
+  // The worker serializes migration with other writes. Opening a results page is read-only.
+  if (migrate && raw && !Array.isArray(raw.batches)) {
+    await storage.set({[batchStorageKey]: batch});
+  }
+  return batch;
 }
 
 export function isPlatformPage(tab) {
@@ -106,7 +128,8 @@ export function command(action, tab, targetCount = defaultTargetCount) {
         // Arm recovery before persisting a new active batch.
         await ensureAlarm();
         if (action === 'start') {
-          await saveBatch(batch, {...stopped, active: true, offset: batch.keys.length, targetCount});
+          const record = {id: crypto.randomUUID(), createdAt: Date.now(), targetCount, keys: []};
+          await saveBatch(batch, {...stopped, active: true, batches: [...batch.batches, record]});
         } else if (batch.paused) {
           await saveBatch(batch, ready);
         }
@@ -214,7 +237,7 @@ async function completeBatch(batch, update) {
   const tab = await existingPlatform(batch);
   if (tab && isPlatformPage(tab)) {
     // The final key is already on disk. Closing its dialog is best effort.
-    await pageStep(tab, 'close', batch.keys.at(-1)).catch(() => {});
+    await pageStep(tab, 'close', batch.batches.at(-1).keys.at(-1)).catch(() => {});
   }
   await update(stopped);
   if (tab?.active && resultsTab?.windowId === tab.windowId) {
@@ -226,7 +249,7 @@ async function completeBatch(batch, update) {
 
 async function advance() {
   await restrictStorage();
-  let batch = await readBatch();
+  let batch = await readBatch({migrate: true});
   if (!batch.active || batch.paused) {
     setRetryTimer();
     await chrome.alarms.clear(alarmName);
@@ -244,7 +267,8 @@ async function advance() {
   }
 
   try {
-    if (batch.keys.length - batch.offset >= batch.targetCount) {
+    const current = batch.batches.at(-1);
+    if (current.keys.length >= current.targetCount) {
       await completeBatch(batch, update);
       await chrome.alarms.clear(alarmName);
       return false;
@@ -255,15 +279,18 @@ async function advance() {
     if (batch.pending) {
       ({key} = await pageStep(tab, 'read', batch.pending));
     } else {
-      if (batch.keys.length > batch.offset) await pageStep(tab, 'close', batch.keys.at(-1));
+      if (current.keys.length) await pageStep(tab, 'close', current.keys.at(-1));
       const pending = crypto.randomUUID();
       const {documentId} = await pageStep(tab, 'prepare', pending);
       await update({pending});
       ({key} = await pageStep(tab, 'submit', pending, documentId));
     }
-    if (!key || batch.keys.includes(key)) throw new BatchError('未获得新的 Key，请检查 OpenAI 页面。');
+    if (!key || batch.batches.some(record => record.keys.includes(key))) {
+      throw new BatchError('未获得新的 Key，请检查 OpenAI 页面。');
+    }
     await chrome.storage.session.set({[ownedTabKey]: tab.id});
-    await update({...ready, keys: [...batch.keys, key], pending: null});
+    const updated = {...current, keys: [...current.keys, key]};
+    await update({...ready, batches: [...batch.batches.slice(0, -1), updated], pending: null});
     return true;
   } catch (error) {
     // Refresh before recording failure in case an earlier write already landed.

@@ -10,28 +10,53 @@
 </head>
 <body>
   <main>
-    <h1>OpenAI API Keys</h1>
-    <p class="description">每个 Key 的有效期为 7 天，名称和项目沿用 OpenAI 表单的默认值。</p>
+    <section id="current" aria-labelledby="current-title">
+      <header class="view-heading">
+        <h1 id="current-title">OpenAI API Keys</h1>
+        <button id="open-history" type="button" disabled>历史批次</button>
+      </header>
+      <p class="description">每个 Key 的有效期为 7 天，名称和项目沿用 OpenAI 表单的默认值。</p>
 
-    <form id="controls" class="actions">
-      <label for="quantity">创建数量</label>
-      <input id="quantity" type="number" min="1" step="1" required disabled>
-      <button id="start" class="primary" type="submit" disabled>创建 Key</button>
-      <button id="resume" class="primary" type="button" hidden>继续创建</button>
-      <button id="finish" type="button" hidden>结束本批</button>
-    </form>
-    <p id="status" role="status">正在读取保存的结果…</p>
+      <form id="controls" class="actions">
+        <label for="quantity">创建数量</label>
+        <input id="quantity" type="number" min="1" step="1" required disabled>
+        <button id="start" class="primary" type="submit" disabled>创建 Key</button>
+        <button id="resume" class="primary" type="button" hidden>继续创建</button>
+        <button id="finish" type="button" hidden>结束本批</button>
+      </form>
+      <p id="status" role="status">正在读取保存的结果…</p>
 
-    <section id="results" hidden>
-      <div class="result-heading">
-        <label for="keys">已保存的 Key</label>
-        <div class="actions">
-          <button id="copy" type="button" disabled>复制全部</button>
-          <button id="download" type="button" disabled>另存为 TXT</button>
+      <section id="results" hidden>
+        <div class="result-heading">
+          <label id="key-label" for="keys">本批 Key</label>
+          <div class="actions">
+            <button id="copy" type="button" disabled>复制本批</button>
+            <button id="download" type="button" disabled>导出本批 TXT</button>
+          </div>
         </div>
+        <textarea id="keys" rows="8" dir="ltr" readonly spellcheck="false" autocomplete="off" translate="no"></textarea>
+        <p id="notice" role="status"></p>
+      </section>
+    </section>
+
+    <section id="history" aria-labelledby="history-title" hidden>
+      <header class="view-heading">
+        <h1 id="history-title">历史批次</h1>
+        <button id="back-current" type="button">返回本批</button>
+      </header>
+      <div class="history-fields">
+        <label for="history-batch">查看批次</label>
+        <select id="history-batch"></select>
+        <label for="history-search">搜索当前实例全部批次</label>
+        <input id="history-search" type="search" placeholder="输入 Key 的一部分" autocomplete="off" spellcheck="false">
       </div>
-      <textarea id="keys" rows="8" dir="ltr" readonly spellcheck="false" autocomplete="off" translate="no"></textarea>
-      <p id="notice" role="status"></p>
+      <div class="result-heading">
+        <p id="history-count" role="status"></p>
+        <button id="history-copy" type="button" disabled>复制所选批次</button>
+      </div>
+      <p id="history-notice" role="status"></p>
+      <textarea id="copy-fallback" rows="3" dir="ltr" aria-label="待复制的 Key" readonly autocomplete="off" spellcheck="false" hidden></textarea>
+      <ul id="history-list" aria-label="历史 Key"></ul>
     </section>
   </main>
 </body>

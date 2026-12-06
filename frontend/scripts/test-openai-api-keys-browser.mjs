@@ -182,6 +182,14 @@ function setQuantity(page, value) {
   })()`)
 }
 
+function setHistoryField(page, id, value) {
+  return page.evaluate(`(() => {
+    const field = document.getElementById(${JSON.stringify(id)})
+    field.value = ${JSON.stringify(value)}
+    field.dispatchEvent(new Event(field.tagName === 'SELECT' ? 'change' : 'input', {bubbles: true}))
+  })()`)
+}
+
 async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, check) {
   const data = await mkdtemp(join(tmpdir(), 'ant-api-keys-browser-'))
   const html = fixtureHTML(narrow)
@@ -241,7 +249,8 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
     if (path === '/_fixture/done' && request.method === 'POST') {
       assert.equal(body.attempt, attempted)
       assert.equal(closed + 1, syntheticKeys.length)
-      assert.deepEqual((await readBatch())?.keys, syntheticKeys, 'each key must be persisted before Done')
+      const saved = (await readBatch())?.batches.flatMap(batch => batch.keys)
+      assert.deepEqual(saved, syntheticKeys, 'each key must be persisted before Done')
       closed += 1
       return response(200)
     }
@@ -293,10 +302,13 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
     return {
       evaluate,
       close: () => send('Target.closeTarget', { targetId }),
-      async click(id) {
+      click(id) { return this.clickSelector('#' + id) },
+      async clickSelector(selector) {
         await send('Target.activateTarget', { targetId })
         const { x, y } = await evaluate(`(() => {
-          const { x, y, width, height } = document.getElementById(${JSON.stringify(id)}).getBoundingClientRect()
+          const element = document.querySelector(${JSON.stringify(selector)})
+          element.scrollIntoView({block: 'nearest'})
+          const { x, y, width, height } = element.getBoundingClientRect()
           return { x: x + width / 2, y: y + height / 2 }
         })()`)
         for (const type of ['mousePressed', 'mouseReleased']) {
@@ -332,13 +344,13 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
         assert.ok(tab, 'the in-flight submission needs an API Keys tab')
         await send('Target.closeTarget', { targetId: tab.targetId })
       },
-      async download(page) {
+      async download(page, batchId) {
         const path = join(data, 'fixture-downloads')
-        await mkdir(path)
+        await mkdir(path, { recursive: true })
         await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: path })
         await page.click('download')
         return wait(
-          () => readFile(join(path, 'openai-api-keys.txt'), 'utf8').catch(error => {
+          () => readFile(join(path, `openai-api-keys-${batchId}.txt`), 'utf8').catch(error => {
             if (error.code !== 'ENOENT') throw error
             return ''
           }),
@@ -357,7 +369,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
 
 const unavailable = spawnSync(chromeBinary, ['--version'], { stdio: 'ignore', timeout: 5000 }).status !== 0
 
-test('Chromium saves fifty 7-day keys by default, restores and exports them, and appends a custom batch', { skip: unavailable, timeout: 75_000 }, async (t) => {
+test('Chromium stores two batches separately, exports the latest, and searches and copies history', { skip: unavailable, timeout: 90_000 }, async (t) => {
   await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, readBatch, restart, reopen, download, counts }) => {
     await page.click('start')
     await wait(async () => {
@@ -371,14 +383,10 @@ test('Chromium saves fifty 7-day keys by default, restores and exports them, and
       return state.done && state.canCopy && state.text.includes('50/50') && counts().closed === 50
     }, 'Batch did not complete', 45_000)
     assert.deepEqual(counts(), { attempted: 50, closed: 50, visits: 1 })
-    assert.equal((await readBatch()).targetCount, 50)
+    const first = (await readBatch()).batches[0]
+    assert.equal(first.targetCount, 50)
     const expected = Array.from({ length: 50 }, (_, index) => fixtureKey(index + 1)).join('\n')
     assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected)
-    // Older extension versions saved the same keys and offset without a target count.
-    await page.evaluate(`chrome.storage.local.get('${storageName}').then(stored => {
-      delete stored.${storageName}.targetCount
-      return chrome.storage.local.set(stored)
-    })`)
     await restart()
     const persisted = await reopen()
     await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'Saved batch was not available after restarting Chromium')
@@ -387,20 +395,59 @@ test('Chromium saves fifty 7-day keys by default, restores and exports them, and
     await persisted.click('copy')
     await wait(() => persisted.evaluate('document.querySelector("#notice")?.textContent.includes("已复制")'), 'Copy did not report success')
     await send('Browser.grantPermissions', { origin: extensionOrigin, permissions: ['clipboardReadWrite'] })
-    const clipboard = await wait(() => persisted.evaluate('navigator.clipboard.readText()'), 'Clipboard stayed empty')
-    assert.equal(clipboard, expected)
-    assert.equal(await download(persisted), expected + '\n')
-    await setQuantity(persisted, 2)
+    const copied = async value => wait(async () => (await persisted.evaluate('navigator.clipboard.readText()')) === value,
+      'The clipboard did not contain the selected keys')
+    await copied(expected)
+    assert.equal(await download(persisted, first.id), expected + '\n')
+    await setQuantity(persisted, 10)
     await persisted.click('start')
     const appended = await wait(async () => {
       const batch = await readBatch()
-      return batch.targetCount === 2 && !batch.active && batch
-    }, 'The second batch did not finish after two new keys', 15_000)
-    assert.equal(appended.offset, 50)
-    assert.equal(counts().attempted, 52)
-    assert.equal(counts().closed, 52)
-    assert.equal(appended.keys.join('\n'), [expected, fixtureKey(51), fixtureKey(52)].join('\n'))
-    await wait(() => persisted.evaluate('document.querySelector("#status").textContent.includes("2/2")'), 'Missing custom batch progress')
+      return batch?.batches.at(-1)?.targetCount === 10 && !batch.active && batch
+    }, 'The second batch did not finish after ten new keys', 20_000)
+    assert.equal(appended.batches.length, 2)
+    assert.deepEqual(appended.batches[0], first)
+    const latest = appended.batches[1]
+    assert.notEqual(first.id, latest.id)
+    assert.ok(first.createdAt > 0 && latest.createdAt >= first.createdAt)
+    assert.equal(counts().attempted, 60)
+    assert.equal(counts().closed, 60)
+    const ten = Array.from({length: 10}, (_, i) => fixtureKey(51 + i))
+    assert.deepEqual(latest.keys, ten)
+    await wait(() => persisted.evaluate('document.querySelector("#status").textContent.includes("10/10")'), 'Missing custom batch progress')
+    assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), ten.join('\n'))
+    await persisted.click('copy')
+    await copied(ten.join('\n'))
+    assert.equal(await download(persisted, latest.id), ten.join('\n') + '\n')
+
+    await persisted.click('open-history')
+    await setHistoryField(persisted, 'history-batch', first.id)
+    assert.equal(await persisted.evaluate('document.querySelectorAll("#history-list .copy-key").length'), 50)
+    await persisted.click('history-copy')
+    await copied(expected)
+    await setHistoryField(persisted, 'history-search', 'fixture-05')
+    const filtered = [...ten.slice(0, 9), fixtureKey(50)]
+    assert.equal(await persisted.evaluate('document.querySelectorAll("#history-list .copy-key").length'), filtered.length)
+    await persisted.click('history-copy')
+    await wait(async () => {
+      const lines = (await persisted.evaluate('navigator.clipboard.readText()')).split('\n')
+      return lines.length === filtered.length && filtered.every(key => lines.includes(key))
+    }, 'Filtered clipboard did not match the cross-batch search')
+    await setHistoryField(persisted, 'history-search', 'xture-052-')
+    assert.equal(await persisted.evaluate('document.querySelectorAll("#history-list .copy-key").length'), 1)
+    await persisted.clickSelector('#history-list .copy-key')
+    await copied(fixtureKey(52))
+    await setHistoryField(persisted, 'history-search', 'no-such-key')
+    assert.equal(await persisted.evaluate('document.querySelector("#history-copy").disabled'), true)
+    await setHistoryField(persisted, 'history-search', '')
+    assert.equal(await persisted.evaluate('document.querySelector("#history-batch").value'), first.id)
+    await persisted.click('back-current')
+    assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), ten.join('\n'))
+    await restart()
+    const reopened = await reopen()
+    await wait(() => reopened.evaluate('document.querySelector("#copy")?.disabled === false'), 'Latest batch did not reopen')
+    assert.equal(await reopened.evaluate('document.querySelector("#keys").value'), ten.join('\n'))
+    assert.deepEqual((await readBatch()).batches, appended.batches)
   })
 })
 
@@ -417,14 +464,14 @@ test('Chromium resumes a custom batch after temporary rate limits, closing the r
     }, `Submission ${attempt} did not schedule a retry`, 30_000)
     const firstRetry = await waitForRetry(rejected[0])
     assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
-    assert.equal(firstRetry.targetCount, targetCount)
+    assert.equal(firstRetry.batches[0].targetCount, targetCount)
     assert.equal(firstRetry.pending, null, 'the rejected request should be cleared before retrying')
-    assert.deepEqual(firstRetry.keys, [1, 2, 3].map(fixtureKey))
+    assert.deepEqual(firstRetry.batches[0].keys, [1, 2, 3].map(fixtureKey))
     await page.close()
     const secondRetry = await waitForRetry(rejected[1])
     assert.deepEqual(counts(), { attempted: 9, closed: 7, visits: 2 })
     assert.equal(secondRetry.pending, null)
-    assert.deepEqual(secondRetry.keys, [1, 2, 3, 5, 6, 7, 8].map(fixtureKey))
+    assert.deepEqual(secondRetry.batches[0].keys, [1, 2, 3, 5, 6, 7, 8].map(fixtureKey))
     await restart()
     await wait(() => counts().attempted > rejected[1], 'The background worker did not resume without the results tab', 45_000)
     await wait(async () => {
@@ -435,11 +482,38 @@ test('Chromium resumes a custom batch after temporary rate limits, closing the r
     assert.deepEqual(counts(), { attempted: attempts, closed: targetCount, visits: 3 })
     const expected = Array.from({ length: attempts }, (_, index) => index + 1)
       .filter(attempt => !rejected.includes(attempt)).map(fixtureKey)
-    assert.deepEqual((await readBatch()).keys, expected)
+    const final = await readBatch()
+    assert.equal(final.batches.length, 1)
+    assert.equal(final.batches[0].id, firstRetry.batches[0].id)
+    assert.deepEqual(final.batches[0].keys, expected)
     const persisted = await reopen()
     await wait(() => persisted.evaluate('document.querySelector("#copy")?.disabled === false'), 'The resumed batch was not available after reopening')
     assert.equal(await persisted.evaluate('document.querySelector("#quantity").valueAsNumber'), targetCount)
     assert.equal(await persisted.evaluate('document.querySelector("#keys").value'), expected.join('\n'))
+  })
+})
+
+test('upgrading a legacy instance preserves earlier keys and the latest batch boundary', { skip: unavailable, timeout: 40_000 }, async t => {
+  await withFixture(t, {}, async ({page, restart, reopen, readBatch, wait, counts}) => {
+    const earlier = [101, 102, 103].map(fixtureKey)
+    const latest = [104, 105].map(fixtureKey)
+    const legacy = {keys: [...earlier, ...latest], offset: earlier.length, active: false}
+    await page.evaluate(`chrome.storage.local.set({${storageName}: ${JSON.stringify(legacy)}})`)
+    await restart()
+    const restored = await reopen()
+    await wait(() => restored.evaluate('document.querySelector("#copy")?.disabled === false'), 'Migrated results did not reopen')
+    assert.equal(await restored.evaluate('document.querySelector("#keys").value'), latest.join('\n'))
+    assert.match(await restored.evaluate('document.getElementById("status").textContent'), /2\/50/)
+    await restored.click('open-history')
+    await setHistoryField(restored, 'history-batch', 'legacy-history')
+    assert.equal(await restored.evaluate('document.querySelectorAll("#history-list .copy-key").length'), earlier.length)
+    const state = await wait(async () => {
+      const record = await readBatch()
+      return Array.isArray(record?.batches) && record
+    }, 'The old extension record was not migrated')
+    assert.deepEqual(state.batches.map(b => b.keys), [earlier, latest])
+    assert.ok(state.batches.every(b => b.createdAt === null))
+    assert.deepEqual(counts(), { attempted: 0, closed: 0, visits: 0 })
   })
 })
 
@@ -456,16 +530,16 @@ test('Chromium rejects invalid quantities and keeps an unconfirmed submission af
     await wait(() => counts().attempted === 4, 'The in-flight submission did not start', 25_000)
     const submitted = await readBatch()
     assert.ok(submitted.pending)
-    assert.equal(submitted.targetCount, 51)
+    assert.equal(submitted.batches[0].targetCount, 51)
     const expected = [1, 2, 3].map(fixtureKey)
-    assert.deepEqual(submitted.keys, expected)
+    assert.deepEqual(submitted.batches[0].keys, expected)
     await closePlatform()
     const paused = await wait(async () => {
       const batch = await readBatch()
       return batch?.paused && batch
     }, 'The interrupted submission was not paused', 25_000)
     assert.equal(paused.pending, submitted.pending)
-    assert.deepEqual(paused.keys, expected)
+    assert.deepEqual(paused.batches, submitted.batches)
     assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
     await wait(() => page.evaluate('document.querySelector("#resume")?.matches(":not([hidden]):enabled")'), 'The paused batch did not expose a continue control')
     assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected.join('\n'))

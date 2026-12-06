@@ -61,6 +61,7 @@ p {
 }
 
 .actions,
+.view-heading,
 .result-heading {
   display: flex;
   flex-wrap: wrap;
@@ -69,7 +70,8 @@ p {
 }
 
 button,
-input {
+input,
+select {
   padding: 0.45rem 0.85rem;
   border: 1px solid var(--line);
   border-radius: 0.45rem;
@@ -112,7 +114,8 @@ button:disabled {
 }
 
 #status:not(:empty),
-#notice:not(:empty) {
+#notice:not(:empty),
+#history-notice:not(:empty) {
   margin-top: 0.65rem;
 }
 
@@ -126,6 +129,7 @@ button:disabled {
   border-top: 1px solid var(--line);
 }
 
+.view-heading,
 .result-heading {
   justify-content: space-between;
   margin-bottom: 0.65rem;
@@ -148,4 +152,45 @@ textarea {
   white-space: pre;
   overflow-x: auto;
   resize: vertical;
+}
+
+.history-fields {
+  display: grid;
+  gap: 0.35rem;
+  margin: 1.25rem 0 1rem;
+}
+
+.history-fields label:not(:first-child) {
+  margin-top: 0.5rem;
+}
+
+.history-fields select,
+.history-fields input {
+  min-width: 0;
+  width: 100%;
+}
+
+#history-list {
+  list-style: none;
+  padding: 0;
+  margin: 0.65rem 0 0;
+}
+
+#history-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 0.2rem 0.65rem;
+  padding: 0.65rem 0;
+  border-top: 1px solid var(--line);
+}
+
+#history-list code {
+  overflow-wrap: anywhere;
+  font: 0.875rem/1.5 ui-monospace, monospace;
+}
+
+#history-list small {
+  grid-column: 1 / -1;
+  color: var(--subtle);
 }
