@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>批量添加渠道 · AZOpenAI</title>
+  <link rel="stylesheet" href="panel.css">
+  <script type="module" src="panel.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>批量添加渠道</h1>
+      <a id="channel-page" href="https://llm.azopenai.com/console/third-party-channel" target="_blank" rel="noopener noreferrer">打开渠道管理 <span aria-hidden="true">↗</span></a>
+    </header>
+    <dl class="channel-fields" aria-label="每条渠道的固定设置">
+      <div><dt>类型</dt><dd>OpenAI</dd></div>
+      <div><dt>名称</dt><dd>1</dd></div>
+      <div><dt>渠道等级</dt><dd>Grow <span>（权重 50）</span></dd></div>
+    </dl>
+
+    <details id="login-settings">
+      <summary>站点登录设置</summary>
+      <p class="hint">已登录时可留空。暂存的登录信息会在关闭本浏览器实例后清除。</p>
+      <div class="login-fields">
+        <label for="username">用户名<input id="username" type="text" autocomplete="off" autocapitalize="none" spellcheck="false"></label>
+        <label for="password">密码<input id="password" type="password" autocomplete="off"></label>
+      </div>
+      <div class="actions login-actions">
+        <button id="remember-login" type="button" class="secondary">暂存登录信息</button>
+        <button id="clear-login" type="button" class="plain">清除</button>
+        <span id="login-status" role="status"></span>
+      </div>
+    </details>
+
+    <form id="batch-form" autocomplete="off">
+      <div id="entry">
+        <div class="label-line">
+          <label for="api-keys">API Key</label>
+          <span id="key-count"></span>
+        </div>
+        <textarea id="api-keys" rows="7" required spellcheck="false" autocapitalize="none" autocomplete="off" aria-describedby="key-hint" placeholder="每行粘贴一个 API Key"></textarea>
+        <p class="hint" id="key-hint">空行会跳过。关闭此页会清除尚未提交的密钥。</p>
+      </div>
+      <div class="actions batch-actions">
+        <button id="start-batch" class="primary" type="submit" disabled>开始提交</button>
+        <button id="continue-batch" class="primary" type="button" hidden>继续剩余条目</button>
+        <button id="skip-line" class="secondary" type="button" hidden>跳过本行</button>
+        <button id="end-batch" class="secondary" type="button" hidden>停止剩余条目</button>
+      </div>
+    </form>
+
+    <p id="batch-status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <section id="results" aria-labelledby="results-heading" hidden>
+      <h2 id="results-heading">本次结果</h2>
+      <p id="result-counts"></p>
+      <ol id="results-list" aria-label="各行的提交结果"></ol>
+    </section>
+  </main>
+</body>
+</html>
