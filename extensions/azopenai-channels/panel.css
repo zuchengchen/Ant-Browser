@@ -79,7 +79,8 @@ button:disabled { cursor: default; opacity: .5; }
 .result-state { font-weight: 600; }
 .result-note { overflow-wrap: anywhere; }
 [data-state="success"] .result-state { color: var(--green); }
-[data-state="uncertain"] .result-state, [data-state="blocked"] .result-state { color: #845000; }
+[data-state="uncertain"] .result-state, [data-state="blocked"] .result-state,
+[data-state="activation_pending"] .result-state, [data-state="created"] .result-state { color: #845000; }
 [data-state="rejected"] .result-state { color: #a3322e; }
 
 @media (max-width: 48rem) {

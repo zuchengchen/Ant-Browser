@@ -1,4 +1,4 @@
-import { prepareChannelTab, submitChannel } from './site.js';
+import { prepareChannelTab, submitChannel, enableChannel } from './site.js';
 
 const byId = id => document.getElementById(id);
 const keysInput = byId('api-keys');
@@ -11,7 +11,8 @@ const end = byId('end-batch');
 const loginStatus = byId('login-status');
 const loginSlot = 'azopenai.login';
 const stateLabels = {
-  pending: '待处理', sending: '提交中', success: '已提交', rejected: '已拒绝',
+  pending: '待处理', sending: '创建中', activating: '启用中', success: '已启用', rejected: '已拒绝',
+  activation_pending: '待启用', created: '待启用',
   uncertain: '待核实', blocked: '受阻', skipped: '已跳过', stopped: '已停止',
 };
 let rows = [];
@@ -22,7 +23,11 @@ let stopRequested = false;
 let loginTouched = false;
 
 function remaining() {
-  return (counts.pending || 0) + (counts.blocked || 0);
+  return (counts.pending || 0) + (counts.blocked || 0) + (counts.activation_pending || 0);
+}
+
+function retryableRow() {
+  return rows.find(row => row.state === 'blocked' || row.state === 'activation_pending');
 }
 
 function controls() {
@@ -31,8 +36,9 @@ function controls() {
   start.hidden = inBatch;
   start.disabled = running || !keysInput.value.trim();
   resume.hidden = running || !remaining();
-  const blocked = rows.find(row => row.state === 'blocked');
+  const blocked = retryableRow();
   resume.textContent = blocked ? `重试第 ${blocked.line} 行并继续` : '继续剩余条目';
+  if (blocked?.state === 'activation_pending') resume.textContent = `仅重试启用 #${blocked.creation.channelId} 并继续`;
   skip.hidden = running || !blocked;
   if (blocked) skip.textContent = `跳过第 ${blocked.line} 行`;
   end.hidden = !inBatch;
@@ -53,8 +59,10 @@ function announce(message, attention = false) {
   const status = byId('batch-status');
   status.textContent = message;
   status.dataset.tone = attention ? 'attention' : '';
-  const labels = [`已提交 ${counts.success || 0}`, `待处理 ${remaining()}`];
-  for (const state of ['sending', 'rejected', 'uncertain', 'skipped', 'stopped']) {
+  const labels = [`已启用 ${counts.success || 0}`, `待创建 ${(counts.pending || 0) + (counts.blocked || 0)}`];
+  const pendingActivation = (counts.created || 0) + (counts.activation_pending || 0);
+  if (pendingActivation) labels.push(`已创建待启用 ${pendingActivation}`);
+  for (const state of ['sending', 'activating', 'rejected', 'uncertain', 'skipped', 'stopped']) {
     if (counts[state]) labels.push(`${stateLabels[state]} ${counts[state]}`);
   }
   byId('result-counts').textContent = labels.join(' · ');
@@ -126,20 +134,67 @@ function pauseAt(row, state, message) {
   announce(`已暂停在第 ${row.line} 行。${message} ${next}`, true);
 }
 
+function creationReceipt(channelId) {
+  return Number.isSafeInteger(channelId) && channelId > 0 ? { state: 'created', channelId } : { state: 'created' };
+}
+
+function pauseActivation(row, hint) {
+  const id = row.creation.channelId;
+  const message = id ? `渠道 #${id} 已创建。${hint || '请核对后重试启用。'}` : '渠道已创建，未取得渠道 ID，请在渠道管理页核对并启用。';
+  setRow(row, id ? 'activation_pending' : 'created', message);
+  announce(`已暂停在第 ${row.line} 行。${message}`, true);
+}
+
+async function createRow(tabId, row) {
+  // Guard the create request before it can reach the site. Only a definite no-create result releases it.
+  await chrome.storage.session.set({ [row.slot]: 'uncertain' });
+  if (stopRequested) {
+    await chrome.storage.session.remove(row.slot);
+    return;
+  }
+  setRow(row, 'sending');
+  announce(`正在创建第 ${row.line} 行的渠道…`);
+  let result;
+  try {
+    result = await submitChannel(tabId, row.key);
+  } catch {
+    // The site may already have created the channel.
+  }
+  const hint = siteHint(result?.message, row.key);
+  if (result?.state !== 'blocked') row.key = '';
+  if (result?.state === 'success') {
+    row.creation = creationReceipt(result.channelId);
+  } else if (result?.state === 'rejected' || result?.state === 'blocked') {
+    await chrome.storage.session.remove(row.slot);
+    if (result.state === 'rejected') setRow(row, 'rejected', hint);
+    else pauseAt(row, 'blocked', hint || '请检查渠道页的状态。');
+  } else {
+    pauseAt(row, 'uncertain', hint || '尚未确认渠道是否已创建。');
+  }
+}
+
 async function processBatch() {
   let tabId;
   for (const row of rows) {
     if (stopRequested) break;
-    if (row.state !== 'pending' && row.state !== 'blocked') continue;
+    const retryActivation = row.state === 'activation_pending';
+    if (row.state !== 'pending' && row.state !== 'blocked' && !retryActivation) continue;
     currentRow = row;
-    const slot = await receiptSlot(row.key);
-    const receipt = (await chrome.storage.session.get(slot))[slot];
-    if (receipt === 'success') {
+    row.slot ??= await receiptSlot(row.key);
+    const receipt = (await chrome.storage.session.get(row.slot))[row.slot];
+    if (receipt?.state === 'enabled') {
       row.key = '';
-      setRow(row, 'skipped', '本次浏览器实例中已提交');
+      setRow(row, 'skipped', `渠道 #${receipt.channelId} 此前已启用`);
       continue;
     }
-    if (receipt !== undefined) {
+    if (receipt === 'success' || receipt?.state === 'created') {
+      row.key = '';
+      row.creation = creationReceipt(receipt.channelId);
+      if (!retryActivation || !row.creation.channelId) {
+        pauseActivation(row);
+        return tabId;
+      }
+    } else if (!row.creation && (receipt !== undefined || !row.key)) {
       row.key = '';
       pauseAt(row, 'uncertain', '此前提交的结果待核实。');
       return tabId;
@@ -151,37 +206,39 @@ async function processBatch() {
         tabId = await prepareChannelTab(credentials());
         if (!Number.isInteger(tabId) || tabId < 0) throw new Error('渠道页面尚未就绪。');
       } catch (error) {
-        pauseAt(row, 'blocked', siteHint(error?.message, row.key) || '请检查站点登录状态。');
+        const hint = siteHint(error?.message, row.key) || '请检查站点登录状态。';
+        if (row.creation) pauseActivation(row, hint);
+        else pauseAt(row, 'blocked', hint);
         return;
       }
     }
-    if (stopRequested) break;
-
-    // Write before submission so closing/reloading the page mid-request cannot replay this key.
-    await chrome.storage.session.set({ [slot]: 'uncertain' });
-    if (stopRequested) {
-      await chrome.storage.session.remove(slot);
-      break;
+    if (!row.creation) {
+      if (stopRequested) break;
+      await createRow(tabId, row);
+      if (row.state === 'rejected') continue;
+      if (!row.creation) return tabId;
     }
-    setRow(row, 'sending');
-    announce(`正在提交第 ${row.line} 行…`);
-    let result;
+    // From here on, every retry targets the recorded ID, including after an interrupted activation.
+    await chrome.storage.session.set({ [row.slot]: row.creation });
+    const { channelId } = row.creation;
+    if (!channelId) {
+      pauseActivation(row);
+      return tabId;
+    }
+    setRow(row, 'activating', `渠道 #${channelId} 已创建`);
+    announce(`正在启用第 ${row.line} 行的渠道 #${channelId}…`);
+    let activation;
     try {
-      result = await submitChannel(tabId, row.key);
+      activation = await enableChannel(tabId, channelId);
     } catch {
-      // An interrupted call may already have reached the server.
+      // The created receipt remains available for an explicit activation retry.
     }
-    const state = ['success', 'rejected', 'blocked', 'uncertain'].includes(result?.state) ? result.state : 'uncertain';
-    const hint = siteHint(result?.message, row.key);
-    if (state !== 'blocked') row.key = '';
-    if (state === 'uncertain' || state === 'blocked') {
-      pauseAt(row, state, hint || (state === 'uncertain' ? '尚未确认提交结果。' : '请检查渠道页的状态。'));
-    } else {
-      setRow(row, state, hint);
+    if (activation?.state !== 'enabled') {
+      pauseActivation(row, siteHint(activation?.message));
+      return tabId;
     }
-    if (state === 'success') await chrome.storage.session.set({ [slot]: 'success' });
-    if (state === 'rejected' || state === 'blocked') await chrome.storage.session.remove(slot);
-    if (state === 'uncertain' || state === 'blocked') return tabId;
+    await chrome.storage.session.set({ [row.slot]: { state: 'enabled', channelId } });
+    setRow(row, 'success', `渠道 #${channelId}`);
   }
   if (!stopRequested) announce('本批处理完毕。');
   return tabId;
@@ -192,6 +249,8 @@ function stopRemaining() {
     if (row.state === 'pending' || row.state === 'blocked') {
       row.key = '';
       setRow(row, 'stopped', '尚未提交');
+    } else if (row.state === 'activation_pending') {
+      setRow(row, 'created', `渠道 #${row.creation.channelId} 已创建，待启用`);
     }
   }
   announce('本批已结束。各行的处理状态见下方结果。', Boolean(counts.uncertain));
@@ -221,7 +280,12 @@ async function runBatch(continuing) {
     });
   } catch {
     const message = '请检查浏览器实例的临时存储和扩展状态。';
-    if (currentRow?.state === 'pending' || currentRow?.state === 'blocked') {
+    if (currentRow?.state === 'sending' && !currentRow.creation) {
+      currentRow.key = '';
+      pauseAt(currentRow, 'uncertain', message);
+    } else if (currentRow?.creation && currentRow.state !== 'success' && currentRow.state !== 'skipped') {
+      pauseActivation(currentRow, message);
+    } else if (currentRow?.state === 'pending' || currentRow?.state === 'blocked') {
       pauseAt(currentRow, 'blocked', message);
     } else {
       announce(`${currentRow ? `已暂停在第 ${currentRow.line} 行。` : '无法开始提交。'}${message}`, true);
@@ -241,10 +305,11 @@ byId('batch-form').addEventListener('submit', event => {
 });
 resume.addEventListener('click', () => void runBatch(true));
 skip.addEventListener('click', () => {
-  const row = rows.find(item => item.state === 'blocked');
+  const row = retryableRow();
   if (!row || running) return;
   row.key = '';
-  setRow(row, 'skipped', '手动跳过');
+  if (row.creation) setRow(row, 'created', `渠道 #${row.creation.channelId} 已创建，已跳过启用`);
+  else setRow(row, 'skipped', '手动跳过');
   if (remaining()) void runBatch(true);
   else { announce('本批处理完毕。'); controls(); }
 });

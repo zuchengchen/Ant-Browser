@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "AZOpenAI 渠道批量添加",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "在 llm.azopenai.com 逐条提交 OpenAI 第三方渠道。",
   "permissions": ["scripting", "storage"],
   "host_permissions": ["https://llm.azopenai.com/*"],

@@ -1,4 +1,6 @@
+import { creationReceipt } from './creation-receipt.js';
 export { prepareChannelTab } from './login.js';
+export { enableChannel } from './enable.js';
 
 // Chromium serializes this function into the site's isolated world. It receives
 // only the key for the current form, even when the panel holds a larger batch.
@@ -162,15 +164,26 @@ export async function submitChannel(tabId, key) {
   if (!tab.active && !await chrome.tabs.update(tabId, { active: true }).catch(() => null)) {
     return { state: 'blocked', message: '请打开渠道页，再继续提交。' };
   }
+  const runId = crypto.randomUUID();
+  const receipt = (action, ...args) => chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] }, world: 'MAIN',
+    func: creationReceipt, args: [action, runId, ...args],
+  }).then(([execution]) => execution?.result).catch(() => null);
+  if (await receipt('arm', key) !== true) {
+    return { state: 'blocked', message: '无法在渠道页读取本次创建的渠道 ID，请刷新渠道页后重试。' };
+  }
+  let result;
   try {
     const [execution] = await chrome.scripting.executeScript({
       target: { tabId },
       func: createChannel,
       args: [key],
     });
-    if (execution?.result) return execution.result;
+    result = execution?.result;
   } catch {
     // The document may have navigated after receiving the submit click.
   }
-  return { state: 'uncertain', message: '与渠道页的连接已中断，请核对本条的创建结果。' };
+  const channelId = await receipt('take');
+  if (Number.isSafeInteger(channelId) && channelId > 0) return { state: 'success', channelId };
+  return result || { state: 'uncertain', message: '与渠道页的连接已中断，请核对本条的创建结果。' };
 }
