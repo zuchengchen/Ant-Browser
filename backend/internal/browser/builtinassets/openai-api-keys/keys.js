@@ -82,7 +82,7 @@ function render() {
   const status = !latest ? '尚未创建 Key。' : latest.targetCount === null
     ? `${batchLabel(latest, batch.batches.length - 1)}已保存 ${count} 个 Key。`
     : `本批已保存 ${count}/${latest.targetCount} 个 Key。`;
-  const progress = batch.error || (batch.active ? '正在处理…' : '');
+  const progress = batch.error || (batch.active ? '正在后台创建…' : '');
   const retry = batch.active && batch.retryAt ? '稍后自动继续。' : '';
   ui.status.textContent = [status, commandError || progress, retry].filter(Boolean).join(' ');
   ui.status.dataset.tone = commandError || batch.paused ? 'error' : '';

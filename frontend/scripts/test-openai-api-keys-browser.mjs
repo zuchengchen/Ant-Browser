@@ -190,7 +190,7 @@ function setHistoryField(page, id, value) {
   })()`)
 }
 
-async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, check) {
+async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false, blockFirstVisit = false, fastTimers = false }, check) {
   const data = await mkdtemp(join(tmpdir(), 'ant-api-keys-browser-'))
   const html = fixtureHTML(narrow)
   let browser
@@ -201,6 +201,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
   const stop = () => browser?.kill('SIGTERM')
   t.signal.addEventListener('abort', stop, { once: true })
   const syntheticKeys = []
+  const heldSubmission = Promise.withResolvers()
   let attempted = 0
   let closed = 0
   let visits = 0
@@ -226,6 +227,10 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
       }, sessionId)
     if (path === '/api-keys' && request.method === 'GET') {
       visits += 1
+      if (blockFirstVisit && visits === 1) {
+        const blocked = Buffer.from('<!doctype html><p role="alert">Project is disabled.</p>').toString('base64')
+        return response(200, blocked, 'text/html; charset=utf-8')
+      }
       return response(200, html, 'text/html; charset=utf-8')
     }
     if (path === '/favicon.ico') return response(204)
@@ -240,8 +245,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
       })
       const attempt = ++attempted
       if (rateLimitAt.includes(attempt)) return response(429)
-      // Keep the request in flight until the test closes its tab.
-      if (attempt === holdAt) return
+      if (attempt === holdAt) await heldSubmission.promise
       const key = fixtureKey(attempt)
       syntheticKeys.push(key)
       return response(200, Buffer.from(JSON.stringify({ key, attempt })).toString('base64'))
@@ -272,7 +276,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
     browser = spawn(chromeBinary, [
       '--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
       '--disable-background-networking', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
-      '--disable-background-timer-throttling',
+      ...(fastTimers ? ['--disable-background-timer-throttling'] : []),
       '--user-data-dir=' + data, 'about:blank',
     ], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
     exited = new Promise((resolve) => browser.once('close', resolve))
@@ -331,6 +335,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
     assert.equal(await initialPage.evaluate('document.querySelector("#quantity").valueAsNumber'), 50)
     await check({
       page: initialPage, extensionOrigin, wait, readBatch,
+      releaseSubmission: heldSubmission.resolve,
       send: (...args) => send(...args),
       reopen,
       async restart() {
@@ -370,7 +375,7 @@ async function withFixture(t, { rateLimitAt = [], holdAt = 0, narrow = false }, 
 const unavailable = spawnSync(chromeBinary, ['--version'], { stdio: 'ignore', timeout: 5000 }).status !== 0
 
 test('Chromium stores two batches separately, exports the latest, and searches and copies history', { skip: unavailable, timeout: 90_000 }, async (t) => {
-  await withFixture(t, {}, async ({ page, send, extensionOrigin, wait, readBatch, restart, reopen, download, counts }) => {
+  await withFixture(t, { fastTimers: true, holdAt: 51 }, async ({ page, send, extensionOrigin, wait, readBatch, restart, reopen, download, counts, releaseSubmission }) => {
     await page.click('start')
     await wait(async () => {
       const state = await page.evaluate(`({
@@ -401,10 +406,17 @@ test('Chromium stores two batches separately, exports the latest, and searches a
     assert.equal(await download(persisted, first.id), expected + '\n')
     await setQuantity(persisted, 10)
     await persisted.click('start')
+    await wait(() => counts().attempted === 51, 'The second batch did not start')
+    const platformTab = (await readBatch()).tabId
+    // The user chooses to inspect the platform. Finishing the batch must leave that tab selected.
+    await persisted.evaluate(`chrome.tabs.update(${platformTab}, {active: true})`)
+    releaseSubmission()
     const appended = await wait(async () => {
       const batch = await readBatch()
       return batch?.batches.at(-1)?.targetCount === 10 && !batch.active && batch
     }, 'The second batch did not finish after ten new keys', 20_000)
+    await wait(() => persisted.evaluate("chrome.alarms.get('openaiApiKeysRetry').then(alarm => !alarm)"), 'The second batch did not finish cleanup')
+    assert.equal(await persisted.evaluate(`chrome.tabs.get(${platformTab}).then(tab => tab.active)`), true, 'Completion switched away from the tab the user chose')
     assert.equal(appended.batches.length, 2)
     assert.deepEqual(appended.batches[0], first)
     const latest = appended.batches[1]
@@ -454,7 +466,7 @@ test('Chromium stores two batches separately, exports the latest, and searches a
 test('Chromium resumes a custom batch after temporary rate limits, closing the results tab and restarting', { skip: unavailable, timeout: 120_000 }, async (t) => {
   const rejected = [4, 9]
   const targetCount = 10
-  await withFixture(t, { rateLimitAt: rejected, narrow: true }, async ({ page, wait, readBatch, restart, reopen, counts }) => {
+  await withFixture(t, { rateLimitAt: rejected, narrow: true, fastTimers: true }, async ({ page, wait, readBatch, restart, reopen, counts }) => {
     await setQuantity(page, targetCount)
     await page.click('start')
     const waitForRetry = attempt => wait(async () => {
@@ -518,7 +530,7 @@ test('upgrading a legacy instance preserves earlier keys and the latest batch bo
 })
 
 test('Chromium rejects invalid quantities and keeps an unconfirmed submission after its tab closes', { skip: unavailable, timeout: 60_000 }, async (t) => {
-  await withFixture(t, { holdAt: 4 }, async ({ page, wait, readBatch, closePlatform, counts }) => {
+  await withFixture(t, { holdAt: 4, fastTimers: true }, async ({ page, wait, readBatch, closePlatform, counts }) => {
     for (const invalid of ['', '0', '1.5', String(Number.MAX_SAFE_INTEGER + 1)]) {
       await setQuantity(page, invalid)
       await page.click('start')
@@ -543,5 +555,73 @@ test('Chromium rejects invalid quantities and keeps an unconfirmed submission af
     assert.deepEqual(counts(), { attempted: 4, closed: 3, visits: 1 })
     await wait(() => page.evaluate('document.querySelector("#resume")?.matches(":not([hidden]):enabled")'), 'The paused batch did not expose a continue control')
     assert.equal(await page.evaluate('document.querySelector("#keys").value'), expected.join('\n'))
+    const other = await page.evaluate("chrome.tabs.create({url: 'about:blank', active: true}).then(tab => tab.id)")
+    await page.evaluate('document.getElementById("finish").click()')
+    await wait(async () => !(await readBatch()).active, 'Finish did not end the paused batch')
+    assert.equal(await page.evaluate(`chrome.tabs.get(${other}).then(tab => tab.active)`), true)
+  })
+})
+
+test('Chromium starts and resumes in the background and preserves the foreground tab through completion', { skip: unavailable, timeout: 60_000 }, async t => {
+  await withFixture(t, { blockFirstVisit: true, holdAt: 1 }, async ({ page, wait, readBatch, counts, releaseSubmission }) => {
+    const results = await page.evaluate('chrome.tabs.getCurrent()')
+    const activeTab = () => page.evaluate(`chrome.tabs.query({active: true, windowId: ${results.windowId}}).then(([tab]) => tab.id)`)
+    await readBatch()
+    await page.evaluate(`globalThis.fixtureActivations = []
+      globalThis.fixtureWindowFocus = []
+      chrome.tabs.onActivated.addListener(({tabId, windowId}) => {
+        if (windowId === ${results.windowId}) fixtureActivations.push(tabId)
+      })
+      chrome.windows.onFocusChanged.addListener(windowId => {
+        if (windowId >= 0) fixtureWindowFocus.push(windowId)
+      })`)
+    const otherTab = await page.evaluate(`chrome.tabs.create({windowId: ${results.windowId}, url: 'about:blank', active: false}).then(tab => tab.id)`)
+
+    // Exercise the initiating window ID even when another window has focus before the worker opens its tab.
+    const openUserWindow = () => page.evaluate("chrome.windows.create({url: 'about:blank', focused: true}).then(win => win.id)")
+    const otherWindow = await openUserWindow()
+    const focusedWindow = () => page.evaluate('chrome.windows.getLastFocused().then(win => win.id)')
+    await wait(async () => (await focusedWindow()) === otherWindow, 'User window did not receive focus')
+    await setQuantity(page, 2)
+    await page.evaluate('document.getElementById("start").click()')
+    const paused = await wait(async () => {
+      const batch = await readBatch()
+      return batch?.paused && batch
+    }, 'The unavailable fixture project did not pause the batch', 10_000)
+    const platform = await page.evaluate(`chrome.tabs.get(${paused.tabId})`)
+    assert.equal(platform.windowId, results.windowId)
+    assert.equal(platform.active, false, 'Starting activated the platform tab')
+    assert.equal(await activeTab(), results.id)
+    assert.equal(await focusedWindow(), otherWindow, 'Starting took focus from the other window')
+    assert.ok((await page.evaluate('fixtureWindowFocus')).every(id => id === otherWindow), 'Starting briefly focused the initiating window')
+
+    await page.evaluate(`chrome.tabs.reload(${platform.id})`)
+    await wait(() => counts().visits === 2, 'The project did not become available')
+    await page.evaluate(`chrome.windows.remove(${otherWindow})`)
+    await wait(async () => (await focusedWindow()) === results.windowId, 'The user did not return to the results window')
+    await page.click('resume')
+    await wait(() => counts().attempted === 1, 'Resuming did not submit in the background', 15_000)
+    assert.equal(await activeTab(), results.id, 'Resuming activated a different tab')
+    const visibility = await page.evaluate(`chrome.scripting.executeScript({
+      target: {tabId: ${platform.id}}, func: () => document.visibilityState
+    }).then(([step]) => step.result)`)
+    assert.equal(visibility, 'hidden')
+    assert.ok((await page.evaluate('fixtureActivations')).every(id => id === results.id), 'The worker briefly activated another tab')
+
+    await page.evaluate(`chrome.tabs.update(${otherTab}, {active: true})`)
+    await wait(() => page.evaluate(`fixtureActivations.includes(${otherTab})`), 'User tab switch was not observed')
+    const foregroundWindow = await openUserWindow()
+    await wait(() => page.evaluate(`fixtureWindowFocus.at(-1) === ${foregroundWindow}`), 'User window switch was not observed')
+    assert.equal(await focusedWindow(), foregroundWindow)
+    const focusEventCount = await page.evaluate('fixtureWindowFocus.length')
+    releaseSubmission()
+    await wait(async () => !(await readBatch()).active && counts().closed === 2, 'Hidden platform tab did not finish both keys', 25_000)
+    await wait(() => page.evaluate("chrome.alarms.get('openaiApiKeysRetry').then(alarm => !alarm)"), 'The worker did not finish cleanup')
+    const activations = await page.evaluate('fixtureActivations')
+    assert.deepEqual(activations.slice(activations.indexOf(otherTab)), [otherTab], 'Batch execution or completion changed the active tab')
+    assert.equal(await activeTab(), otherTab)
+    assert.equal(await focusedWindow(), foregroundWindow, 'Completion took focus from the other window')
+    assert.ok((await page.evaluate(`fixtureWindowFocus.slice(${focusEventCount})`)).every(id => id === foregroundWindow), 'The worker briefly activated another window')
+    assert.deepEqual((await readBatch()).batches[0].keys, [1, 2].map(fixtureKey))
   })
 })

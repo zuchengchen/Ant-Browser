@@ -6,6 +6,7 @@ export const defaultTargetCount = 50;
 const platformURL = new URL('https://platform.openai.com/api-keys');
 const alarmName = 'openaiApiKeysRetry';
 const ownedTabKey = 'openaiApiKeysTab';
+const sourceWindowKey = 'openaiApiKeysWindow';
 const storage = chrome.storage.local;
 const ready = {paused: false, retryAt: 0, retryCount: 0, reload: false, error: ''};
 const stopped = {...ready, active: false, pending: null, tabId: null};
@@ -14,8 +15,6 @@ let queue = Promise.resolve();
 let draining = false;
 let wakeRequested = false;
 let retryTimer;
-let resultsTab = null;
-let needsFocus = false;
 let trustedStorage = false;
 
 class BatchError extends Error {
@@ -122,19 +121,17 @@ export function command(action, tab, targetCount = defaultTargetCount) {
       }
       if (action === 'finish') {
         await saveBatch(batch, stopped);
-        resultsTab = null;
-        needsFocus = false;
       } else {
         // Arm recovery before persisting a new active batch.
         await ensureAlarm();
+        // Window IDs survive worker suspension within the same browser session.
+        await chrome.storage.session.set({[sourceWindowKey]: tab?.windowId ?? -1});
         if (action === 'start') {
           const record = {id: crypto.randomUUID(), createdAt: Date.now(), targetCount, keys: []};
           await saveBatch(batch, {...stopped, active: true, batches: [...batch.batches, record]});
         } else if (batch.paused) {
           await saveBatch(batch, ready);
         }
-        resultsTab = tab;
-        needsFocus = true;
       }
       wakeBatch();
       return {};
@@ -181,20 +178,18 @@ async function openPlatform(batch, update) {
   if (!tab && batch.pending) {
     throw new BatchError('原提交标签页已关闭，需在 OpenAI 页面确认该次提交。');
   }
-  const focus = needsFocus;
-  needsFocus = false;
   if (!tab) {
-    const options = {url: platformURL.href, active: focus};
-    if (focus && resultsTab?.windowId >= 0) options.windowId = resultsTab.windowId;
+    const options = {url: platformURL.href, active: false};
+    const {[sourceWindowKey]: windowId} = await chrome.storage.session.get(sourceWindowKey);
+    if (windowId >= 0 && await chrome.windows.get(windowId).catch(() => null)) {
+      options.windowId = windowId;
+    }
     tab = await chrome.tabs.create(options);
     await chrome.storage.session.set({[ownedTabKey]: tab.id});
     await update({tabId: tab.id, reload: false});
-  } else {
-    if (focus) await chrome.tabs.update(tab.id, {active: true}).catch(() => {});
-    if (batch.reload && !batch.pending && isPlatformPage(tab)) {
-      await chrome.tabs.reload(tab.id);
-      await update({reload: false});
-    }
+  } else if (batch.reload && !batch.pending && isPlatformPage(tab)) {
+    await chrome.tabs.reload(tab.id);
+    await update({reload: false});
   }
   const deadline = performance.now() + 12000;
   while (performance.now() < deadline) {
@@ -211,7 +206,7 @@ async function openPlatform(batch, update) {
     throw new BatchError('原提交页面已离开，需在 OpenAI 页面确认该次提交。');
   }
   if (tab.status === 'complete') {
-    throw new BatchError('请在原标签页登录并回到 API Keys 页面。', {retry: 'safe'});
+    throw new BatchError('请切换到本批的 OpenAI 标签页，登录后回到 API Keys 页面。', {retry: 'safe'});
   }
   throw new BatchError('API Keys 页面仍在加载。', {retry: batch.pending ? 'read' : 'safe'});
 }
@@ -240,11 +235,6 @@ async function completeBatch(batch, update) {
     await pageStep(tab, 'close', batch.batches.at(-1).keys.at(-1)).catch(() => {});
   }
   await update(stopped);
-  if (tab?.active && resultsTab?.windowId === tab.windowId) {
-    await chrome.tabs.update(resultsTab.id, {active: true}).catch(() => {});
-  }
-  resultsTab = null;
-  needsFocus = false;
 }
 
 async function advance() {
