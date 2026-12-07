@@ -55,6 +55,13 @@ func MofaAccountEmailExpression() string {
 // to its extension origin. Backups from older installations may also contain
 // unpacked extension directories with the same path and version.
 func VerifyKeyPouchGPTFiles(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("登录 GPT 内置插件目录无效")
+	}
 	return verifyBuiltinExtensionFiles(dir, "builtinassets/keypouch-gpt", "登录 GPT")
 }
 
@@ -265,7 +272,7 @@ func (m *Manager) settleBuiltinReplacement(pending *Extension, successorID strin
 }
 
 // SyncBuiltinExtensions 把内置插件同步到 data/extensions 并登记到数据库。
-// 已存在时不覆盖用户设置（启用状态、默认安装由用户决定），仅在代码缺失或版本变化时刷新文件。
+// 已存在时保留启用状态和默认安装设置。登录 GPT 和 MOFA 插件按交付时的完整性校验修复文件。
 // 被手动安装的同名同版本插件取代过的内置插件会跳过登记，直到取代者被删除。
 func (m *Manager) SyncBuiltinExtensions() error {
 	if m == nil || m.ExtensionDAO == nil {
@@ -305,11 +312,16 @@ func (m *Manager) SyncBuiltinExtensions() error {
 		}
 
 		targetDir := filepath.Clean(m.ResolveRelativePath(filepath.Join("data", "extensions", spec.ID)))
-		needsWrite := m.builtinExtensionNeedsWrite(targetDir, manifest.Version)
-		writeFiles := writeBuiltinExtensionFiles
-		if spec.ID == MofaImportExtensionID {
+		var needsWrite bool
+		writeFiles := replaceBuiltinExtensionFiles
+		switch spec.ID {
+		case KeyPouchGPTExtensionID:
+			needsWrite = VerifyKeyPouchGPTFiles(targetDir) != nil
+		case MofaImportExtensionID:
 			needsWrite = VerifyMofaImportFiles(targetDir) != nil
-			writeFiles = installMofaImportFiles
+		default:
+			needsWrite = m.builtinExtensionNeedsWrite(targetDir, manifest.Version)
+			writeFiles = writeBuiltinExtensionFiles
 		}
 		if needsWrite {
 			if err := writeFiles(sourceDir, targetDir); err != nil {
@@ -375,12 +387,12 @@ func (m *Manager) builtinExtensionNeedsWrite(targetDir string, version string) b
 	return strings.TrimSpace(manifest.Version) != strings.TrimSpace(version)
 }
 
-func installMofaImportFiles(sourceDir, targetDir string) error {
+func replaceBuiltinExtensionFiles(sourceDir, targetDir string) error {
 	parent := filepath.Dir(targetDir)
 	if err := os.MkdirAll(parent, 0o755); err != nil {
 		return err
 	}
-	staging, err := os.MkdirTemp(parent, ".mofa-extension-*")
+	staging, err := os.MkdirTemp(parent, ".builtin-extension-*")
 	if err != nil {
 		return err
 	}
@@ -403,12 +415,25 @@ func installMofaImportFiles(sourceDir, targetDir string) error {
 	}
 	if info.IsDir() {
 		siteFile := filepath.Join(targetDir, "site.json")
-		if site, err := os.Lstat(siteFile); err == nil && site.Mode().IsRegular() && site.Size() <= 4096 {
+		site, err := os.Lstat(siteFile)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		// KeyPouch suspends the extension when its configured site cannot be written.
+		// Leave a directory at the settings path intact for that check.
+		if err == nil && site.IsDir() && sourceDir == "builtinassets/keypouch-gpt" {
+			return errors.New("登录 GPT 插件的 site.json 是目录，无法保留站点配置")
+		}
+		if err == nil && site.Mode().IsRegular() && site.Size() <= 4096 {
 			data, err := os.ReadFile(siteFile)
 			if err != nil {
 				return err
 			}
-			if err := os.WriteFile(filepath.Join(prepared, "site.json"), data, site.Mode().Perm()); err != nil {
+			preparedSite := filepath.Join(prepared, "site.json")
+			if err := os.WriteFile(preparedSite, data, 0o600); err != nil {
+				return err
+			}
+			if err := os.Chmod(preparedSite, site.Mode().Perm()); err != nil {
 				return err
 			}
 		}
@@ -420,7 +445,7 @@ func installMofaImportFiles(sourceDir, targetDir string) error {
 	if err := os.Rename(prepared, targetDir); err != nil {
 		if restoreErr := os.Rename(previous, targetDir); restoreErr != nil {
 			cleanup = false
-			return errors.Join(err, fmt.Errorf("原 MOFA 扩展已保留在 %s: %w", previous, restoreErr))
+			return errors.Join(err, fmt.Errorf("原内置插件已保留在 %s: %w", previous, restoreErr))
 		}
 		return err
 	}
@@ -455,7 +480,7 @@ func writeBuiltinExtensionFiles(sourceDir string, targetDir string) error {
 		}
 		// The desktop owns this installation-specific address. Install the
 		// empty default on first use and leave an existing configuration intact.
-		if sourceDir == "builtinassets/mofa-import" && relative == "site.json" {
+		if relative == "site.json" {
 			file, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 			if os.IsExist(err) {
 				return nil
