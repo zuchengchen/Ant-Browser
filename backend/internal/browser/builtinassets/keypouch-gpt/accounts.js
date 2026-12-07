@@ -152,6 +152,15 @@ function accountRow(account, vault) {
   button.append(label, action)
   button.addEventListener('click', () => startLogin(account, vault))
   row.append(button)
+  if (vault === localVault) {
+    const reauthenticate = document.createElement('button')
+    reauthenticate.type = 'button'
+    reauthenticate.textContent = '在 ChatGPT 官网重新登录'
+    reauthenticate.addEventListener('click', event => {
+      if (event.isTrusted) void startLogin(account, localVault, undefined, true)
+    })
+    row.append(reauthenticate)
+  }
   return row
 }
 
@@ -210,7 +219,7 @@ function waitForRedirectRetry(signal) {
   })
 }
 
-async function startLogin(record, vault, onStarted) {
+async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
   if (login) return
   const local = requestPage || vault === localVault
   newRead()
@@ -256,6 +265,7 @@ async function startLogin(record, vault, onStarted) {
       } : undefined
       const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, {
         useAccountSwitcher: requestPage,
+        reauthenticateSameAccount,
         onRedirectStalled: waitForRedirectRetry,
       })
       if (signal.aborted) return
@@ -266,7 +276,7 @@ async function startLogin(record, vault, onStarted) {
         showSection('login', message)
         verdict = await verifyAfterChallenge(target.id, account.email, signal)
         if (signal.aborted) return
-        if (verdict === 'success') message = '已确认此实例登录的是所选 ChatGPT 账号。'
+        if (verdict === 'success') message = reauthenticateSameAccount ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : '已确认此实例登录的是所选 ChatGPT 账号。'
       }
       if (verdict && account.attempt) {
         const reported = await sendLoginResult(local ? record.site : site, account.attempt, record.email, verdict, signal)

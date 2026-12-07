@@ -2,6 +2,7 @@ const messages = {
   success: ['success', '已确认此实例登录的是所选 ChatGPT 账号。'],
   mismatch: ['mismatch', '页面上的邮箱与所选账号不同，已保留当前登录状态。'],
   accountLimit: ['manual', '此实例已登录两个 ChatGPT 账号。请在登录标签页选择一个账号退出，再从 KeyPouch 重试。'],
+  reauthAccountSelection: ['manual', '请在 ChatGPT 官网核对当前账号后继续登录。'],
   accountSwitchPending: ['manual', 'ChatGPT 尚未确认切换到所选账号，请在登录标签页查看进度。'],
   signOutFailed: ['manual', 'ChatGPT 未能完成退出，请在登录标签页核对账号后继续。'],
   signup: ['manual', 'OpenAI 打开了注册页面，请核对所选记录的邮箱和登录方式。'],
@@ -72,6 +73,21 @@ function loginPage(request) {
   const here = new URL(location.href)
   const official = u => u.protocol === 'https:' && !u.username && !u.password && (u.origin === 'https://chatgpt.com' || u.origin === 'https://auth.openai.com')
   if (window !== window.top || !official(here)) return 'external'
+  const chat = here.origin === 'https://chatgpt.com'
+  const settings = chat && (/^\/settings\/account\/?$/i.test(here.pathname) || (here.pathname === '/' && /^#settings\/account$/i.test(here.hash)))
+  const firstPartyLogin = url => {
+    if (!request.reauthenticateSameAccount) return true
+    if (/\/(?:consent|sign-in-with-chatgpt|logout)(?:\/|$)/i.test(url.pathname)) return false
+    const redirects = url.searchParams.getAll('redirect_uri')
+    if (!redirects.length) return true
+    if (redirects.length !== 1) return false
+    try {
+      const destination = new URL(redirects[0])
+      return official(destination) && destination.origin === 'https://chatgpt.com'
+    } catch { return false }
+  }
+  if (!firstPartyLogin(here) || request.reauthenticateSameAccount && !request.openedLogin
+    && (!chat || here.pathname !== '/' || here.hash) && !(settings && request.checkingReauthCurrent)) return 'external'
   const boundPassword = !!request.passwordPageURL
   if (boundPassword && (here.origin !== 'https://auth.openai.com' || here.pathname !== '/log-in/password' || here.href !== request.passwordPageURL)) return 'passwordPageChanged'
 
@@ -158,8 +174,6 @@ function loginPage(request) {
   }
   const unsafePath = path => !/^\/log-in-or-create-account\/?$/.test(path)
     && /sign[-_]?up|regist(?:er|ration)|create[-_]?account|reset|forgot|recovery|enroll|setup|(?:change|new|update)[-_]?password/i.test(path)
-  const chat = here.origin === 'https://chatgpt.com'
-  const settings = chat && (/^\/settings\/account\/?$/i.test(here.pathname) || (here.pathname === '/' && /^#settings\/account$/i.test(here.hash)))
   const logoutPage = chat && /^\/auth\/logout\/?$/.test(here.pathname) && request.confirmedSignOut
   const humanPrompt = /verify (?:that )?you are human|请完成人机验证|請完成人機驗證/i
 
@@ -233,7 +247,7 @@ function loginPage(request) {
       visit(area)
     }
     if (addresses.size) {
-      if (addresses.size !== 1 || !addresses.has(email)) return request.verifyingSwitch ? 'switchUnconfirmed' : 'mismatch'
+      if (addresses.size !== 1 || !addresses.has(email)) return request.verifyingSwitch && !request.reauthenticateSameAccount ? 'switchUnconfirmed' : 'mismatch'
       if (request.stage === 'openChat') location.assign('https://chatgpt.com/')
       return 'success'
     }
@@ -285,6 +299,9 @@ function loginPage(request) {
   if (chat && here.pathname === '/' && request.useAccountSwitcher) {
     const capacityButton = el => /^(?:Log out and continue(?: to sign in)?|退出(?:登录)?并继续(?:登录)?|登出並繼續(?:登入)?)$/i.test(label(el))
     const limitDialogs = dialogs.filter(dialog => !dialog.closest(userContent) && shown(dialog, 'button,[role="button"]').some(capacityButton))
+    const logoutPrompt = /\b(?:log|sign)\s*out\b|account limit|退出登录|登出|账[户号](?:数量)?(?:已达|达到)上限|帳[戶號](?:數量)?(?:已達|達到)上限/i
+    if (request.reauthenticateSameAccount && (limitDialogs.length || dialogs.some(dialog => !dialog.closest(userContent)
+      && (logoutPrompt.test(dialog.innerText) || shown(dialog, 'button,a,[role="button"]').some(el => logoutPrompt.test(label(el))))))) return 'reauthAccountSelection'
     if (limitDialogs.length) {
       if (limitDialogs.length !== 1 || !guard.submitted.has('addAccount') || !guard.logoutAccount) return 'accountLimit'
       if (guard.submitted.has('confirmSignOut')) return 'waiting'
@@ -309,23 +326,38 @@ function loginPage(request) {
     const navButtons = shown(document, 'button').filter(el => !el.closest(userContent))
     const sidebar = navButtons.find(el => /^(?:Show sidebar|打开侧边栏|開啟側邊欄)$/i.test(el.getAttribute('aria-label') || label(el)))
     const profile = navButtons.find(el => enabled(el) && profileTrigger(el))
-    if (!stage && request.verifyingSwitch && !emailField) {
+    const navigationScope = authScope === document || request.reauthenticateSameAccount && dialogs.length === 1 && profile && authScope.contains(profile) && !emailField
+    if (!stage && request.verifyingSwitch && !emailField && (!request.reauthenticateSameAccount || navigationScope)) {
       if (profile) stage = 'settings'
       else if (sidebar && menuReady('showVerificationSidebar')) {
         stage = 'showVerificationSidebar'
         button = sidebar
       } else return 'waiting'
-    } else if (!stage && !request.openedLogin && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu) && authScope === document) {
+    } else if (!stage && !request.openedLogin && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu) && navigationScope) {
       const menus = shown(document, '[role="menu"]').filter(el => !el.closest(userContent)).map(menu =>
         shown(menu, '[role="menuitem"],[role="menuitemradio"]').filter(item => item.closest('[role="menu"]') === menu))
       const isAddAccount = el => /^(?:Add account|添加账号|添加账户|新增帳[戶號])$/i.test(label(el))
       const isLogOut = el => /^(?:Log out|退出登录|登出)$/i.test(label(el))
-      const submenu = menus.find(entries => entries.some(isAddAccount) || !entries.some(isLogOut) && entries.some(loginAccountEmail))
+      const submenus = menus.filter(entries => entries.some(isAddAccount) || !entries.some(isLogOut) && entries.some(loginAccountEmail))
+      const submenu = submenus[0]
       if (submenu && guard.menuClicks?.openWorkspaceMenu) {
         const choices = submenu.map(el => ({ el, email: loginAccountEmail(el), current: el.getAttribute('aria-current') === 'true' })).filter(choice => choice.email)
         const accounts = choices.filter(choice => choice.email === email)
-        if (accounts.length > 1) return 'unknown'
-        if (accounts[0]?.current) {
+        if (request.reauthenticateSameAccount) {
+          const add = submenu.filter(isAddAccount)
+          const unverified = submenu.some(el => !loginAccountEmail(el) && (label(el).includes('@') || el.getAttribute('aria-label')?.includes('@')))
+          if (submenus.length !== 1 || unverified || choices.length !== 1 || add.length !== 1) return 'reauthAccountSelection'
+          if (!accounts.length) return 'mismatch'
+          if (!choices[0].current && choices[0].el.hasAttribute('aria-current')) return 'reauthAccountSelection'
+          // ChatGPT can mark the workspace as current without marking its
+          // account. Read the current email in settings, then inspect the menu again.
+          if (!choices[0].current && !request.verifiedReauthCurrent) stage = 'checkReauthCurrent'
+          else {
+            stage = 'addAccount'
+            button = add[0]
+          }
+        } else if (accounts.length > 1) return 'unknown'
+        else if (accounts[0]?.current) {
           stage = 'settings'
         } else if (accounts.length === 1) {
           stage = 'switchAccount'
@@ -491,7 +523,7 @@ function loginPage(request) {
     const link = new URL(button.href, here)
     const keepTab = stage === 'retryPassword' || stage === 'usePassword'
     const target = button.target || (keepTab && document.querySelector('base[target]')?.target)
-    if (!official(link) || (target && target !== '_self')) return 'external'
+    if (!official(link) || !firstPartyLogin(link) || (target && target !== '_self')) return 'external'
     if (keepTab && button.hasAttribute('download')) return stage === 'retryPassword' ? 'passwordTimeout' : 'external'
     if (stage === 'usePassword' && emailVerification && link.origin === here.origin && /^\/create-account\/password\/?$/.test(link.pathname)) {
       if (request.restartedLogin) return 'signupPassword'
@@ -504,7 +536,7 @@ function loginPage(request) {
     const target = button?.getAttribute('formtarget') || form.target || document.querySelector('base[target]')?.target
     const method = button?.getAttribute('formmethod') || form.method
     const emailHandoff = stage === 'email' && chat && action.origin === 'https://auth.openai.com'
-    if (!official(action) || (action.origin !== here.origin && !emailHandoff) || unsafePath(action.pathname) || (target && target !== '_self')) return 'unknown'
+    if (!official(action) || !firstPartyLogin(action) || (action.origin !== here.origin && !emailHandoff) || unsafePath(action.pathname) || (target && target !== '_self')) return 'unknown'
     if (boundPassword) {
       const destination = new URL(form.action || here.href, document.baseURI)
       const formTarget = form.target || document.querySelector('base[target]')?.target
@@ -534,7 +566,7 @@ function loginPage(request) {
   const plan = guard.plan
   if (!plan || plan.stage !== stage || plan.form !== form || plan.field !== field || plan.companion !== companion || plan.button !== button || !sameSlots(plan.slots, slots)) return 'changed'
   if (guard.submitted.has(stage)) return 'submitted'
-  if (stage === 'settings') {
+  if (stage === 'settings' || stage === 'checkReauthCurrent') {
     guard.submitted.add(stage)
     location.assign('https://chatgpt.com/settings/account')
     return 'submitted'
@@ -603,6 +635,10 @@ function loginPage(request) {
     clicks[stage] = { count: (clicks[stage]?.count ?? 0) + 1, after: Date.now() + 1000 }
     if (stage === 'openAccountMenu') {
       button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))
+    } else if (request.reauthenticateSameAccount && stage === 'openWorkspaceMenu' && clicks[stage].count % 2 === 1) {
+      // The account submenu opens after hovering its parent item.
+      const rect = button.getBoundingClientRect()
+      button.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 }))
     } else {
       button.click()
     }
@@ -739,15 +775,19 @@ async function submitSelectedPassword(tabId, documentId, account, email, signal)
   }
 }
 
-export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false, onRedirectStalled, passwordPageDocumentId } = {}) {
+export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false, reauthenticateSameAccount = false, onRedirectStalled, passwordPageDocumentId } = {}) {
   const email = account?.email?.trim()
   if (!Number.isInteger(tabId) || !email) return result('unavailable')
   if (passwordPageDocumentId !== undefined) return submitSelectedPassword(tabId, passwordPageDocumentId, account, email, signal)
   const id = crypto.randomUUID()
   const submitted = new Map()
   let usedSavedCredential = false
+  let verifiedReauthCurrent = false, reauthEntryDocument, followedFirstPartyLogin = false
   const finishResult = reason => {
     const outcome = result(reason === 'credentialRejected' ? 'rejected' : reason)
+    if (reauthenticateSameAccount && reason === 'success') {
+      outcome.message = usedSavedCredential ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : 'ChatGPT 官网沿用了现有会话，已核对绑定账号邮箱。'
+    }
     if (usedSavedCredential) {
       if (reason === 'success' || reason === 'credentialRejected') outcome.verdict = reason === 'success' ? 'success' : 'rejected'
       if (account.attempt && ['emailCode', 'challenge', 'authenticator'].includes(reason)) outcome.waitForIdentity = true
@@ -845,16 +885,21 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         return result('external')
       }
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
-      const info = { id, redirectPages: signInRedirectPages, retry: confirmedRetry, retryStages }
+      const openedLogin = submitted.has('login') || submitted.has('addAccount') && !submitted.has('returnFromSignOut')
+        || reauthenticateSameAccount && submitted.has('email')
+      if (reauthenticateSameAccount && openedLogin && !/^https:\/\/chatgpt\.com\/(?:[?#]|$)/.test(url)) followedFirstPartyLogin = true
+      const checkingReauthCurrent = reauthenticateSameAccount && !openedLogin && submitted.has('checkReauthCurrent')
+      const info = { id, redirectPages: signInRedirectPages, retry: confirmedRetry, retryStages, reauthenticateSameAccount, openedLogin, checkingReauthCurrent, verifiedReauthCurrent }
       if (redirectTab) redirectDeadline ||= Date.now() + redirectTimeout
       else {
         const switchedAt = submitted.get('switchAccount')
         Object.assign(info, {
-          email, confirmedEmail, openedLogin: submitted.has('login') || submitted.has('addAccount') && !submitted.has('returnFromSignOut'),
-          offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher,
+          email, confirmedEmail,
+          offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher: useAccountSwitcher || reauthenticateSameAccount,
           restartedLogin: submitted.has('restartLogin'),
-          confirmedSignOut: useAccountSwitcher && submitted.has('confirmSignOut'),
-          verifyingSwitch: useAccountSwitcher && (switchedAt !== undefined || confirmedEmail),
+          confirmedSignOut: useAccountSwitcher && !reauthenticateSameAccount && submitted.has('confirmSignOut'),
+          verifyingSwitch: useAccountSwitcher && (switchedAt !== undefined || confirmedEmail)
+            || reauthenticateSameAccount && openedLogin && (confirmedEmail || followedFirstPartyLogin),
           switchSettling: switchedAt !== undefined && Date.now() - switchedAt < 1200,
         })
       }
@@ -863,6 +908,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         inspection = await executeLoginScript(tabId, { frameIds: [0] }, info)
       } catch { continue } // A navigation can destroy the document between these calls.
       documentId = inspection.documentId
+      if (reauthEntryDocument && openedLogin && documentId !== reauthEntryDocument) followedFirstPartyLogin = true
       const stage = inspection.result
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
@@ -904,10 +950,15 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         continue
       }
       if (stage === 'success') {
+        if (checkingReauthCurrent && verifiedReauthCurrent) continue // The navigation back to the homepage is still pending.
         // The verified settings document can return to ChatGPT in the same tab.
         const finish = await executeLoginScript(tabId, { documentIds: [documentId] }, { ...info, stage: 'openChat' }).catch(() => null)
         if (stopped()) return stoppedResult()
         if (finish && finish.result !== 'success') return result(Object.hasOwn(messages, finish.result) ? finish.result : 'unknown')
+        if (checkingReauthCurrent) {
+          verifiedReauthCurrent = true
+          continue
+        }
         return finishResult('success')
       }
       if (stage === 'signupPassword' && documentId === restartDocumentId
@@ -977,6 +1028,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       // A navigation can consume a submit and destroy the document before Chrome
       // replies. Treat that action as attempted without resending it.
       submitted.set(stage, Date.now())
+      if (reauthenticateSameAccount && ['login', 'addAccount', 'email'].includes(stage)) reauthEntryDocument ??= documentId
       let outcome
       try { outcome = (await executeLoginScript(tabId, { documentIds: [documentId] }, action)).result }
       catch { continue }

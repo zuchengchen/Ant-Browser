@@ -168,6 +168,7 @@ function browser(t, spec) {
     const location = { href: url, assign: dst => {
       if (dst === settings) navigate(spec.accountSettings?.() || { kind: 'settings', text: 'Email\n' + email })
       else if (dst === loginEntry) spec.restartLogin()
+      else if (dst === 'https://chatgpt.com/' && spec.returnHome) spec.returnHome()
       else urls.push(dst)
     } }
     page = {
@@ -397,6 +398,153 @@ test('the configured instance waits for an existing switch or adds the selected 
       else assert.equal(b.clicks[0].value, email)
     }
     t.mock.restoreAll()
+  }
+})
+
+// The official switcher opens from the profile button. Its account/workspace
+// submenu can be hover-only even though its Add account item accepts a click.
+function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, currentWorkspace = false } = {}) {
+  const actions = []
+  const { main } = b.page
+  const profile = main.append('button', { 'data-testid': 'accounts-profile-button' })
+  profile.onEvent = event => {
+    if (event.type !== 'pointerdown' || main.querySelector('[role="menu"]')) return
+    const menu = main.append('div', { role: 'menu' })
+    menu.append('div', { role: 'menuitem', innerText: 'Settings' })
+    menu.append('div', { role: 'menuitem', innerText: 'Log out' }).onClick = () => actions.push('logout')
+    const workspace = menu.append('div', { role: 'menuitem', 'aria-haspopup': 'menu', innerText: 'Personal workspace' })
+    const open = () => {
+      if (workspace['aria-expanded'] === 'true') return
+      workspace['aria-expanded'] = 'true'
+      const choices = main.append('div', { role: 'menu' })
+      if (currentWorkspace) {
+        choices.append('div', { role: 'menuitem', 'aria-current': 'true', innerText: 'Personal workspace' })
+          .onClick = () => actions.push('switch-workspace')
+      }
+      for (const [index, identity] of identities.entries()) {
+        const current = currentWorkspace ? {} : { 'aria-current': index === 0 ? 'true' : 'false' }
+        const row = choices.append('div', { role: 'menuitem', ...current })
+        row.append('span', { innerText: 'Personal account' })
+        row.append('span', { innerText: identity })
+        row.onClick = () => actions.push('switch')
+      }
+      choices.append('div', { role: 'menuitem', innerText: 'Add account' }).onClick = () => {
+        actions.push('add')
+        addAccount?.()
+      }
+    }
+    workspace.onEvent = event => { if (event.type === 'pointermove') open() }
+    if (!hoverOnly) workspace.onClick = open
+  }
+  return actions
+}
+
+test('an explicit first-party re-login submits the matching email, password and authenticator once through Add account', async t => {
+  const home = 'https://chatgpt.com/'
+  const menus = []
+  const b = browser(t, { url: home, returnHome: () => {
+    b.navigate({ url: home })
+    renderMenu()
+  } })
+  const prompt = loginEntry + '?next=' + encodeURIComponent('/?account_switch=true&account_switch_login=offline-fixture')
+  function openEmailForm() {
+    b.navigate({ kind: 'email', url: prompt, next: {
+      kind: 'password', url: auth + '/log-in/password', text: email, next: {
+        kind: 'totp', url: auth + '/mfa-challenge/fixture', text: 'Check your authenticator app', next: verified,
+      },
+    } })
+  }
+  function renderMenu() {
+    menus.push(sameAccountSwitcher(b, [email], openEmailForm, { hoverOnly: true, currentWorkspace: true }))
+  }
+  renderMenu()
+  let codeRequests = 0
+  const outcome = await b.run({ email, password }, async () => {
+    codeRequests++
+    return { value: '016432', expires: Date.now() + 30000 }
+  }, { reauthenticateSameAccount: true })
+  assert.equal(outcome.status, 'success')
+  assert.match(outcome.message, /重新登录.*核对账号邮箱/)
+  assert.deepEqual(menus.flat(), ['add'])
+  assert.deepEqual(b.clicks.map(({ kind, value }) => [kind, value]), [['email', email], ['password', password], ['totp', '016432']])
+  assert.equal(codeRequests, 1)
+  assert.deepEqual(b.urls, [home, settings, home, prompt, auth + '/log-in/password', auth + '/mfa-challenge/fixture', settings, home])
+})
+
+test('a workspace current marker cannot authenticate an unmarked email or authorize a changed account menu', async t => {
+  const home = 'https://chatgpt.com/', other = 'other@example.test'
+  for (const current of [other, email]) {
+    await t.test(current === email ? 'menu changed after settings verification' : 'settings identified a different account', async t => {
+      const menus = []
+      const b = browser(t, { url: home, accountSettings: () => ({ kind: 'settings', text: 'Email\n' + current }), returnHome: () => {
+        b.navigate({ url: home })
+        menus.push(sameAccountSwitcher(b, [other], undefined, { currentWorkspace: true }))
+      } })
+      menus.push(sameAccountSwitcher(b, [email], undefined, { currentWorkspace: true }))
+      const outcome = await b.run(account, undefined, { reauthenticateSameAccount: true })
+      assert.equal(outcome.status, 'mismatch')
+      assert.deepEqual(b.urls, current === email ? [home, settings, home] : [home, settings])
+      assert.deepEqual(menus.flat(), [])
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+    })
+  }
+})
+
+test('an explicit first-party re-login leaves foreign callbacks and app consent pages untouched', async t => {
+  for (const url of [auth + '/log-in/password?redirect_uri=https%3A%2F%2Fapp.example.test%2Fcallback', auth + '/consent']) {
+    await t.test(new URL(url).pathname, async t => {
+      const b = browser(t, { url: 'https://chatgpt.com/' })
+      const actions = sameAccountSwitcher(b, [email], () => b.navigate({ kind: 'password', text: email, url }))
+      assert.equal((await b.run(account, undefined, { reauthenticateSameAccount: true })).status, 'manual')
+      assert.deepEqual(actions, ['add'])
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+    })
+  }
+})
+
+test('a normal matching-account login and a re-login returned directly to settings both preserve the existing session', async t => {
+  for (const explicit of [false, true]) {
+    await t.test(explicit ? 'site reused its session after Add account' : 'ordinary login reused the current account', async t => {
+      const b = browser(t, { url: 'https://chatgpt.com/' })
+      const actions = sameAccountSwitcher(b, [email], () => b.navigate(verified))
+      const outcome = await b.run(account, undefined, explicit ? { reauthenticateSameAccount: true } : { useAccountSwitcher: true })
+      assert.equal(outcome.status, 'success')
+      assert.deepEqual(actions, explicit ? ['add'] : [])
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+      if (explicit) {
+        assert.match(outcome.message, /沿用|已有.*会话/)
+        assert.equal(outcome.verdict, undefined)
+      }
+    })
+  }
+})
+
+test('an explicit re-login stops before switching accounts or confirming a capacity logout', async t => {
+  const other = 'other@example.test'
+  for (const [name, identities, expected, capacity] of [
+    ['different current account', [other], 'mismatch', false],
+    ['multiple accounts already signed in', [email, other], 'manual', false],
+    ['capacity confirmation appeared after Add account', [email], 'manual', true],
+  ]) {
+    await t.test(name, async t => {
+      const b = browser(t, { url: 'https://chatgpt.com/' })
+      const actions = sameAccountSwitcher(b, identities, () => {
+        if (!capacity) return
+        const dialog = b.page.main.append('div', { role: 'dialog', innerText: 'Choose an account to log out' })
+        for (const identity of [email, other]) {
+          dialog.append('button', { innerText: 'Personal account\n' + identity }).onClick = () => actions.push('select-for-logout')
+        }
+        dialog.append('button', { innerText: 'Log out and continue' }).onClick = () => actions.push('confirm-logout')
+      })
+      const outcome = await b.run(account, undefined, { reauthenticateSameAccount: true })
+      assert.equal(outcome.status, expected)
+      assert.deepEqual(actions, capacity ? ['add'] : [])
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+    })
   }
 })
 

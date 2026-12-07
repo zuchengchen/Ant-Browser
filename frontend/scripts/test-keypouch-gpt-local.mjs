@@ -289,11 +289,29 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
   assert.deepEqual(state.targets[0], { windowId: 2, url: 'https://chatgpt.com/', active: false })
   assert.equal(state.keyReads, 0)
   assert.equal(state.permissionChecks, 0)
+  assert(state.injections.every(action => !action.reauthenticateSameAccount))
   assert.equal(element('status').textContent, '已确认此实例登录的是所选 ChatGPT 账号。')
   assert.deepEqual(state.tabUpdates, [])
   await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
   await nextTurn()
   assert.equal(state.targets.length, 1)
+})
+
+test('only an explicit trusted click on the locally bound account opens a fresh official website login', async t => {
+  const { state, element } = await picker(t, { entry: source })
+  const [row] = element('bound-account').children
+  const reauthenticate = row.children.find(button => button.textContent === '在 ChatGPT 官网重新登录')
+  assert.ok(reauthenticate)
+  reauthenticate.events.click({ isTrusted: false })
+  await nextTurn()
+  assert.deepEqual(state.targets, [])
+  reauthenticate.events.click({ isTrusted: true })
+  await nextTurn()
+  assert.equal(state.targets.length, 1)
+  assert.equal(state.targets[0].windowId, 2)
+  assert.equal(state.targets[0].url, 'https://chatgpt.com/')
+  assert(state.injections.some(action => action.reauthenticateSameAccount === true))
+  assert.deepEqual(state.tabUpdates, [])
 })
 
 test('a dedicated page consumes the requested account once and leaves the saved account alone', async t => {
