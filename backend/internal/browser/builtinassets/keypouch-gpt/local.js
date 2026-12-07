@@ -7,7 +7,7 @@ export const localKey = 'antLocalGPT'
 // The desktop writes one complete snapshot to this extension's trusted,
 // in-memory storage on startup or sync. An absent entry allows legacy login.
 // A broken entry is an error; falling back could select a different account.
-async function snapshot() {
+async function snapshot(passwordOnly = false) {
   let entry
   try {
     entry = (await chrome.storage.session.get(localKey))[localKey]
@@ -15,13 +15,13 @@ async function snapshot() {
     throw new VaultError('local_storage')
   }
   if (entry === undefined) return null
-  return validateLocalRecord(entry)
+  return passwordOnly ? validatePasswordRecord(entry) : validateLocalRecord(entry)
 }
 
-export function validateLocalRecord(entry) {
+function validatePasswordRecord(entry) {
   if (!entry || !Number.isSafeInteger(entry.recordId) || entry.recordId <= 0 ||
       !entry.email || accountEmail(entry.email) !== entry.email ||
-      typeof entry.password !== 'string' || typeof entry.totpSecret !== 'string') {
+      typeof entry.password !== 'string') {
     throw new VaultError('local_storage')
   }
   try {
@@ -29,6 +29,21 @@ export function validateLocalRecord(entry) {
     normalizeVaultSite(entry.site)
   } catch {
     throw new VaultError('local_storage')
+  }
+  return entry
+}
+
+export function validateLocalRecord(entry) {
+  validatePasswordRecord(entry)
+  if (typeof entry.totpSecret !== 'string') throw new VaultError('local_storage')
+  return entry
+}
+
+async function selectedSnapshot(record, signal, passwordOnly = false) {
+  const entry = await snapshot(passwordOnly)
+  signal.throwIfAborted()
+  if (!entry || entry.recordId !== record.id || entry.email !== record.email || entry.site !== record.site) {
+    throw new VaultError('local_changed')
   }
   return entry
 }
@@ -42,12 +57,17 @@ export const localVault = {
     const entry = await snapshot()
     return entry ? accountSummary(entry) : null
   },
+  async passwordRecord() {
+    const entry = await snapshot(true)
+    return entry?.password ? { id: entry.recordId, site: entry.site, email: entry.email } : null
+  },
+  async passwordLogin(record, signal) {
+    const entry = await selectedSnapshot(record, signal, true)
+    if (!entry.password) throw new VaultError('local_changed')
+    return { email: entry.email, password: entry.password }
+  },
   async login(record, signal) {
-    const entry = await snapshot()
-    signal.throwIfAborted()
-    if (!entry || entry.recordId !== record.id || entry.email !== record.email || entry.site !== record.site) {
-      throw new VaultError('local_changed')
-    }
+    const entry = await selectedSnapshot(record, signal)
     const attempt = await localLoginAttempt(entry, signal)
     signal.throwIfAborted()
     return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret, ...(attempt && { attempt }) }

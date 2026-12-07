@@ -23,7 +23,7 @@ import (
 
 const (
 	mofaToolbarPath        = "/mofa/import"
-	mofaToolbarVersion     = "1.0.10"
+	mofaToolbarVersion     = "1.0.11"
 	mofaToolbarStream      = "application/x-ndjson"
 	mofaToolbarFocusAction = "focus_oauth"
 )

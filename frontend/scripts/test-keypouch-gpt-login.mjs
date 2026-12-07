@@ -50,6 +50,7 @@ class Element {
     })
   }
   closest(selector) { return this.matches(selector) ? this : this.ancestor?.closest(selector) || null }
+  contains(node) { return node === this || Boolean(node?.ancestor && this.contains(node.ancestor)) }
   querySelectorAll(selector) { return this.children.flatMap(el => [...(el.matches(selector) ? [el] : []), ...el.querySelectorAll(selector)]) }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null }
   getBoundingClientRect() { return this.hidden ? { width: 0, height: 0 } : { width: 80, height: 30 } }
@@ -134,7 +135,7 @@ function browser(t, spec) {
       assert.ok(!JSON.stringify(payload).includes(totpSecret), 'TOTP seed entered the target document')
       assert.ok(payload.value !== password || payload.stage === 'password', 'password entered a different stage')
       if (payload.delay) assert.deepEqual(Object.keys(payload).sort(), ['delay', 'id'])
-      if (payload.stage || payload.end || payload.delay) assert.deepEqual(Object.keys(target).sort(), ['documentIds', 'tabId'])
+      if (payload.stage || payload.end || payload.delay || payload.passwordPageURL) assert.deepEqual(Object.keys(target).sort(), ['documentIds', 'tabId'])
       else assert.deepEqual(target.frameIds, [0])
       const current = page
       if (target.documentIds && target.documentIds[0] !== current.id) throw Error('Document replaced')
@@ -206,6 +207,93 @@ function browser(t, spec) {
 }
 
 const verified = { kind: 'settings', text: 'Account\nEmail\n' + email }
+
+function readonlyPasswordEmail(page, address = email) {
+  const caption = page.form.append('label', { id: 'email-label', innerText: 'Email' })
+  return page.form.append('input', { type: 'text', readOnly: true, value: address, 'aria-labelledby': caption.id })
+}
+
+test('a selected OAuth password document submits only its identified password and leaves the next page to the user', async t => {
+  const passwordURL = auth + '/log-in/password?state=fixture'
+  const next = { url: auth + '/mfa/totp', kind: 'totp', text: 'Authenticator app' }
+  const b = browser(t, { url: passwordURL, kind: 'password', button: { name: 'intent', value: 'validate' }, next })
+  readonlyPasswordEmail(b.page)
+  const selected = {
+    email, password,
+    get totpSecret() { assert.fail('password-only login read a second-factor secret') },
+    get attempt() { assert.fail('password-only login accessed a result receipt') },
+  }
+  const outcome = await b.run(selected, () => assert.fail('password-only login requested a verification code'), { passwordPageDocumentId: b.page.id })
+  assert.equal(outcome.status, 'submitted')
+  assert.equal(outcome.verdict, undefined)
+  assert.equal(outcome.waitForIdentity, undefined)
+  assert.deepEqual(b.edits.map(edit => [edit.kind, edit.value, edit.inputType]), [['password', password, 'insertReplacementText']])
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
+  assert.deepEqual(b.urls, [passwordURL, next.url])
+  assert.ok(b.calls.every(call => call.url === passwordURL))
+  assert.deepEqual(b.workerDelays, [])
+})
+
+test('a selected password document requires the displayed account and one same-page password submit', async t => {
+  const passwordURL = auth + '/log-in/password'
+  for (const [name, prepare] of [
+    ['other account', page => { readonlyPasswordEmail(page, 'someone@example.test') }],
+    ['hidden account', page => { readonlyPasswordEmail(page).hidden = true }],
+    ['unspecified account', () => {}],
+    ['editable account', page => { readonlyPasswordEmail(page).readOnly = false }],
+    ['conflicting visible address', page => {
+      readonlyPasswordEmail(page)
+      page.form.append('input', { type: 'email', readOnly: true, value: 'different@example.test' })
+    }],
+    ['different submit intent', page => { readonlyPasswordEmail(page); page.form.querySelector('button').value = 'send_otp' }],
+    ['ambiguous submit', page => { readonlyPasswordEmail(page); page.form.append('button', { type: 'submit', innerText: 'Continue' }) }],
+    ['other POST destination', page => { readonlyPasswordEmail(page); page.form.action = auth + '/consent' }],
+    ['GET override', page => { readonlyPasswordEmail(page); page.form.querySelector('button').formmethod = 'get' }],
+    ['foreign form with local button', page => { readonlyPasswordEmail(page); page.form.action = 'https://other.example.test/'; page.form.querySelector('button').formAction = passwordURL }],
+    ['subframe', page => { readonlyPasswordEmail(page); page.world.window.top = {} }],
+  ]) {
+    await t.test(name, async t => {
+      const b = browser(t, { kind: 'password', url: passwordURL, button: { name: 'intent', value: 'validate' } })
+      prepare(b.page)
+      let passwordReads = 0
+      const selected = { email, get password() { passwordReads++; return password } }
+      const outcome = await b.run(selected, undefined, { passwordPageDocumentId: b.page.id })
+      assert.ok(['manual', 'mismatch'].includes(outcome.status))
+      assert.equal(passwordReads, 0)
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+    })
+  }
+})
+
+test('replaced documents, same-document navigation and trusted input stop the selected password step', async t => {
+  const passwordURL = auth + '/log-in/password'
+  for (const stage of ['stale document', 'replaced before filling', 'route changed before filling', 'trusted input after filling', 'route changed after filling', 'email changed after filling']) {
+    await t.test(stage, async t => {
+      const b = browser(t, { kind: 'password', url: passwordURL, button: { name: 'intent', value: 'validate' } })
+      const identity = readonlyPasswordEmail(b.page)
+      const selectedPage = b.page
+      const changeRoute = () => { selectedPage.url = selectedPage.world.location.href = auth + '/consent' }
+      selectedPage.onInject = (report, payload) => {
+        if (report === 'password' && !payload.stage) {
+          if (stage === 'replaced before filling') b.navigate({ kind: 'password', url: passwordURL, text: email })
+          if (stage === 'route changed before filling') changeRoute()
+        }
+        if (report === 'filled') {
+          if (stage === 'trusted input after filling') selectedPage.callbacks.keydown({ isTrusted: true })
+          if (stage === 'route changed after filling') changeRoute()
+          if (stage === 'email changed after filling') identity.value = 'different@example.test'
+        }
+      }
+      const passwordPageDocumentId = stage === 'stale document' ? 'previous-doc' : selectedPage.id
+      const outcome = await b.run(account, undefined, { passwordPageDocumentId })
+      assert.equal(outcome.status, stage === 'email changed after filling' ? 'mismatch' : 'manual')
+      assert.equal(b.edits.length, stage.endsWith('after filling') ? 1 : 0)
+      assert.deepEqual(b.clicks, [])
+      assert.ok(b.calls.filter(call => call.value !== undefined).every(call => call.url === passwordURL))
+    })
+  }
+})
 
 test('the configured instance waits for an existing switch or adds the selected account with one confirmed logout', async t => {
   const home = 'https://chatgpt.com/'

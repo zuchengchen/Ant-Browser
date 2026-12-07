@@ -297,7 +297,7 @@ test('only an explicit click during this import can focus its authorization tab'
   assert.match(labels.status.textContent, /正在 OpenAI 授权页登录本实例的 ChatGPT 账号/)
   assert.equal(button.hidden, false)
   await phase('login_required')
-  assert.match(labels.status.textContent, /继续登录同一账号/)
+  assert.match(labels.status.textContent, /继续登录同一账号.*在 OpenAI 密码页点击工具栏的「登录 GPT」/)
   assert.equal(button.hidden, false)
   click(false)
   assert.equal(focusRequests.length, 0)

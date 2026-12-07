@@ -17,6 +17,7 @@ let retryRedirect
 let useWebSession = false
 let pairingVault
 let requestUsed = false
+let recordRevision = 0
 
 function showSection(section, message = '', isError = false) {
   for (const name of ['connect', 'pairing', 'bound', 'picker', 'login']) el(name).hidden = name !== section
@@ -287,6 +288,65 @@ async function startLogin(record, vault, onStarted) {
   }
 }
 
+async function ownedPasswordTab(target, passwordOnly) {
+  const [picker, tab] = await Promise.all([chrome.tabs.getCurrent(), chrome.tabs.get(target.tabId)])
+  if (!picker || !tab || picker.windowId !== target.windowId || tab.windowId !== target.windowId ||
+      picker.incognito !== false || tab.incognito !== false || picker.id === tab.id) return null
+  const address = new URL(tab.pendingUrl || tab.url)
+  if (address.origin !== 'https://auth.openai.com' || address.username || address.password) return null
+  if (passwordOnly && (tab.pendingUrl || address.pathname !== '/log-in/password')) return null
+  return picker
+}
+
+// Only this extension's one-use toolbar permit can select an existing password document.
+async function startPasswordPageLogin(target) {
+  if (requestPage || login) return
+  newRead()
+  const controller = new AbortController()
+  login = controller
+  const signal = controller.signal
+  const changed = 'OpenAI 密码页或本实例账号已更改，请在原页继续。'
+  let pickerId
+  const moved = tabId => {
+    if (tabId !== target.tabId && tabId !== pickerId) return
+    controller.abort()
+    showSection('login', changed)
+  }
+  chrome.tabs.onDetached.addListener(moved)
+  chrome.tabs.onRemoved.addListener(moved)
+  el('login-email').textContent = target.record?.email || ''
+  el('cancel').hidden = false
+  el('choose-again').hidden = true
+  el('show-gpt').hidden = true
+  showSection('login', '正在核对原 OpenAI 密码页…')
+  try {
+    const picker = await ownedPasswordTab(target, true)
+    if (signal.aborted) return
+    if (!picker || !target.documentId) return showSection('login', changed)
+    pickerId = picker.id
+    if (!target.record) return showSection('login', '本实例没有已同步的 GPT 密码，请在 OpenAI 页面继续。')
+    await navigator.locks.request('keypouch-gpt-login', { ifAvailable: true }, async lock => {
+      if (!lock) return showSection('login', '此实例正在进行另一次 GPT 登录，请在原页继续。')
+      if (signal.aborted) return
+      const account = await localVault.passwordLogin(target.record, signal)
+      if (signal.aborted) return
+      const outcome = await loginToChatGPT(target.tabId, account, signal, undefined, { passwordPageDocumentId: target.documentId })
+      if (!signal.aborted) showSection('login', outcome.message, outcome.status === 'mismatch' || outcome.status === 'failed')
+    })
+  } catch {
+    if (!signal.aborted) showSection('login', changed)
+  } finally {
+    chrome.tabs.onDetached.removeListener(moved)
+    chrome.tabs.onRemoved.removeListener(moved)
+    el('cancel').hidden = true
+    try {
+      const picker = await ownedPasswordTab(target, false)
+      if (picker?.active) await chrome.tabs.update(target.tabId, { active: true })
+    } catch { /* The user can close or move the original tab while logging in. */ }
+    login = undefined
+  }
+}
+
 el('grant').addEventListener('click', async () => {
   try {
     if (await chrome.permissions.request(sitePermission())) await connect()
@@ -364,7 +424,12 @@ window.addEventListener('pagehide', () => { newRead(); login?.abort() })
 async function handleToolbarClick(expectedTabId) {
   try {
     if (expectedTabId !== undefined && (await chrome.tabs.getCurrent())?.id !== expectedTabId) return
+    const revision = recordRevision
     const clicked = await chrome.runtime.sendMessage({ type: 'take-toolbar-click' })
+    if (clicked?.passwordPage) {
+      const target = clicked.passwordPage
+      return await startPasswordPageLogin(revision === recordRevision ? target : { tabId: target.tabId, windowId: target.windowId })
+    }
     if (clicked || expectedTabId === undefined) await connect(clicked)
   } catch {
     if (expectedTabId === undefined) await connect()
@@ -378,6 +443,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 })
 chrome.storage.onChanged.addListener((changes, area) => {
   if (requestPage || area !== 'session' || !Object.hasOwn(changes, localKey)) return
+  recordRevision++
   if (login) {
     login.abort()
     showSection('login', '实例凭据已变更，请重新点击「登录 GPT」。')

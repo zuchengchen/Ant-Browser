@@ -1,5 +1,4 @@
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import test from 'node:test'
 import vm from 'node:vm'
@@ -18,6 +17,8 @@ test('desktop handoff and toolbar apply the same record identity checks', () => 
 const assets = new URL('../../backend/internal/browser/builtinassets/keypouch-gpt/', import.meta.url)
 const source = { recordId: 16, site: 'https://key.test', email: 'first@example.test', password: ' fixture ', totpSecret: 'test-only-value' }
 const pickerURL = 'chrome-extension://fixture/accounts.html'
+const passwordURL = 'https://auth.openai.com/log-in/password'
+const record = { id: source.recordId, site: source.site, email: source.email }
 
 function event() {
   const handlers = new Set()
@@ -35,6 +36,12 @@ function replaceGlobal(t, key, value) {
     if (original) Object.defineProperty(globalThis, key, original)
     else delete globalThis[key]
   })
+}
+
+async function loadToolbar(t, chrome) {
+  chrome.storage ??= { onChanged: event() }
+  replaceGlobal(t, 'chrome', chrome)
+  await import(new URL('toolbar.js?case=' + crypto.randomUUID(), assets))
 }
 
 test('local metadata hides secrets, and each login reads a complete fresh snapshot of the same site and record', async t => {
@@ -72,16 +79,31 @@ test('absent local storage, malformed snapshots and read failures are distinguis
   await assert.rejects(localVault.account(), error => error.code === 'local_storage' && !error.message.includes('fixture-secret'))
 })
 
-test('toolbar clicks can be consumed once, only by their own extension top-level accounts tab and before expiry', async () => {
+test('a bound password-page login retrieves only the selected password without an attempt or TOTP', async t => {
+  let entry = { recordId: source.recordId, email: source.email, site: source.site, password: source.password,
+    get totpSecret() { assert.fail('unexpected TOTP access') }, get loginBinding() { assert.fail('unexpected login receipt') } }
+  replaceGlobal(t, 'chrome', { storage: { session: { get: async () => ({ [localKey]: entry }) } } })
+  t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected request'))
+  assert.deepEqual(await localVault.passwordRecord(), record)
+  const signal = new AbortController().signal
+  assert.deepEqual(await localVault.passwordLogin(record, signal), { email: source.email, password: source.password })
+  entry.recordId++
+  await assert.rejects(localVault.passwordLogin(record, signal), { code: 'local_changed' })
+  entry = { ...source, password: '' }
+  assert.equal(await localVault.passwordRecord(), null)
+  await assert.rejects(localVault.passwordLogin(record, signal), { code: 'local_changed' })
+})
+
+test('toolbar clicks can be consumed once, only by their own extension top-level accounts tab and before expiry', async t => {
   let now = 100, nextID = 20
   const tabs = { onRemoved: event(), create: async () => ({ id: ++nextID }), update: async () => {} }
   const runtime = { id: 'fixture', getURL: () => pickerURL, onMessage: event() }
   const chrome = { runtime, tabs, action: { onClicked: event() } }
-  const source = await readFile(new URL('toolbar.js', assets), 'utf8')
-  vm.runInNewContext(source, { chrome, Date: { now: () => now } })
+  t.mock.method(Date, 'now', () => now)
+  await loadToolbar(t, chrome)
   const take = async (tabId, changes = {}) => {
     let result
-    const sender = { tab: { id: tabId }, id: runtime.id, frameId: 0, url: pickerURL, ...changes }
+    const sender = { tab: { id: tabId, windowId: 4 }, id: runtime.id, frameId: 0, url: pickerURL, ...changes }
     await runtime.onMessage.emit({ type: 'take-toolbar-click' }, sender, value => { result = value })
     return result
   }
@@ -101,23 +123,80 @@ test('toolbar clicks can be consumed once, only by their own extension top-level
   assert.equal(await take(23), false)
 })
 
-test('extension messages cannot start a desktop login', async () => {
+test('extension messages cannot start a desktop login', async t => {
   const tabs = { onRemoved: event(), create: async () => assert.fail('unexpected login tab') }
   const runtime = { id: 'fixture', getURL: name => 'chrome-extension://fixture/' + name, onMessage: event() }
   const chrome = { runtime, tabs, action: { onClicked: event() } }
-  vm.runInNewContext(await readFile(new URL('toolbar.js', assets), 'utf8'), { chrome })
+  await loadToolbar(t, chrome)
   const sender = { id: runtime.id, frameId: 0, url: runtime.getURL('handoff.html'), tab: { id: 20, windowId: 4 } }
   const responses = await runtime.onMessage.emit({ type: 'keypouch-start-login', ticket: 'a'.repeat(32) }, sender,
     () => assert.fail('unexpected handoff'))
   assert.equal(responses.includes(true), false)
 })
 
-test('only the extension in a top-level login tab can schedule a bounded typing delay', async () => {
+test('a genuine password-page toolbar click is tied to its tab, window, main document and unchanged local record', async t => {
+  const runtime = { id: 'fixture', getURL: () => pickerURL, onMessage: event() }
+  const clicked = { id: 38, windowId: 2, active: true, incognito: false, url: passwordURL + '?private=fixture' }
+  let current = clicked, address = clicked.url, frameId = 0, subframe = false, pickerID = 50
+  const chrome = {
+    runtime, action: { onClicked: event() },
+    storage: { session: { get: async () => ({ [localKey]: source }) }, onChanged: event() },
+    tabs: { onRemoved: event(), create: async () => ({ id: ++pickerID }), get: async () => current, update: async () => {} },
+    scripting: { executeScript: async options => {
+      assert.deepEqual(options.target, { tabId: clicked.id, frameIds: [0] })
+      assert.equal(options.world, 'ISOLATED')
+      const window = {}
+      window.top = subframe ? {} : window
+      const check = vm.runInNewContext('(' + options.func.toString() + ')', { window, URL, location: new URL(address) })
+      return [{ frameId, documentId: 'selected-document', result: check(...options.args) }]
+    } },
+  }
+  await loadToolbar(t, chrome)
+  const take = async (overrides = {}) => {
+    let reply
+    const sender = { id: runtime.id, frameId: 0, url: pickerURL, tab: { id: pickerID, windowId: clicked.windowId, incognito: false }, ...overrides }
+    await runtime.onMessage.emit({ type: 'take-toolbar-click' }, sender, value => { reply = value })
+    return reply
+  }
+  const click = (changes = {}) => chrome.action.onClicked.emit({ ...clicked, ...changes })
+  await click()
+  assert.equal(await take({ id: 'another-extension' }), undefined)
+  const expected = { tabId: clicked.id, windowId: clicked.windowId }
+  assert.deepEqual(await take(), { passwordPage: { ...expected, documentId: 'selected-document', record } })
+  assert.equal(await take(), false)
+
+  await click()
+  await chrome.storage.onChanged.emit({ [localKey]: {} }, 'session')
+  assert.deepEqual(await take(), { passwordPage: expected })
+  await click()
+  assert.equal(await take({ tab: { id: pickerID, windowId: 9 } }), false)
+  for (const setup of [
+    () => { current = { ...clicked, windowId: 8 } },
+    () => { address = 'https://example.test/log-in/password' },
+    () => { address = 'https://name@auth.openai.com/log-in/password' },
+    () => { address = 'https://auth.openai.com/consent' },
+    () => { subframe = true },
+    () => { frameId = 2 },
+  ]) {
+    current = clicked; address = clicked.url; subframe = false; frameId = 0
+    setup()
+    await click()
+    assert.deepEqual(await take(), { passwordPage: expected })
+  }
+  await click({ pendingUrl: passwordURL + '?changing' })
+  assert.deepEqual(await take(), { passwordPage: expected })
+  await click({ incognito: true })
+  assert.deepEqual(await take(), { passwordPage: expected })
+  await click({ url: 'https://auth.openai.com.example.test/log-in/password' })
+  assert.equal(await take(), true)
+})
+
+test('only the extension in a top-level login tab can schedule a bounded typing delay', async t => {
   const runtime = { id: 'fixture', getURL: () => pickerURL, onMessage: event() }
   const chrome = { runtime, tabs: { onRemoved: event() }, action: { onClicked: event() } }
   const scheduled = []
-  const script = await readFile(new URL('toolbar.js', assets), 'utf8')
-  vm.runInNewContext(script, { chrome, setTimeout: (callback, delay) => scheduled.push({ callback, delay }) })
+  await loadToolbar(t, chrome)
+  t.mock.method(globalThis, 'setTimeout', (callback, delay) => scheduled.push({ callback, delay }))
   const message = { type: 'keypouch-login-delay', delay: 129 }
   const sender = { id: runtime.id, tab: { id: 3 }, frameId: 0, origin: 'https://auth.openai.com' }
   const responses = []
@@ -157,15 +236,16 @@ async function picker(t, options = {}) {
   const state = {
     entry: options.entry, clicked: options.clicked ?? false, keyReads: 0, storageReads: 0, permissionChecks: 0,
     targets: [], tabUpdates: [], injections: [], storageEvents: event(), runtime,
-    targetURL: options.targetURL || 'https://chatgpt.com/', outcome: options.outcome || 'success',
+    targetURL: options.targetURL || 'https://chatgpt.com/', targetWindowId: options.targetWindowId ?? 2,
+    pickerActive: options.pickerActive ?? true, outcome: options.outcome || 'success',
   }
   replaceGlobal(t, 'chrome', {
     runtime,
     storage: { session: { get: async () => { state.storageReads++; return { [localKey]: state.entry } } }, onChanged: state.storageEvents },
     permissions: { contains: async () => { state.permissionChecks++; return false } },
-    tabs: { getCurrent: async () => ({ id: 23, windowId: 2 }),
-      get: async () => ({ id: 38, url: state.targetURL }),
-      onRemoved: event(), onActivated: event(),
+    tabs: { getCurrent: async () => ({ id: 23, windowId: 2, incognito: false, active: state.pickerActive }),
+      get: async id => ({ id, windowId: state.targetWindowId, incognito: false, url: state.targetURL }),
+      onRemoved: event(), onActivated: event(), onDetached: event(),
       create: async args => { state.targets.push(args); return { id: 38 } },
       update: async (...args) => state.tabUpdates.push(args),
     },
@@ -234,6 +314,44 @@ test('a dedicated page consumes the requested account once and leaves the saved 
   await nextTurn()
   assert.equal(accounts.startRequestedLogin(ticket, entry), false)
   assert.equal(state.targets.length, 1)
+})
+
+test('a password-page click uses the existing OpenAI tab and makes no KeyPouch receipt or network request', async t => {
+  const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
+  const clicked = { passwordPage: { tabId: 38, windowId: 2, documentId: 'fixture-document', record } }
+  const { state, element } = await picker(t, { entry, clicked, targetURL: passwordURL, outcome: 'mismatch' })
+  assert.equal(element('login-email').textContent, source.email)
+  assert.match(element('status').textContent, /邮箱与所选账号不同/)
+  assert.equal(state.storageReads, 1)
+  assert.equal(state.keyReads, 0)
+  assert.equal(state.permissionChecks, 0)
+  assert.deepEqual(state.targets, [])
+  assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
+  assert.ok(state.injections.every(action => !action.value))
+  await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
+  await nextTurn()
+  assert.equal(state.storageReads, 1)
+})
+
+test('an unavailable password record or moved source window hands control back without a replacement login', async t => {
+  const target = { tabId: 38, windowId: 2, documentId: 'fixture-document', record }
+  for (const [options, refocused] of [
+    [{ entry: source, clicked: { passwordPage: { ...target, record: null } } }, true],
+    [{ entry: { ...source, recordId: source.recordId + 1 }, clicked: { passwordPage: target } }, true],
+    [{ entry: source, targetWindowId: 6, clicked: { passwordPage: target } }, false],
+    [{ entry: source, targetURL: 'https://example.test/log-in/password', clicked: { passwordPage: target } }, false],
+    [{ entry: source, pickerActive: false, clicked: { passwordPage: { tabId: 38, windowId: 2 } } }, false],
+  ]) {
+    await t.test(async t => {
+      const { state, element } = await picker(t, { targetURL: passwordURL, ...options })
+      assert.match(element('status').textContent, /OpenAI|原页/)
+      assert.deepEqual(state.tabUpdates, refocused ? [[38, { active: true }]] : [])
+      assert.deepEqual(state.targets, [])
+      assert.deepEqual(state.injections, [])
+      assert.equal(state.keyReads, 0)
+      assert.equal(state.permissionChecks, 0)
+    })
+  }
 })
 
 test('an invalidated desktop request leaves the existing session alone', async t => {

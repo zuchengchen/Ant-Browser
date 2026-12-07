@@ -1,7 +1,14 @@
+import { localKey, localVault } from './local.js'
+
 const pickerURL = chrome.runtime.getURL('accounts.html')
+const passwordURL = 'https://auth.openai.com/log-in/password'
 const loginOrigins = new Set(['https://chatgpt.com', 'https://auth.openai.com'])
 const opening = new Set()
 const clicks = new Map()
+let recordRevision = 0
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && Object.hasOwn(changes, localKey)) recordRevision++
+})
 
 // Schedule input pauses outside the hidden login document's timer budget.
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
@@ -17,23 +24,56 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type !== 'take-toolbar-click' || sender.id !== chrome.runtime.id ||
       sender.url !== pickerURL || sender.frameId !== 0 || !sender.tab) return
-  const deadline = clicks.get(sender.tab.id)
+  const permit = clicks.get(sender.tab.id)
   clicks.delete(sender.tab.id)
-  reply(deadline !== undefined && deadline >= Date.now())
+  if (!permit || permit.deadline < Date.now() || permit.windowId !== sender.tab.windowId) return reply(false)
+  const target = permit.passwordPage
+  if (!target) return reply(true)
+  reply({ passwordPage: permit.revision === recordRevision ? target : { tabId: target.tabId, windowId: permit.windowId } })
 })
 chrome.tabs.onRemoved.addListener(tabId => clicks.delete(tabId))
 
-chrome.action.onClicked.addListener(tab => showPicker(tab.windowId).catch(() => {}))
+function isPasswordPage(raw) {
+  try {
+    const url = new URL(raw)
+    return !url.username && !url.password && url.origin + url.pathname === passwordURL
+  } catch { return false }
+}
 
-async function showPicker(windowId) {
+async function capturePasswordPage(tab) {
+  if (!isPasswordPage(tab.url) && !isPasswordPage(tab.pendingUrl)) return null
+  // Keep a password-page click distinct from a general login even if its document or record disappears.
+  const target = { tabId: tab.id, windowId: tab.windowId }
+  if (!Number.isInteger(tab.id) || !tab.active || tab.incognito !== false || tab.pendingUrl) return target
+  try {
+    const [doc] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id, frameIds: [0] }, world: 'ISOLATED', injectImmediately: true,
+      func: expected => {
+        const url = new URL(location.href)
+        return window === window.top && !url.username && !url.password && url.origin + url.pathname === expected
+      }, args: [passwordURL],
+    })
+    if (doc?.result !== true || doc.frameId !== 0 || !doc.documentId) return target
+    const record = await localVault.passwordRecord()
+    const current = await chrome.tabs.get(tab.id)
+    if (!current.active || current.windowId !== tab.windowId || current.incognito !== false || current.pendingUrl || current.url !== tab.url) return target
+    return { ...target, documentId: doc.documentId, record }
+  } catch { return target }
+}
+
+chrome.action.onClicked.addListener(tab => showPicker(tab).catch(() => {}))
+
+async function showPicker(tab) {
+  const windowId = tab.windowId
   if (opening.has(windowId)) return false
   opening.add(windowId)
   try {
+    const permit = { windowId, deadline: Date.now() + 30_000, revision: recordRevision, passwordPage: await capturePasswordPage(tab) }
     const contexts = await chrome.runtime.getContexts?.({ contextTypes: ['TAB'], windowIds: [windowId], documentUrls: [pickerURL] })
     if (contexts?.length) {
       const tabId = contexts[0].tabId
       try {
-        clicks.set(tabId, Date.now() + 30_000)
+        clicks.set(tabId, permit)
         await chrome.tabs.update(tabId, { active: true })
         // An already open picker consumes the click immediately. A picker
         // still starting up will request it in its initial page load.
@@ -45,7 +85,7 @@ async function showPicker(windowId) {
       }
     }
     const picker = await chrome.tabs.create({ windowId, url: 'about:blank', active: false })
-    clicks.set(picker.id, Date.now() + 30_000)
+    clicks.set(picker.id, permit)
     try {
       await chrome.tabs.update(picker.id, { url: pickerURL, active: true })
       return true

@@ -12,6 +12,8 @@ const messages = {
   authenticator: ['manual', '请在登录标签页中填写身份验证器验证码，或在 KeyPouch 检查 2FA 密钥。'],
   passwordRequired: ['manual', '这条记录没有登录密码，请在登录标签页中继续。'],
   passwordIdentity: ['manual', '未能确认密码页的邮箱，请在登录标签页核对账号后继续。'],
+  passwordSubmitted: ['submitted', '已在 OpenAI 授权页提交密码，请在该页继续。'],
+  passwordPageChanged: ['manual', '密码页已切换，请在原授权页继续。'],
   external: ['manual', '请在登录标签页中完成当前身份验证。'],
   unknown: ['manual', '未能确认登录表单或当前账号，请在登录标签页中继续。'],
   redirectStalled: ['manual', '登录跳转未完成，请在登录标签页查看当前页面后继续。'],
@@ -70,6 +72,8 @@ function loginPage(request) {
   const here = new URL(location.href)
   const official = u => u.protocol === 'https:' && !u.username && !u.password && (u.origin === 'https://chatgpt.com' || u.origin === 'https://auth.openai.com')
   if (window !== window.top || !official(here)) return 'external'
+  const boundPassword = !!request.passwordPageURL
+  if (boundPassword && (here.origin !== 'https://auth.openai.com' || here.pathname !== '/log-in/password' || here.href !== request.passwordPageURL)) return 'passwordPageChanged'
 
   const key = '__antKeyPouchLogin'
   let guard = request.receiptOnly ? { id: request.id } : globalThis[key]
@@ -89,7 +93,7 @@ function loginPage(request) {
       // The user may navigate before the next poll can see this document.
       chrome.runtime.sendMessage({ type: 'keypouch-login-interaction', id: guard.id }).catch(() => {})
     }
-    for (const event of ['pointerdown', 'keydown', 'input']) {
+    for (const event of boundPassword ? ['pointerdown', 'keydown', 'input', 'paste'] : ['pointerdown', 'keydown', 'input']) {
       window.addEventListener(event, e => { if (e.isTrusted) stop() }, { capture: true, signal: guard.events.signal })
     }
     window.addEventListener('submit', event => {
@@ -137,6 +141,7 @@ function loginPage(request) {
   if (!redirect && (!document.body || document.readyState === 'loading')) return 'waiting'
 
   const visible = el => {
+    if (boundPassword && (el.closest('[hidden]') || el.checkVisibility?.({ checkOpacity: true, checkVisibilityCSS: true }) === false)) return false
     const rect = el.getBoundingClientRect(), style = getComputedStyle(el)
     return el.isConnected && rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.opacity !== '0' && !el.closest('[inert],[aria-hidden="true"]')
   }
@@ -420,9 +425,19 @@ function loginPage(request) {
 
   let form = field?.form
   let companion, missingPasswordIdentity = false
+  if (boundPassword && stage !== 'password') return 'unknown'
   if (field) {
     if (!form || !enabled(field) || field.readOnly) return 'waiting'
-    button = shown(form, 'button,input[type="submit"]').find(el => el.form === form && /^(?:Continue|Next|Log in|Login|Sign in|Verify(?: code)?|Submit|继续|繼續|下一步|登录|登入|登錄|验证|驗證|确认|確認)$/i.test(label(el)))
+    const submitters = shown(form, 'button,input[type="submit"]').filter(el => el.form === form)
+    if (boundPassword) {
+      const loginButtons = submitters.filter(el => el.type === 'submit' && (!el.name || el.name === 'intent' && el.value === 'validate')
+        && /^(?:Continue|Log in|Sign in|继续|繼續|登录|登入|登錄)$/i.test(label(el)))
+      if (loginButtons.length !== 1 || !form.contains(field) || !form.contains(loginButtons[0]) ||
+        fields.some(input => input !== field && input.form === form && !input.readOnly && !['submit', 'button', 'checkbox'].includes(input.type))) return 'unknown'
+      button = loginButtons[0]
+    } else {
+      button = submitters.find(el => /^(?:Continue|Next|Log in|Login|Sign in|Verify(?: code)?|Submit|继续|繼續|下一步|登录|登入|登錄|验证|驗證|确认|確認)$/i.test(label(el)))
+    }
     if (!button && !slots) return 'waiting'
     if (stage === 'password') {
       companion = fields.find(el => el.form === form && emailInput(el) && enabled(el) && !el.readOnly)
@@ -442,7 +457,7 @@ function loginPage(request) {
       // prefix in another account's address before comparing it to the selection.
       const names = area.innerText.split(/[\s<>]+/u).filter(value => value.includes('@'))
       if (names.some(name => name.toLowerCase() !== email)) return 'mismatch'
-      let identified = names.length > 0
+      let identified = boundPassword ? area.innerText.split('\n').some(line => line.trim().toLowerCase() === email) : names.length > 0
       for (const input of new Set([...form.elements, ...fields])) {
         if (input === companion && ownPartial(input)) continue
         const labelledAccount = labelledReadOnlyEmail(input)
@@ -452,7 +467,7 @@ function loginPage(request) {
         if (value.toLowerCase() !== email) return 'mismatch'
         // A visible username for a different form can reveal a conflict. Only
         // a control owned by this password form can identify its account.
-        if (stage !== 'password' || input.form === form) identified = true
+        if (stage !== 'password' || input.form === form && (!boundPassword || visible(input) && input.type !== 'hidden' && !input.closest(userContent))) identified = true
       }
       // Never send a standalone password to an unidentified account, even
       // after an earlier email step. MFA pages commonly omit the identity;
@@ -490,6 +505,12 @@ function loginPage(request) {
     const method = button?.getAttribute('formmethod') || form.method
     const emailHandoff = stage === 'email' && chat && action.origin === 'https://auth.openai.com'
     if (!official(action) || (action.origin !== here.origin && !emailHandoff) || unsafePath(action.pathname) || (target && target !== '_self')) return 'unknown'
+    if (boundPassword) {
+      const destination = new URL(form.action || here.href, document.baseURI)
+      const formTarget = form.target || document.querySelector('base[target]')?.target
+      if (!official(destination) || destination.origin !== here.origin || destination.pathname !== here.pathname ||
+        form.method.toLowerCase() !== 'post' || (formTarget && formTarget !== '_self') || action.pathname !== here.pathname) return 'unknown'
+    }
     if (stage === 'retryPassword' && button.type === 'submit' && [...form.elements].some(el => el.type === 'password' || /^password$/i.test(el.name) || codeField(el))) return 'passwordTimeout'
     // Native GET submission would include credentials in history and request logs.
     if ((stage === 'password' || stage === 'totp') && method.toLowerCase() !== 'post') return 'unknown'
@@ -542,17 +563,19 @@ function loginPage(request) {
       if (!fill.node) {
         fill.node = node
         // Focus stays inside this document. Site focus handlers may change the field.
-        node.focus({ preventScroll: true })
+        if (!boundPassword) node.focus({ preventScroll: true })
         if (guard.interrupted || !node.isConnected || node.value !== fill.written) return guard.interrupted || 'interrupted'
       }
-      const char = String.fromCodePoint(value.codePointAt(fill.written.length))
-      const next = fill.written + char
+      if (boundPassword && location.href !== request.passwordPageURL) return 'passwordPageChanged'
+      const char = boundPassword ? null : String.fromCodePoint(value.codePointAt(fill.written.length))
+      const next = boundPassword ? value : fill.written + char
       fill.edited = true
       Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(node, next)
       fill.written = next
       fill.complete = next === value && fill.index === entries.length - 1
-      node.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: char }))
+      node.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: boundPassword ? 'insertReplacementText' : 'insertText', data: char }))
       if (guard.submitted.has(stage)) return 'submitted'
+      if (boundPassword && location.href !== request.passwordPageURL) return 'passwordPageChanged'
       if (stage === 'totp' && fill.complete && !node.isConnected) return 'submitted'
       if (guard.interrupted || !node.isConnected || node.value !== next) return guard.interrupted || 'interrupted'
       if (next !== value) return 'typing'
@@ -573,6 +596,7 @@ function loginPage(request) {
     if (validate && !form.checkValidity()) return 'unknown'
   }
   if (guard.interrupted) return guard.interrupted
+  if (boundPassword && location.href !== request.passwordPageURL) return 'passwordPageChanged'
   if (retryableMenuAction.has(stage)) {
     // ChatGPT can render menu controls before attaching their handlers.
     const clicks = guard.menuClicks ??= {}
@@ -669,9 +693,56 @@ function waitForInput({ id, delay }) {
   })
 }
 
-export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false, onRedirectStalled } = {}) {
+async function executeLoginScript(tabId, target, payload, func = loginPage) {
+  const [answer] = await chrome.scripting.executeScript({
+    target: { tabId, ...target }, world: 'ISOLATED', injectImmediately: true, func, args: [payload],
+  })
+  if (answer?.frameId !== 0 || !answer.documentId || target.documentIds && !target.documentIds.includes(answer.documentId)) throw new Error('Document unavailable')
+  return answer
+}
+
+async function submitSelectedPassword(tabId, documentId, account, email, signal) {
+  if (typeof documentId !== 'string' || !documentId.trim() || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(email)) return result('unavailable')
+  const id = crypto.randomUUID()
+  const target = { documentIds: [documentId] }
+  let address
+  const run = async (action = {}) => {
+    if (signal?.aborted) return 'interrupted'
+    const tab = await chrome.tabs.get(tabId)
+    if (tab.pendingUrl || !officialTab(tab.url)) return 'passwordPageChanged'
+    const url = new URL(tab.url)
+    if (url.origin !== 'https://auth.openai.com' || url.pathname !== '/log-in/password' || address && tab.url !== address) return 'passwordPageChanged'
+    address = tab.url
+    if (signal?.aborted) return 'interrupted'
+    const answer = await executeLoginScript(tabId, target, { id, email, passwordPageURL: address, redirectPages: [], ...action })
+    return answer.result
+  }
+  const handoff = reason => {
+    if (reason === 'credentialRejected') return result('rejected')
+    return result(reason !== 'success' && Object.hasOwn(messages, reason) ? reason : 'unknown')
+  }
+  try {
+    // Confirm the selected document and its account before accessing the saved password.
+    const stage = await run()
+    if (stage !== 'password') return handoff(stage)
+    if (signal?.aborted) return result('interrupted')
+    const password = account.password
+    if (typeof password !== 'string' || !password) return result('passwordRequired')
+    const action = { stage: 'password', value: password }
+    let outcome = await run(action)
+    if (outcome === 'filled') outcome = await run(action)
+    return outcome === 'submitted' ? result('passwordSubmitted') : handoff(outcome)
+  } catch {
+    return result(signal?.aborted ? 'interrupted' : 'passwordPageChanged')
+  } finally {
+    if (address) void executeLoginScript(tabId, target, { id, end: true }).catch(() => {})
+  }
+}
+
+export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false, onRedirectStalled, passwordPageDocumentId } = {}) {
   const email = account?.email?.trim()
   if (!Number.isInteger(tabId) || !email) return result('unavailable')
+  if (passwordPageDocumentId !== undefined) return submitSelectedPassword(tabId, passwordPageDocumentId, account, email, signal)
   const id = crypto.randomUUID()
   const submitted = new Map()
   let usedSavedCredential = false
@@ -719,13 +790,6 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       if (message.stage === 'email' || message.stage === 'password') confirmedEmail = true
     }
   }
-  const inject = async (target, payload, func = loginPage) => {
-    const [answer] = await chrome.scripting.executeScript({
-      target: { tabId, ...target }, world: 'ISOLATED', injectImmediately: true, func, args: [payload],
-    })
-    if (answer?.frameId !== 0 || !answer.documentId) throw new Error('Document unavailable')
-    return answer
-  }
   const stopped = () => signal?.aborted || interrupted
   const stoppedResult = () => result(interrupted || 'interrupted')
   chrome.runtime.onMessage.addListener(observe)
@@ -756,7 +820,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         // also cancels the document's pending timer through the existing guard.
         let onAbort
         try {
-          const wait = inject({ documentIds: [typing.documentId] }, { id, delay }, waitForInput)
+          const wait = executeLoginScript(tabId, { documentIds: [typing.documentId] }, { id, delay }, waitForInput)
             .then(answer => answer.result, () => 'changed')
           const aborted = new Promise(resolve => {
             onAbort = () => resolve('interrupted')
@@ -796,7 +860,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       }
       let inspection
       try {
-        inspection = await inject({ frameIds: [0] }, info)
+        inspection = await executeLoginScript(tabId, { frameIds: [0] }, info)
       } catch { continue } // A navigation can destroy the document between these calls.
       documentId = inspection.documentId
       const stage = inspection.result
@@ -841,7 +905,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       }
       if (stage === 'success') {
         // The verified settings document can return to ChatGPT in the same tab.
-        const finish = await inject({ documentIds: [documentId] }, { ...info, stage: 'openChat' }).catch(() => null)
+        const finish = await executeLoginScript(tabId, { documentIds: [documentId] }, { ...info, stage: 'openChat' }).catch(() => null)
         if (stopped()) return stoppedResult()
         if (finish && finish.result !== 'success') return result(Object.hasOwn(messages, finish.result) ? finish.result : 'unknown')
         return finishResult('success')
@@ -867,7 +931,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         const retry = ++retrySequence
         pendingRetry = { documentId, retry, startedAt, stage }
         const action = { ...info, stage, retry, loginEntry }
-        const outcome = (await inject({ documentIds: [documentId] }, action).catch(() => null))?.result
+        const outcome = (await executeLoginScript(tabId, { documentIds: [documentId] }, action).catch(() => null))?.result
         if (stopped()) return stoppedResult()
         if (outcome === 'submitted') confirmRetry(retry)
         if (stage === 'restartLogin' && (outcome === 'changed' || outcome === 'waiting')) {
@@ -914,7 +978,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       // replies. Treat that action as attempted without resending it.
       submitted.set(stage, Date.now())
       let outcome
-      try { outcome = (await inject({ documentIds: [documentId] }, action)).result }
+      try { outcome = (await executeLoginScript(tabId, { documentIds: [documentId] }, action)).result }
       catch { continue }
       if (stopped()) return stoppedResult()
       if (Object.hasOwn(messages, outcome)) return finishResult(outcome)
@@ -938,7 +1002,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
     return stopped() ? stoppedResult() : result('unavailable')
   } finally {
     chrome.runtime.onMessage.removeListener(observe)
-    if (documentId) void inject({ documentIds: [documentId] }, { id, end: true }).catch(() => {})
+    if (documentId) void executeLoginScript(tabId, { documentIds: [documentId] }, { id, end: true }).catch(() => {})
   }
 }
 

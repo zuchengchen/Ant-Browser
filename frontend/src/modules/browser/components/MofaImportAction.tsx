@@ -17,7 +17,7 @@ const progressLabels: Record<MofaImportPhase, string> = {
   checking: '正在核对账号',
   waiting_for_oauth: '等待 OpenAI 授权，请按授权页提示操作',
   logging_in: '正在授权页登录本实例的 ChatGPT 账号',
-  login_required: '请在授权页继续登录同一账号',
+  login_required: '请在授权页继续登录。已同步密码时，可在密码页点击「登录 GPT」',
   verification_required: '请在授权页完成 OpenAI 安全验证',
   saving: '正在保存到 MOFA',
 }
