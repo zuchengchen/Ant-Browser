@@ -10,6 +10,12 @@ export function normalizeEmailAddress(email) {
   return /^[^\s@]+@[^\s@]+$/.test(address) ? address : ''
 }
 
+export function extractEmailAddress(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  const match = text.match(/(?:^|\s)([^\s<>@]+@[^\s<>@]+\.[a-z]{2,})(?:$|\s)/i)
+  return match ? normalizeEmailAddress(match[1]) : ''
+}
+
 export function normalizeEmailCodeURL(value) {
   const text = typeof value === 'string' ? value.trim() : ''
   if (!text || /\s/.test(text)) return ''
@@ -22,10 +28,29 @@ export function normalizeEmailCodeURL(value) {
   }
 }
 
+export function normalizeRecordID(value) {
+  const id = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10)
+  return Number.isSafeInteger(id) && id > 0 ? id : 0
+}
+
+export function normalizeVaultSite(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text) return ''
+  try {
+    const parsed = new URL(text)
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || parsed.username || parsed.search || parsed.hash) return ''
+    if (parsed.pathname !== '/' && parsed.pathname !== '') return ''
+    return parsed.origin
+  } catch {
+    return ''
+  }
+}
+
 export function normalizeRebindMailbox(input = {}) {
   const outlookEmail = normalizeEmailAddress(input.outlookEmail || input.email)
   const emailCodeURL = normalizeEmailCodeURL(input.emailCodeURL || input.email_code_url)
   const gptEmail = normalizeEmailAddress(input.gptEmail)
+  const accountName = typeof input.accountName === 'string' ? input.accountName.trim() : ''
   if (!outlookEmail) return null
   return {
     outlookEmail,
@@ -33,6 +58,9 @@ export function normalizeRebindMailbox(input = {}) {
     gptEmail,
     gptPassword: typeof input.gptPassword === 'string' ? input.gptPassword : '',
     totpSecret: typeof input.totpSecret === 'string' ? input.totpSecret : '',
+    site: normalizeVaultSite(input.site),
+    recordId: normalizeRecordID(input.recordId),
+    accountName,
   }
 }
 

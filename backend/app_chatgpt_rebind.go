@@ -54,11 +54,18 @@ func (a *App) publishChatGPTRebindLocked(ctx context.Context, p *BrowserProfile,
 		if err != nil {
 			return err
 		}
-		input := map[string]any{"outlookEmail": c.Email, "emailCodeURL": c.EmailCodeURL}
+		input := map[string]any{
+			"outlookEmail": c.Email, "emailCodeURL": c.EmailCodeURL,
+			"site": c.Site, "recordId": c.RecordID, "accountName": p.ProfileName,
+		}
 		if gpt != nil {
 			input["gptEmail"] = gpt.Email
 			input["gptPassword"] = gpt.Password
 			input["totpSecret"] = gpt.TOTPSecret
+			if input["site"] == "" && gpt.Site != "" {
+				input["site"] = gpt.Site
+				input["recordId"] = gpt.RecordID
+			}
 		}
 		const stage = `async function (record) {
 			const {stageChatGPTRebind} = await import(chrome.runtime.getURL('stage.js'))

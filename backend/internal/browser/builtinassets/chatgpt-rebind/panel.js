@@ -25,9 +25,9 @@ function render(payload) {
     return item
   }))
   status.textContent = current.message || '请点击「开始换绑」，或使用工具栏中的「换绑 Outlook」图标。'
-  start.hidden = running || ['account', 'verify', 'login', 'billing', 'sessions', 'apps'].includes(current.step)
+  start.hidden = running || ['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'sync'].includes(current.step)
   start.disabled = running || !mailbox?.outlookEmail
-  showChatGPT.hidden = !['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'error'].includes(current.step)
+  showChatGPT.hidden = !['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'sync', 'error'].includes(current.step)
 }
 
 chrome.runtime.onMessage.addListener(message => {

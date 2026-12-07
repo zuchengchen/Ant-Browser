@@ -1,5 +1,7 @@
 import { pageCall } from './pages.js'
 import { authenticatorCode } from './totp.js'
+import { extractEmailAddress } from './stage.js'
+import { notifyAntRebindApplied, syncKeyPouchUsername } from './keypouch-sync.js'
 
 export const steps = [
   ['account', '修改 ChatGPT 账号邮箱'],
@@ -8,6 +10,7 @@ export const steps = [
   ['billing', '修改收据邮箱和账单邮箱'],
   ['sessions', '退出其他登录会话'],
   ['apps', '清空 Sign in with ChatGPT'],
+  ['sync', '同步 KeyPouch 账号名和实例名'],
 ]
 
 const accountURL = 'https://chatgpt.com/settings/account'
@@ -223,7 +226,29 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   }
   if (apps > 0) throw new Error('Sign in with ChatGPT 仍有已授权应用。')
 
-  say('done', `已完成。账号和账单邮箱为 ${mailbox.outlookEmail}，其他会话已退出，Sign in with ChatGPT 为 0。`)
+  say('sync', `正在把账号名改为 ${mailbox.outlookEmail}，并写入 KeyPouch。`)
+  const applied = {
+    from: mailbox.gptEmail || extractEmailAddress(mailbox.accountName) || '',
+    to: mailbox.outlookEmail,
+    site: mailbox.site || '',
+    recordId: mailbox.recordId || 0,
+  }
+  let vaultNote = ''
+  try {
+    const vault = await syncKeyPouchUsername(mailbox, message => say('sync', message))
+    if (vault?.updated) vaultNote = 'KeyPouch 账号名已更新。'
+    else if (vault?.skipped === 'current') vaultNote = 'KeyPouch 账号名已是 Outlook 邮箱。'
+    else if (vault?.skipped === 'missing') vaultNote = '本机没有 KeyPouch 记录编号，已跳过站点改名。'
+  } catch (error) {
+    vaultNote = error.message || 'KeyPouch 账号名未更新。'
+  }
+  try {
+    await notifyAntRebindApplied(applied)
+  } catch {
+    vaultNote = `${vaultNote}${vaultNote ? ' ' : ''}实例名未通知 Ant。`
+  }
+
+  say('done', `已完成。账号和账单邮箱为 ${mailbox.outlookEmail}，其他会话已退出，Sign in with ChatGPT 为 0。${vaultNote ? ` ${vaultNote}` : ''}`)
   return true
 }
 

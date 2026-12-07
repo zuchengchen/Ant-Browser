@@ -195,7 +195,7 @@ func main() {
 	lifecycle.Log(appRoot, "process.start", map[string]interface{}{"dev": isDevMode})
 	var launchURI string
 	for _, arg := range os.Args[1:] {
-		if backend.IsKeyPouchLink(arg) {
+		if backend.IsKeyPouchLink(arg) || backend.IsChatGPTRebindLink(arg) {
 			launchURI = arg
 			break
 		}
@@ -253,15 +253,23 @@ func main() {
 	startupReached := make(chan struct{})
 	backendReady := make(chan struct{})
 	dispatchURI := func(uri string) {
-		if !backend.IsKeyPouchLink(uri) {
+		if backend.IsKeyPouchLink(uri) {
+			go func() {
+				<-backendReady
+				if app.IsAppReady() {
+					backend.HandleKeyPouchLink(app.App, uri, singleinstance.FocusExistingWindow)
+				}
+			}()
 			return
 		}
-		go func() {
-			<-backendReady
-			if app.IsAppReady() {
-				backend.HandleKeyPouchLink(app.App, uri, singleinstance.FocusExistingWindow)
-			}
-		}()
+		if backend.IsChatGPTRebindLink(uri) {
+			go func() {
+				<-backendReady
+				if app.IsAppReady() {
+					backend.HandleChatGPTRebindLink(app.App, uri)
+				}
+			}()
+		}
 	}
 	go func() {
 		for activation := range singleInstance.Activations() {

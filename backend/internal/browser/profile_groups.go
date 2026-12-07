@@ -462,6 +462,41 @@ func (d *SQLiteProfileDAO) UpdateBoundProfile(profileID, groupName string, renam
 	return p, !member || rename != nil, nil
 }
 
+// CompareAndSwapProfileName renames one active profile when the stored name still
+// matches from, and rejects a colliding display name.
+func (d *SQLiteProfileDAO) CompareAndSwapProfileName(profileID, from, to string) (*Profile, error) {
+	from, to = strings.TrimSpace(from), strings.TrimSpace(to)
+	if profileID == "" || from == "" || to == "" {
+		return nil, fmt.Errorf("profile not found")
+	}
+	if from == to {
+		return d.GetById(profileID)
+	}
+	ctx := context.Background()
+	conn, err := d.db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	tx, err := conn.BeginTx(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err := renameBoundProfileTx(tx, profileID, &BoundProfileRename{From: from, To: to}); err != nil {
+		return nil, err
+	}
+	p, err := scanProfile(tx.QueryRow(profileSelect+` WHERE profile_id=? AND COALESCE(deleted_at,'')=''`, profileID))
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		_, _ = conn.ExecContext(ctx, "ROLLBACK")
+		return nil, err
+	}
+	return p, nil
+}
+
 func (d *SQLiteProfileDAO) ChangeLegacyTagsWithSnapshot(profileIDs, names []string, remove bool) ([]*Profile, error) {
 	tx, err := d.db.Begin()
 	if err != nil {
