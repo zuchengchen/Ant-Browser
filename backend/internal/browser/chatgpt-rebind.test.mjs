@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { extractVerificationCode } from './builtinassets/chatgpt-rebind/inbox.js'
+import { authenticatorCode } from './builtinassets/chatgpt-rebind/totp.js'
 import { logoutOtherSessions, signInAppCount } from './builtinassets/chatgpt-rebind/pages.js'
 import { normalizeRebindMailbox } from './builtinassets/chatgpt-rebind/stage.js'
 
@@ -13,7 +14,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.1.js')
-  assert.equal(manifest.version, '1.0.1')
+  assert.equal(manifest.version, '1.0.2')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
@@ -33,16 +34,23 @@ test('rebind mailbox requires an Outlook address and keeps the inbox URL', () =>
   })
 })
 
+test('authenticator codes are six digits', async () => {
+  const code = await authenticatorCode('gezdgnbvgy3tqojqgezdgnbvgy3tqojq', 1_700_000_000_000)
+  assert.equal(code.value.length, 6)
+  assert.match(code.value, /^\d{6}$/)
+})
+
 test('inbox parser prefers OpenAI mail and keeps the last six-digit code', () => {
   const page = [
     'Welcome to the inbox',
     'Promo 111111',
     '',
     'From: noreply@openai.com',
-    'Your ChatGPT verification code is 482917',
+    'Your ChatGPT code is 482917',
     'If you did not request 000000 ignore this',
   ].join('\n')
   assert.equal(extractVerificationCode(page), '482917')
+  assert.equal(extractVerificationCode('From: noreply@tm.openai.com\nYour ChatGPT code is 899761\n'), '899761')
   assert.equal(extractVerificationCode('no codes here'), '')
 })
 

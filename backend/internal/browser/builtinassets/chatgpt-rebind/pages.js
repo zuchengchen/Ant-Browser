@@ -9,11 +9,35 @@ export function pageCall(action, arg) {
     node.click()
     return true
   }
-  const fillInput = (input, value) => {
+  const fillInput = (input, value, password = false) => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-    setter ? setter.call(input, value) : (input.value = value)
-    input.dispatchEvent(new Event('input', { bubbles: true }))
+    const write = next => { setter ? setter.call(input, next) : (input.value = next) }
+    input.focus({ preventScroll: true })
+    if (input._valueTracker) input._valueTracker.setValue('')
+    if (password) {
+      write(value)
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertReplacementText', data: String(value) }))
+      input.dispatchEvent(new Event('change', { bubbles: true }))
+      return
+    }
+    write('')
+    input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
+    let written = ''
+    for (const char of String(value)) {
+      written += char
+      write(written)
+      input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: char }))
+    }
     input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  const waitEnabled = async (el, ms = 2500) => {
+    const start = Date.now()
+    while (el && el.disabled && Date.now() - start < ms) await new Promise(resolve => setTimeout(resolve, 100))
+    return !!(el && !el.disabled)
+  }
+  const submitControl = (form, button) => {
+    if (form && typeof form.requestSubmit === 'function') form.requestSubmit(button || undefined)
+    else button?.click()
   }
   const namedButton = (pattern, root = document) => [...root.querySelectorAll('button,a,[role="button"]')].filter(visible).find(el => pattern.test(labelOf(el).split('\n')[0]))
   const accountEmailState = expected => {
@@ -37,13 +61,14 @@ export function pageCall(action, arg) {
   const actions = {
     accountEmailState: () => accountEmailState(arg),
     openChangeEmail: () => clickNamed(/change email|更改邮箱|更换邮箱/i),
-    submitNewEmail: () => {
+    submitNewEmail: async () => {
       const box = dialog()
       if (!box) return 'missing-dialog'
       const input = box.querySelector('input[type="email"], input[name="email"]')
       const send = [...box.querySelectorAll('button')].find(el => /send verification email|发送验证邮件|发送验证/i.test(labelOf(el)))
       if (!input || !send || !arg) return 'missing-form'
       fillInput(input, arg)
+      await waitEnabled(send)
       send.click()
       return 'submitted'
     },
@@ -52,25 +77,27 @@ export function pageCall(action, arg) {
       const text = box.innerText || ''
       if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text)) return 'rejected'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
-      const code = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[inputmode="numeric"]')
+      const code = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"]')
       if (slots.length >= 6 || code) return 'code'
       if (/send verification email|Edit email|Enter your new email/i.test(text)) return 'email'
       if (/verified|updated|email address has been|已更新|已验证/i.test(text)) return 'done'
       return 'waiting'
     },
-    submitVerificationCode: () => {
+    submitVerificationCode: async () => {
       const digits = String(arg || '').replace(/\D/g, '')
       const box = dialog() || document
       if (digits.length !== 6) return 'invalid-code'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
-      if (slots.length >= 6) digits.split('').forEach((digit, i) => fillInput(slots[i], digit))
-      else {
-        const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
+      if (slots.length >= 6) {
+        for (let i = 0; i < 6; i++) fillInput(slots[i], digits[i])
+      } else {
+        const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
         if (!input) return 'missing-form'
         fillInput(input, digits)
       }
       const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(labelOf(el).split('\n')[0]))
-      confirm?.click()
+      await waitEnabled(confirm)
+      submitControl((slots[0] || box.querySelector('input'))?.form || confirm?.form, confirm)
       return 'submitted'
     },
     dismissUnrelatedDialogs: () => {
@@ -85,8 +112,9 @@ export function pageCall(action, arg) {
     receiptEmailState: () => {
       const row = document.getElementById('billing-email-future-receipts')
       const toggle = row?.querySelector('button[role="switch"]')
-      const blob = `${row?.innerText || ''}\n${dialog()?.innerText || ''}`
-      const current = (blob.match(/\b(\S+@\S+)\b/) || [])[1] || ''
+      const main = document.querySelector('main')?.innerText || ''
+      const blob = `${row?.innerText || ''}\n${dialog()?.innerText || ''}\n${main}`
+      const current = (main.match(/Work email\n(\S+@\S+)/i) || blob.match(/\b(\S+@\S+\.(?:outlook|hotmail|live)\.[^\s]+)\b/i) || blob.match(/\b(\S+@\S+)\b/) || [])[1] || ''
       const want = (arg || '').trim().toLowerCase()
       const enabled = toggle?.getAttribute('aria-checked') === 'true' || toggle?.getAttribute('data-state') === 'checked'
       return {
@@ -185,6 +213,39 @@ export function pageCall(action, arg) {
     accountPageReady: () => accountEmailState('').canChange
       || /The email address linked to your account|关联的电子邮件|关联的邮箱/i.test(document.querySelector('main')?.innerText || ''),
     loginRequired: () => loginRequired(),
+    authPageKind: () => {
+      const text = document.body?.innerText || ''
+      if (/oops|unknown error/i.test(text) && /try again/i.test(text)) return 'error'
+      if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
+      if (document.querySelector('input[name="code"], input[name="verification_code"], input[autocomplete="one-time-code"]')) return 'totp'
+      if (/mfa-challenge|authenticator app/i.test(location.href + '\n' + text)) return 'totp-wait'
+      return 'other'
+    },
+    clickTryAgain: () => clickNamed(/^Try again$/i),
+    authPasswordField: () => [...document.querySelectorAll('input[type="password"]')].some(visible),
+    continueAuthPassword: () => {
+      if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
+      clickNamed(/^Password$|^密码$/i)
+      const cont = namedButton(/^(Continue|Log in|Continue with password|继续|登录)$/i)
+      if (!cont) return 'missing'
+      cont.click()
+      return 'continued'
+    },
+    submitAuthPassword: async () => {
+      const input = [...document.querySelectorAll('input[type="password"]')].find(visible)
+      const submit = [...document.querySelectorAll('button[type="submit"]')].filter(visible).find(el =>
+        /^(Continue|Log in|Sign in|继续|登录)$/i.test(labelOf(el).split('\n')[0]) && el.name !== 'socialOrAuth0Connection')
+      if (!input || !submit || !arg) return 'missing-form'
+      fillInput(input, arg, true)
+      await waitEnabled(submit)
+      submitControl(input.form || submit.form, submit)
+      return 'submitted'
+    },
+    inboxPrepare: () => {
+      const items = [...document.querySelectorAll('.mail-item, [class*="mail-item"]')]
+      items[0]?.click()
+      return items.length
+    },
     loggedInChatGPT: () => {
       if (loginRequired()) return false
       return settingsReady()
@@ -200,7 +261,7 @@ export function pageCall(action, arg) {
       const preferred = blocks.filter(block => openaiHint.test(block))
       const search = preferred.length ? preferred : [source]
       for (const block of search) {
-        const labeled = block.match(/verification code is\s+(\d{6})|验证码[是为：:\s]+(\d{6})/i)
+        const labeled = block.match(/(?:verification )?code is\s+(\d{6})|验证码[是为：:\s]+(\d{6})/i)
         if (labeled) return labeled[1] || labeled[2]
         const codes = [...block.matchAll(/\b(\d{6})\b/g)].map(match => match[1])
         if (codes.length) return codes[0]

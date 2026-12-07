@@ -7,7 +7,7 @@ export function extractVerificationCode(text) {
   const preferred = blocks.filter(block => openaiHint.test(block))
   const search = preferred.length ? preferred : [source]
   for (const block of search) {
-    const labeled = block.match(/verification code is\s+(\d{6})|验证码[是为：:\s]+(\d{6})/i)
+    const labeled = block.match(/(?:verification )?code is\s+(\d{6})|验证码[是为：:\s]+(\d{6})/i)
     if (labeled) return labeled[1] || labeled[2]
     const codes = [...block.matchAll(/\b(\d{6})\b/g)].map(match => match[1])
     if (codes.length) return codes[0]
