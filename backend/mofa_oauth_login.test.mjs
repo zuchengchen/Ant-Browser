@@ -73,8 +73,9 @@ function fixture(path = '/log-in') {
     form.elements.push(node)
     return node
   }
-  const field = input({type: password ? 'password' : 'email', name: password ? 'password' : 'email', autocomplete: password ? 'current-password' : 'email'})
-  const button = submit(password ? 'password' : 'email', 'Continue')
+  const field = input({type: password ? 'password' : 'email', name: password ? 'current-password' : 'email', autocomplete: password ? 'current-password' : 'email'})
+  const button = submit(password ? 'validate' : 'email', 'Continue')
+  const sendCode = password ? submit('passwordless_login_send_otp', 'Email me a code') : undefined
   const providers = password ? [] : ['google', 'apple', 'microsoft'].map(provider => submit(provider, 'Continue with ' + provider))
   const document = {
     baseURI: location.href, readyState: 'complete', body: scope, title: '',
@@ -89,7 +90,7 @@ function fixture(path = '/log-in') {
       return form.elements.find(node => !node.occluded && !node.hidden && x >= node.position && x < node.position + 41) ?? null
     },
   }
-  Object.assign(page, {field, form, button, providers, document, scope, submit, input})
+  Object.assign(page, {field, form, button, sendCode, providers, document, scope, submit, input})
   let time = 100_000
   page.run = (address = location.href) => runInNewContext(source, {
     URL, Event, InputEvent: Event, document, window, location, HTMLInputElement: Input, Date: {now: () => time},
@@ -121,6 +122,7 @@ test('leaves unrelated, ambiguous, obstructed and verification forms for the use
     p => { p.input({type: 'email', name: 'email'}) },
     p => { p.submit('email', 'Continue') },
     p => { p.button.value = 'google' },
+    p => { p.button.value = 'validate' },
     p => { p.button.occluded = true },
     p => { p.field.occluded = true },
     p => { p.button.hidden = true },
@@ -168,14 +170,23 @@ test('requires the owned main document and its same-origin, same-tab login POST'
 })
 
 test('continues only with a browser-autofilled password and one identified account', async () => {
-  for (const identity of ['label', 'text']) {
+  for (const [identity, autofilled] of [['label', true], ['label', false], ['text', true]]) {
     const p = fixture('/log-in/password')
-    if (identity === 'label') p.input({type: 'text', name: '', labels: [{innerText: 'Email address'}], readOnly: true, value: email.toUpperCase()})
-    else p.scope.innerText = 'Enter your password\n' + email.toUpperCase()
-    p.field.autofilled = true
-    assert.equal(await p.run(), 'submitted')
+    if (identity === 'label') {
+      const label = {innerText: 'Email'}
+      p.document.getElementById = id => id === 'account-email-label' ? label : null
+      p.input({type: 'text', name: '', labels: [label], attributes: {'aria-labelledby': 'account-email-label'},
+        readOnly: true, value: email.toUpperCase()})
+    } else {
+      p.scope.innerText = 'Enter your password\n' + email.toUpperCase()
+      p.button.value = 'password'
+    }
+    p.sendCode.innerText = 'Continue'
+    p.field.autofilled = autofilled
+    assert.equal(await p.run(), autofilled ? 'submitted' : 'manual')
     assert.equal(p.passwordReads, 0)
-    assert.equal(p.button.clicks, 1)
+    assert.equal(p.button.clicks, Number(autofilled))
+    assert.equal(p.sendCode.clicks, 0)
   }
   for (const setup of [
     p => { p.field.autofilled = false },
@@ -192,6 +203,7 @@ test('continues only with a browser-autofilled password and one identified accou
     assert.equal(await p.run(), 'manual')
     assert.equal(p.passwordReads, 0)
     assert.equal(p.button.clicks, 0)
+    assert.equal(p.sendCode.clicks, 0)
   }
 })
 

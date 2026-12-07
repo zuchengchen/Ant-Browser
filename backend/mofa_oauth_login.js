@@ -7,6 +7,7 @@ async ([address, email]) => {
       (here.pathname !== '/log-in' && !passwordPage) || globalThis.navigator?.userActivation?.hasBeenActive ||
       typeof email !== 'string' || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(email)) return 'manual'
   const expected = email.toLowerCase()
+  const loginIntents = passwordPage ? ['validate', 'password', 'login'] : ['email', 'login']
   const pause = () => new Promise(resolve => setTimeout(resolve, 250))
   const visible = element => {
     if (!element.isConnected || element.closest('[hidden],[inert],[aria-hidden="true"]') ||
@@ -33,8 +34,8 @@ async ([address, email]) => {
     if (!['BUTTON', 'INPUT'].includes(button.tagName) || button.type !== 'submit' || !visible(button)) return false
     const label = button.tagName === 'INPUT' ? button.value : button.innerText || button.getAttribute('aria-label') || ''
     if (!/^(?:Continue|Log in|Sign in|继续|繼續|登录|登入|登錄)$/i.test(label.trim())) return false
-    // OpenAI also renders several identity-provider submit buttons in the email form.
-    return !button.name || (button.name === 'intent' && [passwordPage ? 'password' : 'email', 'login'].includes(button.value))
+    // Provider sign-in and sending an email code are separate submit intents in these forms.
+    return !button.name || (button.name === 'intent' && loginIntents.includes(button.value))
   }
   const passwordIdentity = (form, inputs) => {
     const text = (form.closest('main,[role="dialog"]') || form).innerText.toLowerCase()
