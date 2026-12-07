@@ -3,11 +3,14 @@ package backend
 import (
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	_ "modernc.org/sqlite"
 )
 
 func TestPasswordManagerDefaultsEnableBothWithoutChangingOtherPreferences(t *testing.T) {
@@ -34,30 +37,19 @@ func TestPasswordManagerDefaultsEnableBothWithoutChangingOtherPreferences(t *tes
 	}
 }
 
-func TestPasswordManagerDefaultsPreserveIndependentChoicesAndRestart(t *testing.T) {
-	for _, key := range []string{"credentials_enable_service", "credentials_enable_autosignin"} {
-		t.Run(key, func(t *testing.T) {
-			root := t.TempDir()
-			path := filepath.Join(root, "Default", "Preferences")
-			writePasswordTestPreferences(t, path, `{"`+key+`":false}`)
-			if err := ensureBrowserPasswordManagerDefaults(root); err != nil {
-				t.Fatal(err)
-			}
-			prefs := readPasswordTestPreferences(t, path)
-			if string(prefs[key]) != "false" || len(prefs) != 2 {
-				t.Fatalf("explicit choice changed or other default missing: %s", prefs)
-			}
-			// Chrome saves a user's later choice. Subsequent starts must not reset it.
-			const disabled = `{"credentials_enable_service":false,"credentials_enable_autosignin":false}`
-			writePasswordTestPreferences(t, path, disabled)
-			if err := ensureBrowserPasswordManagerDefaults(root); err != nil {
-				t.Fatal(err)
-			}
-			actual, err := os.ReadFile(path)
-			if err != nil || string(actual) != disabled {
-				t.Fatalf("later choice was rewritten: %s, %v", actual, err)
-			}
-		})
+func TestPasswordManagerDefaultsReenableAfterUserDisabled(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Default", "Preferences")
+	writePasswordTestPreferences(t, path, `{"credentials_enable_service":false,"credentials_enable_autosignin":false,"profile":{"name":"kept"}}`)
+	if err := ensureBrowserPasswordManagerDefaults(root); err != nil {
+		t.Fatal(err)
+	}
+	prefs := readPasswordTestPreferences(t, path)
+	if string(prefs["credentials_enable_service"]) != "true" || string(prefs["credentials_enable_autosignin"]) != "true" {
+		t.Fatalf("password manager stayed disabled: %s", prefs)
+	}
+	if !strings.Contains(string(prefs["profile"]), `"kept"`) {
+		t.Fatalf("unrelated preferences changed: %s", prefs)
 	}
 }
 
@@ -136,9 +128,45 @@ func TestNewAndCopiedProfilesPreparePasswordManagerDefaults(t *testing.T) {
 			t.Fatal("copy shares source data directory")
 		}
 	}
-	actual, err := os.ReadFile(filepath.Join(sourceDir, "Default", "Preferences"))
-	if err != nil || string(actual) != disabled {
-		t.Fatalf("copy changed source preference choices: %s, %v", actual, err)
+	if err := ensureBrowserPasswordManagerDefaults(sourceDir); err != nil {
+		t.Fatal(err)
+	}
+	prefs := readPasswordTestPreferences(t, filepath.Join(sourceDir, "Default", "Preferences"))
+	if string(prefs["credentials_enable_service"]) != "true" || string(prefs["credentials_enable_autosignin"]) != "true" {
+		t.Fatalf("existing instance was not re-enabled: %s", prefs)
+	}
+}
+
+func TestClearBrowserPasswordNeverSave(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "Default", "Login Data")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`CREATE TABLE logins (origin_url TEXT, blacklisted_by_user INTEGER); INSERT INTO logins VALUES ('https://keep.example/', 0), ('https://never.example/', 1);`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := clearBrowserPasswordNeverSave(root); err != nil {
+		t.Fatal(err)
+	}
+	db, err = sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var blocked int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM logins WHERE blacklisted_by_user != 0`).Scan(&blocked); err != nil {
+		t.Fatal(err)
+	}
+	if blocked != 0 {
+		t.Fatalf("never-save entries remain: %d", blocked)
 	}
 }
 

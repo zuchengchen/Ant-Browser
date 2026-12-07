@@ -28,7 +28,7 @@ func (r *passwordAXTestReader) Role(ref browserPasswordAccessible) (uint32, erro
 }
 func (r *passwordAXTestReader) Name(ref browserPasswordAccessible) (string, error) {
 	n := r.nodes[ref]
-	if n.role != 2 && n.role != 16 && n.role != 43 {
+	if !browserPasswordDialogRole(n.role) && n.role != 43 {
 		r.t.Fatalf("read name from non-dialog/button role %d", n.role)
 	}
 	return n.name, nil
@@ -50,7 +50,7 @@ func (r *passwordAXTestReader) Children(ref browserPasswordAccessible) ([]browse
 }
 
 func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
-	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "wrong_title", "never", "disabled", "ambiguous"} {
+	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "panel", "wrong_title", "never", "disabled", "ambiguous"} {
 		t.Run(variant, func(t *testing.T) {
 			ref := func(path string) browserPasswordAccessible {
 				return browserPasswordAccessible{Bus: ":1.22", Path: path}
@@ -74,6 +74,10 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 				r.nodes[root].children = []browserPasswordAccessible{other}
 			case "missing_password":
 				r.nodes[dialog].children = []browserPasswordAccessible{button}
+			case "panel":
+				r.nodes[dialog].role = 39
+				r.nodes[dialog].name = "Save this password?"
+				r.nodes[dialog].children = []browserPasswordAccessible{button}
 			case "wrong_title":
 				r.nodes[dialog].name = "Delete saved password?"
 			case "never":
@@ -88,7 +92,7 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := variant == "save" || variant == "update" || variant == "cross_origin" || variant == "duplicate_reference"
+			want := variant == "save" || variant == "update" || variant == "cross_origin" || variant == "duplicate_reference" || variant == "missing_password" || variant == "panel"
 			if (len(buttons) == 1) != want {
 				t.Fatalf("buttons=%#v", buttons)
 			}
@@ -100,7 +104,7 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 }
 
 func TestBrowserPasswordNativeOriginAndTitles(t *testing.T) {
-	for _, title := range []string{"Save password?", "Update password?", "要儲存密碼嗎？", "要保存 auth.example.test 的密码吗？", "Update password for [::1]:8080?"} {
+	for _, title := range []string{"Save password?", "Save this password?", "Update password?", "要儲存密碼嗎？", "要保存此密码吗？", "保存密码？", "要保存 auth.example.test 的密码吗？", "Update password for [::1]:8080?"} {
 		if len(browserPasswordDialogLabels(title)) == 0 {
 			t.Errorf("valid native title rejected: %s", title)
 		}

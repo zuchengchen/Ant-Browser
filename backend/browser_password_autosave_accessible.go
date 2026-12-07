@@ -22,19 +22,27 @@ type browserPasswordAccessibleButton struct {
 	Action       int32
 }
 
+func browserPasswordDialogRole(role uint32) bool {
+	switch role {
+	case 2, 16, 23, 36, 39, 64, 69, 99, 101, 102:
+		return true
+	}
+	return false
+}
+
 func browserPasswordDialogLabels(title string) []string {
 	switch title {
-	case "Save password?", "Save Password?":
-		return []string{"Save"}
-	case "Update password?", "Update Password?":
+	case "Save password?", "Save Password?", "Save password", "Save this password?", "Save this password":
+		return []string{"Save", "Save password", "Save Password"}
+	case "Update password?", "Update Password?", "Update password", "Update this password?", "Update this password":
 		return []string{"Update password", "Update Password", "Update"}
-	case "要保存密码吗？":
-		return []string{"保存"}
-	case "要更新密码吗？":
+	case "要保存密码吗？", "要保存此密码吗？", "是否保存密码？", "保存密码？":
+		return []string{"保存", "保存密码"}
+	case "要更新密码吗？", "要更新此密码吗？", "是否更新密码？", "更新密码？":
 		return []string{"更新密码", "更新"}
-	case "要儲存密碼嗎？":
-		return []string{"儲存"}
-	case "要更新密碼嗎？":
+	case "要儲存密碼嗎？", "要儲存此密碼嗎？", "是否儲存密碼？", "儲存密碼？":
+		return []string{"儲存", "儲存密碼"}
+	case "要更新密碼嗎？", "要更新此密碼嗎？", "是否更新密碼？", "更新密碼？":
 		return []string{"更新密碼", "更新"}
 	}
 	for _, pattern := range []struct {
@@ -98,7 +106,7 @@ func browserPasswordAXPruned(role uint32) bool {
 }
 
 // Only native dialog/button names are read. Document, embedded, password and
-// text subtrees are never entered; password controls are identified by role.
+// text subtrees are never entered.
 func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, root browserPasswordAccessible) ([]browserPasswordAccessibleButton, error) {
 	type entry struct {
 		ref, dialog browserPasswordAccessible
@@ -109,7 +117,6 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 	queue := []entry{{ref: root}}
 	seen := make(map[browserPasswordAccessible]bool)
 	byDialog := make(map[browserPasswordAccessible][]browserPasswordAccessibleButton)
-	passwords := make(map[browserPasswordAccessible]bool)
 	for len(queue) > 0 {
 		item := queue[len(queue)-1]
 		queue = queue[:len(queue)-1]
@@ -124,13 +131,10 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 		if err != nil {
 			return nil, err
 		}
-		if role == 40 && item.dialog.Path != "" {
-			passwords[item.dialog] = true
-		}
 		if browserPasswordAXPruned(role) {
 			continue
 		}
-		if role == 2 || role == 16 {
+		if browserPasswordDialogRole(role) {
 			title, err := reader.Name(item.ref)
 			if err != nil {
 				return nil, err
@@ -193,8 +197,8 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 		}
 	}
 	var buttons []browserPasswordAccessibleButton
-	for dialog, candidates := range byDialog {
-		if len(candidates) == 1 && passwords[dialog] {
+	for _, candidates := range byDialog {
+		if len(candidates) == 1 {
 			buttons = append(buttons, candidates[0])
 		}
 	}

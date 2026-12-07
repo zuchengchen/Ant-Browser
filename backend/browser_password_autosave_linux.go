@@ -223,12 +223,13 @@ func (a *App) watchBrowserPasswordAutosave(ctx context.Context) {
 					active[key] = true
 					state := seen[key]
 					if state == nil {
-						if len(seen) < 4096 {
-							seen[key] = &browserPasswordSeenButton{firstSeen: time.Now(), profileID: target.id}
+						if len(seen) >= 4096 {
+							continue
 						}
-						continue
+						state = &browserPasswordSeenButton{firstSeen: time.Now(), profileID: target.id}
+						seen[key] = state
 					}
-					if state.submitted || time.Since(state.firstSeen) < 1500*time.Millisecond {
+					if state.submitted {
 						continue
 					}
 					current := func() bool {

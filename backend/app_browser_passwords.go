@@ -1,26 +1,73 @@
 package backend
 
 import (
+	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+
+	_ "modernc.org/sqlite"
 )
 
 // ensureBrowserPasswordManagerDefaults runs before a new browser process starts.
 // Copies have their own user-data directory, so they receive the same defaults.
-// Explicit choices, including false, remain authoritative on subsequent starts.
+// Offer-to-save and automatic sign-in stay on for every managed instance.
 func ensureBrowserPasswordManagerDefaults(userDataDir string) error {
-	return updateBrowserPreferences(filepath.Join(userDataDir, "Default"), func(prefs map[string]json.RawMessage) (bool, error) {
+	if err := updateBrowserPreferences(filepath.Join(userDataDir, "Default"), func(prefs map[string]json.RawMessage) (bool, error) {
 		changed := false
 		for _, key := range []string{"credentials_enable_service", "credentials_enable_autosignin"} {
-			if _, exists := prefs[key]; !exists {
+			if string(prefs[key]) != "true" {
 				prefs[key] = json.RawMessage("true")
 				changed = true
 			}
 		}
 		return changed, nil
-	})
+	}); err != nil {
+		return err
+	}
+	_ = clearBrowserPasswordNeverSave(userDataDir)
+	return nil
+}
+
+func clearBrowserPasswordNeverSave(userDataDir string) error {
+	profileDir := filepath.Join(userDataDir, "Default")
+	var joined error
+	for _, name := range []string{"Login Data", "Login Data For Account"} {
+		if err := clearBrowserPasswordNeverSaveFile(filepath.Join(profileDir, name)); err != nil {
+			joined = errors.Join(joined, err)
+		}
+	}
+	return joined
+}
+
+func clearBrowserPasswordNeverSaveFile(path string) error {
+	info, err := os.Lstat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	var table string
+	err = db.QueryRow(`SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'logins'`).Scan(&table)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	_, err = db.Exec(`UPDATE logins SET blacklisted_by_user = 0 WHERE blacklisted_by_user != 0`)
+	return err
 }
 
 // Call only while Chromium is stopped. Preserve unrelated preference values
