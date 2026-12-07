@@ -21,6 +21,7 @@ var (
 
 const (
 	mofaOAuthWaitingPhase              = "waiting_for_oauth"
+	mofaOAuthLoggingInPhase            = "logging_in"
 	mofaOAuthLoginRequiredPhase        = "login_required"
 	mofaOAuthVerificationRequiredPhase = "verification_required"
 )
@@ -117,14 +118,14 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 	if _, err := readResult(enable); err != nil {
 		return "", "", errMofaOAuthPage
 	}
-	chooser := mofaOAuthChooser{frameID: frameID, email: mofaStockEmail(email), state: flow.State}
-	if chooser.email != "" || progress != nil {
+	accountPages := mofaOAuthAccountPages{frameID: frameID, email: mofaStockEmail(email), state: flow.State}
+	if accountPages.email != "" || progress != nil {
 		observe, err := send("Page.enable", nil)
 		if err != nil {
 			return "", "", errMofaOAuthPage
 		}
 		_, err = readResult(observe)
-		chooser.observing = err == nil && chooser.email != ""
+		accountPages.observing = err == nil && accountPages.email != ""
 		if err == nil {
 			network, err := send("Network.enable", map[string]any{"maxPostDataSize": 0})
 			if err != nil {
@@ -152,7 +153,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		opened(showAuthorization)
 	}
 	page := mofaOAuthPageProgress{frameID: frameID}
-	verificationFocusAttempted := false
+	focused := make(map[string]bool)
 	phase := mofaOAuthWaitingPhase
 	if progress != nil {
 		progress(phase)
@@ -172,21 +173,42 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 			return "", "", errMofaOAuthPage
 		}
 		if msg.Method != "Fetch.requestPaused" || msg.Params.RequestID == "" {
-			if next := page.observe(msg); next != "" && next != phase {
+			next := page.observe(msg)
+			loginPhase, err := accountPages.handle(msg, page.challengeLoader != "", send)
+			if err != nil {
+				return "", "", errMofaOAuthClosed
+			}
+			if loginPhase != "" {
+				next = loginPhase
+			} else if next == "" && phase == mofaOAuthLoggingInPhase {
+				// Hand an unfamiliar OpenAI sign-in step to the user. A
+				// redirect to an external identity provider stays interactive.
+				if address, _, ok := mofaOAuthMainNavigation(msg, frameID); ok {
+					if mofaOpenAIAuthURL(address) != nil {
+						next = mofaOAuthLoginRequiredPhase
+					} else {
+						next = mofaOAuthWaitingPhase
+					}
+				}
+			}
+			if next == "" {
+				continue
+			}
+			if next != phase {
 				phase = next
 				if progress != nil {
 					progress(phase)
 				}
-				if phase == mofaOAuthVerificationRequiredPhase && !verificationFocusAttempted {
-					verificationFocusAttempted = true
-					_ = showAuthorization(ctx)
-				}
 			}
-			if phase == mofaOAuthVerificationRequiredPhase {
-				continue
+			needsFocus := next == mofaOAuthLoginRequiredPhase || next == mofaOAuthVerificationRequiredPhase
+			if next == mofaOAuthWaitingPhase && accountPages.startedLogin() && len(focused) == 0 {
+				address, _, _ := mofaOAuthMainNavigation(msg, frameID)
+				u := mofaOpenAIAuthURL(address)
+				needsFocus = u != nil && mofaOAuthConsentPath(u.EscapedPath())
 			}
-			if err := chooser.handle(msg, send); err != nil {
-				return "", "", errMofaOAuthClosed
+			if needsFocus && !focused[next] {
+				focused[next] = true
+				_ = showAuthorization(ctx)
 			}
 			continue
 		}
@@ -261,14 +283,21 @@ func mofaAuthPagePhase(address string) string {
 	if u == nil {
 		return ""
 	}
-	switch u.EscapedPath() {
-	case "/log-in", "/log-in/password":
+	path := u.EscapedPath()
+	switch {
+	case path == "/log-in" || path == "/log-in/password" || path == "/log-in-or-create-account":
 		return mofaOAuthLoginRequiredPhase
-	case "/oauth/authorize", "/choose-an-account", "/consent", "/sign-in-with-chatgpt/codex/consent":
+	case path == "/email-verification" || path == "/mfa-challenge" || strings.HasPrefix(path, "/mfa-challenge/"):
+		return mofaOAuthVerificationRequiredPhase
+	case path == "/oauth/authorize" || path == "/choose-an-account" || mofaOAuthConsentPath(path):
 		return mofaOAuthWaitingPhase
 	default:
 		return ""
 	}
+}
+
+func mofaOAuthConsentPath(path string) bool {
+	return path == "/consent" || path == "/sign-in-with-chatgpt/codex/consent"
 }
 
 func parseMofaOAuthCallback(address, expectedState string) (code, state string, err error) {

@@ -1,0 +1,152 @@
+package backend
+
+import (
+	_ "embed"
+	"encoding/json"
+	"net/url"
+)
+
+//go:embed mofa_oauth_account_chooser.js
+var mofaOAuthAccountChooserScript string
+
+//go:embed mofa_oauth_login.js
+var mofaOAuthLoginScript string
+
+type mofaOAuthAccountPages struct {
+	frameID, email, state string
+	observing             bool
+	committedAuth         bool
+	attempted             map[string]bool
+	manualLogin           bool
+
+	address, loaderID, path string
+	phase                   string
+	world, evaluation       int
+}
+
+func mofaOAuthMainNavigation(msg mofaOAuthCDPEvent, frameID string) (address, loaderID string, ok bool) {
+	switch msg.Method {
+	case "Page.frameNavigated":
+		frame := msg.Params.Frame
+		if frame.ID == frameID && frame.ParentID == "" {
+			return frame.URL, frame.LoaderID, true
+		}
+	case "Page.navigatedWithinDocument":
+		if msg.Params.FrameID == frameID {
+			return msg.Params.URL, "", true
+		}
+	}
+	return "", "", false
+}
+
+func (p *mofaOAuthAccountPages) startedLogin() bool {
+	return p.attempted["/log-in"] || p.attempted["/log-in/password"]
+}
+
+func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(string, map[string]any) (int, error)) (string, error) {
+	if address == "about:blank" && !p.committedAuth {
+		return "", nil
+	}
+	if address == p.address && (loaderID == "" || loaderID == p.loaderID) {
+		return p.phase, nil
+	}
+	// A late isolated-world or evaluate reply belongs to the previous document.
+	p.world, p.evaluation = 0, 0
+	p.address, p.loaderID, p.phase = address, loaderID, ""
+	u := mofaOpenAIAuthURL(address)
+	if u == nil {
+		p.observing = false
+		return "", nil
+	}
+	p.committedAuth = true
+	query, err := url.ParseQuery(u.RawQuery)
+	if states := query["state"]; err != nil || len(states) != 0 && (len(states) != 1 || states[0] != p.state) {
+		p.observing = false
+		return "", nil
+	}
+	p.path = u.EscapedPath()
+	worldName := "ant-mofa-oauth-login"
+	switch p.path {
+	case "/log-in", "/log-in/password":
+		p.phase = mofaOAuthLoginRequiredPhase
+		if p.manualLogin {
+			return p.phase, nil
+		}
+	case "/choose-an-account":
+		worldName = "ant-mofa-oauth-chooser"
+	default:
+		return "", nil
+	}
+	if p.attempted[p.path] {
+		// A new document returning to the same form can be an authentication error.
+		return p.phase, nil
+	}
+	if p.attempted == nil {
+		p.attempted = make(map[string]bool)
+	}
+	p.attempted[p.path] = true
+	if p.path != "/choose-an-account" {
+		p.phase = mofaOAuthLoggingInPhase
+	}
+	p.world, err = send("Page.createIsolatedWorld", map[string]any{"frameId": p.frameID, "worldName": worldName})
+	return p.phase, err
+}
+
+func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, send func(string, map[string]any) (int, error)) (string, error) {
+	if !p.observing {
+		return "", nil
+	}
+	if challenge {
+		p.world, p.evaluation = 0, 0
+		return "", nil
+	}
+	if address, loaderID, ok := mofaOAuthMainNavigation(msg, p.frameID); ok {
+		return p.navigate(address, loaderID, send)
+	}
+	if p.world != 0 && msg.Id == p.world {
+		p.world = 0
+		contextID, _ := msg.Result["executionContextId"].(float64)
+		if msg.Error != nil || contextID <= 0 {
+			return p.handOffLogin(), nil
+		}
+		arguments, err := json.Marshal([]string{p.address, p.email})
+		if err != nil {
+			return "", err
+		}
+		script := mofaOAuthLoginScript
+		if p.path == "/choose-an-account" {
+			script = mofaOAuthAccountChooserScript
+		}
+		// Keep reading navigation and callback events while the page renders its form.
+		p.evaluation, err = send("Runtime.evaluate", map[string]any{
+			"contextId": contextID, "expression": "(" + script + ")(" + string(arguments) + ")",
+			"awaitPromise": true, "returnByValue": true,
+		})
+		return "", err
+	}
+	if p.evaluation != 0 && msg.Id == p.evaluation {
+		p.evaluation = 0
+		if p.path == "/choose-an-account" {
+			return "", nil
+		}
+		result, _ := msg.Result["result"].(map[string]any)
+		if result["value"] == "submitted" {
+			return "", nil
+		}
+		// A destroyed execution context can be a successful form navigation.
+		// Yield this document but allow the next verified login step to run.
+		if result["value"] == "manual" {
+			p.manualLogin = true
+		}
+		return p.handOffLogin(), nil
+	}
+	return "", nil
+}
+
+func (p *mofaOAuthAccountPages) handOffLogin() string {
+	if p.phase == mofaOAuthLoggingInPhase {
+		p.phase = mofaOAuthLoginRequiredPhase
+		return p.phase
+	}
+	return ""
+}

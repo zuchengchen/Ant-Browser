@@ -20,7 +20,8 @@ const outcomes = {
 const phaseLabels = {
   checking: '正在核对本实例登录的 ChatGPT 账号。',
   waiting_for_oauth: '正在等待 OpenAI 授权。如需验证或确认，请在授权页继续。',
-  login_required: '请在 OpenAI 授权页登录同一个 ChatGPT 账号。',
+  logging_in: '正在 OpenAI 授权页登录本实例的 ChatGPT 账号。',
+  login_required: '请在 OpenAI 授权页继续登录同一账号，可输入密码或选择其他登录方式。',
   verification_required: '请在授权页完成 OpenAI 安全验证，导入随后会自动继续。',
   saving: '正在保存到 MOFA。',
 }
@@ -30,7 +31,7 @@ const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16)
 function showPhase(phase) {
   if (!Object.hasOwn(phaseLabels, phase)) return
   status.textContent = phaseLabels[phase]
-  showAuthorization.hidden = !['waiting_for_oauth', 'login_required', 'verification_required'].includes(phase)
+  showAuthorization.hidden = !['waiting_for_oauth', 'logging_in', 'login_required', 'verification_required'].includes(phase)
   authorizationStatus.textContent = ''
 }
 
@@ -80,7 +81,7 @@ async function startImport() {
         showAuthorization.disabled = false
       }
     }, {signal: clickAction.signal})
-    status.textContent = '正在核对本实例登录的 ChatGPT 账号。如需手动授权，请在本实例切换到 OpenAI 授权标签页。'
+    status.textContent = phaseLabels.checking
     const result = await requestMofaImport(config, proof, showPhase)
     const scheduling = result.schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : ''
     status.textContent = outcomes[result.status] + scheduling

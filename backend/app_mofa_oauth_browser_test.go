@@ -50,13 +50,17 @@ func TestMofaOAuthCallback(t *testing.T) {
 func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	const targetID = "11223344556677889900112233445566"
 	const loginURL = "https://auth.openai.com/log-in"
+	const emailURL = loginURL + "?fixture=1"
+	const passwordURL = loginURL + "/password"
 	const chooserURL = "https://auth.openai.com/choose-an-account"
+	const consentURL = "https://auth.openai.com/consent"
 	const email = "chat+test@example.invalid"
 	flow := mofaStockOAuth{AuthURL: "https://auth.openai.com/oauth/authorize?state=fixture-state", State: "fixture-state"}
 	closed := make(chan struct{}, 1)
 	wrongTarget := make(chan struct{}, 1)
-	activated := make(chan struct{}, 2)
-	chooserCalled := make(chan struct{}, 1)
+	activated := make(chan struct{}, 3)
+	expectedPages := []string{emailURL, passwordURL, chooserURL}
+	evaluated := make(chan struct{}, len(expectedPages))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -105,6 +109,8 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 			}
 		}
 		targetConfirmed := false
+		worlds, evaluations := 0, 0
+		challenge := map[string]string{"Cf-Mitigated": "challenge"}
 		for {
 			var call cdpMessage
 			if conn.ReadJSON(&call) != nil {
@@ -135,7 +141,7 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				select {
 				case activated <- struct{}{}:
 				default:
-					t.Error("the repeated verification interrupted the user again")
+					t.Error("the authorization tab was activated more times than required")
 				}
 				respond(call, nil)
 			case "Target.closeTarget":
@@ -165,7 +171,6 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				navigateFrame("root", "", "blank", "about:blank")
 				navigateFrame("subframe", "root", "child", chooserURL)
 				navigateFrame("root", "", "authorization", flow.AuthURL)
-				challenge := map[string]string{"Cf-Mitigated": "challenge"}
 				responseReceived("root", "authorization", "Document", flow.AuthURL, nil)
 				responseReceived("subframe", "child", "Document", flow.AuthURL, challenge)
 				responseReceived("root", "authorization", "XHR", flow.AuthURL, challenge)
@@ -174,38 +179,57 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				navigateFrame("root", "subframe", "not-login", loginURL)
 				navigateFrame("unrelated", "", "not-login", loginURL)
 				navigateWithinFrame("subframe", loginURL)
-				navigateFrame("root", "", "login", loginURL+"?fixture=1")
-				navigateWithinFrame("root", loginURL+"?fixture=2")
-				navigateFrame("root", "", "password", loginURL+"/password")
-				responseReceived("root", "verification", "Document", flow.AuthURL, challenge)
-				navigateFrame("root", "", "verification", flow.AuthURL)
-				navigateWithinFrame("root", loginURL)
-				navigateFrame("root", "", "authorization-reload", flow.AuthURL)
-				responseReceived("root", "verification-reload", "Document", flow.AuthURL, challenge)
-				navigateFrame("root", "", "verification-reload", flow.AuthURL)
-				navigateFrame("root", "", "chooser", chooserURL)
-				navigateFrame("root", "", "chooser", chooserURL)
+				navigateFrame("root", "", "login", emailURL)
+				navigateFrame("root", "", "login", emailURL)
 			case "Page.createIsolatedWorld":
 				if call.Params["frameId"] != "root" {
 					t.Error("an isolated world was created outside the main frame")
 				}
-				respond(call, map[string]any{"executionContextId": 34})
+				worlds++
+				if worlds > len(expectedPages) {
+					t.Error("an unexpected page received an isolated world")
+				}
+				respond(call, map[string]any{"executionContextId": 30 + worlds})
 			case "Runtime.evaluate":
-				if call.Params["contextId"] != float64(34) ||
-					!strings.HasSuffix(call.Params["expression"].(string), `(["`+chooserURL+`","`+email+`"])`) {
-					t.Error("chooser did not use the verified email in the isolated world")
+				if evaluations >= len(expectedPages) {
+					t.Error("repeated or unrelated page received an account script")
+					return
 				}
-				select {
-				case chooserCalled <- struct{}{}:
-				default:
-					t.Error("chooser was evaluated more than once")
+				address := expectedPages[evaluations]
+				evaluations++
+				script := mofaOAuthLoginScript
+				if address == chooserURL {
+					script = mofaOAuthAccountChooserScript
 				}
-				navigateFrame("root", "", "foreign", "https://auth.openai.com.example.invalid/log-in")
-				navigateFrame("root", "", "consent", "https://auth.openai.com/consent")
-				navigateFrame("root", "", "login-again", loginURL+"/password")
-				navigateWithinFrame("root", "https://auth.openai.com/sign-in-with-chatgpt/codex/consent")
-				// The redirect can reach Fetch before Runtime.evaluate returns.
-				pause("other", "subframe", "wrong-code")
+				wantExpression := "(" + script + `)(["` + address + `","` + email + `"])`
+				if call.Params["contextId"] != float64(30+evaluations) || call.Params["expression"] != wantExpression {
+					t.Errorf("the script for %s did not receive the verified account and its isolated world", address)
+				}
+				evaluated <- struct{}{}
+				switch address {
+				case emailURL:
+					respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
+					navigateFrame("root", "", "password", passwordURL)
+					navigateFrame("root", "", "password", passwordURL)
+				case passwordURL:
+					respond(call, map[string]any{"result": map[string]any{"value": "manual"}})
+					navigateFrame("root", "", "password", passwordURL)
+					navigateFrame("root", "", "consent", consentURL)
+					responseReceived("root", "verification", "Document", flow.AuthURL, challenge)
+					navigateFrame("root", "", "verification", flow.AuthURL)
+					navigateWithinFrame("root", loginURL)
+					navigateFrame("root", "", "authorization-reload", flow.AuthURL)
+					responseReceived("root", "verification-reload", "Document", flow.AuthURL, challenge)
+					navigateFrame("root", "", "verification-reload", flow.AuthURL)
+					navigateFrame("root", "", "chooser", chooserURL)
+					navigateFrame("root", "", "chooser", chooserURL)
+				case chooserURL:
+					navigateFrame("root", "", "foreign", "https://auth.openai.com.example.invalid/log-in")
+					navigateFrame("root", "", "chooser-again", chooserURL)
+					navigateWithinFrame("root", "https://auth.openai.com/sign-in-with-chatgpt/codex/consent")
+					// The redirect can reach Fetch before the chooser script returns.
+					pause("other", "subframe", "wrong-code")
+				}
 			case "Fetch.failRequest":
 				if call.Params["requestId"] != "other" {
 					t.Error("wrong request blocked")
@@ -230,35 +254,39 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	defer cancel()
 	var show func(context.Context) error
 	var phases []string
-	showRequested := false
+	checkedTarget, waitingAfterLogin := false, false
 	code, state, err := browser.waitMofaOAuth(ctx, flow, email, func(activate func(context.Context) error) {
 		show = activate
 	}, func(phase string) {
 		phases = append(phases, phase)
-		if phase != "login_required" || showRequested {
-			return
-		}
-		showRequested = true
-		if len(activated) != 0 {
-			t.Error("the tab was activated before the user requested it")
-		}
-		if show == nil {
-			t.Error("the activation callback was not supplied when opening the tab")
-			return
-		}
-		if err := show(ctx); !errors.Is(err, errMofaOAuthClosed) || len(activated) != 0 {
-			t.Errorf("activation proceeded with an unrelated target: %v", err)
-		}
-		if err := show(ctx); err != nil {
-			t.Errorf("could not activate the owned tab: %v", err)
+		switch {
+		case phase == "logging_in" && !checkedTarget:
+			checkedTarget = true
+			if show == nil {
+				t.Error("the activation callback was not supplied when opening the tab")
+				return
+			}
+			if err := show(ctx); !errors.Is(err, errMofaOAuthClosed) || len(activated) != 0 {
+				t.Errorf("automatic login took focus or an unrelated target was activated: %v", err)
+			}
+		case phase == "login_required":
+			waitingAfterLogin = true
+		case phase == "waiting_for_oauth" && waitingAfterLogin:
+			waitingAfterLogin = false
+			if got := len(activated); got != 1 {
+				t.Errorf("the login handoff activated the tab %d times, want once", got)
+			}
+			if err := show(ctx); err != nil {
+				t.Errorf("could not activate the owned tab on request: %v", err)
+			}
 		}
 	})
 	if err != nil || code != "correct-code" || state != flow.State {
 		t.Fatalf("authorization callback was not verified: %v", err)
 	}
 	wantPhases := []string{
-		"waiting_for_oauth", "login_required", "verification_required", "waiting_for_oauth",
-		"verification_required", "waiting_for_oauth", "login_required", "waiting_for_oauth",
+		"waiting_for_oauth", "logging_in", "login_required", "waiting_for_oauth",
+		"verification_required", "waiting_for_oauth", "verification_required", "waiting_for_oauth",
 	}
 	if !slices.Equal(phases, wantPhases) {
 		t.Fatalf("authorization phases = %v, want %v", phases, wantPhases)
@@ -269,18 +297,16 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	if !errors.Is(show(ctx), errMofaOAuthClosed) {
 		t.Error("the completed authorization tab could still be activated")
 	}
-	if got := len(activated); got != 2 {
-		t.Fatalf("the owned tab was activated %d times, want once on request and once for verification", got)
+	if got := len(activated); got != 3 {
+		t.Fatalf("the owned tab was activated %d times, want once for manual login, once on request and once for verification", got)
 	}
 	select {
 	case <-closed:
 	default:
 		t.Fatal("owned tab was not closed")
 	}
-	select {
-	case <-chooserCalled:
-	default:
-		t.Fatal("the chooser was not evaluated")
+	if got := len(evaluated); got != len(expectedPages) {
+		t.Fatalf("evaluated %d account pages, want %d", got, len(expectedPages))
 	}
 }
 
@@ -336,8 +362,9 @@ func TestMofaOAuthPreflightObservesOnlyTheCommittedLoginPage(t *testing.T) {
 	}
 }
 
-func TestMofaOAuthChooserNavigationGuards(t *testing.T) {
+func TestMofaOAuthAccountPagesNavigationGuards(t *testing.T) {
 	const chooserURL = "https://auth.openai.com/choose-an-account"
+	const loginURL = "https://auth.openai.com/log-in"
 	for _, tc := range []struct {
 		name      string
 		addresses []string
@@ -347,19 +374,23 @@ func TestMofaOAuthChooserNavigationGuards(t *testing.T) {
 		{"matching state", []string{chooserURL + "?state=fixture-state"}, true},
 		{"unexpected state", []string{chooserURL + "?state=other"}, false},
 		{"duplicate state", []string{chooserURL + "?state=fixture-state&state=other"}, false},
+		{"login with matching state", []string{loginURL + "?state=fixture-state"}, true},
+		{"password with wrong state", []string{loginURL + "/password?state=other"}, false},
+		{"another authorization before login", []string{"https://auth.openai.com/oauth/authorize?state=other", loginURL}, false},
 		{"consent", []string{"https://auth.openai.com/consent"}, false},
 		{"partial path", []string{chooserURL + "/other"}, false},
 		{"foreign origin before chooser", []string{"https://example.invalid/choose-an-account", chooserURL}, false},
 		{"unsecured origin before chooser", []string{"http://auth.openai.com/choose-an-account", chooserURL}, false},
+		{"foreign origin before login", []string{"https://auth.openai.com.example.invalid/log-in", loginURL}, false},
 		{"auth tab navigated away", []string{"https://auth.openai.com/oauth/authorize", "about:blank", chooserURL}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			c := mofaOAuthChooser{frameID: "root", state: "fixture-state", observing: true}
+			pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", state: "fixture-state", observing: true}
 			called := false
 			for _, address := range tc.addresses {
 				msg := mofaOAuthCDPEvent{Method: "Page.navigatedWithinDocument"}
 				msg.Params.FrameID, msg.Params.URL = "root", address
-				if err := c.handle(msg, func(method string, _ map[string]any) (int, error) {
+				if _, err := pages.handle(msg, false, func(method string, _ map[string]any) (int, error) {
 					called = true
 					return 1, nil
 				}); err != nil {
@@ -367,14 +398,14 @@ func TestMofaOAuthChooserNavigationGuards(t *testing.T) {
 				}
 			}
 			if called != tc.want {
-				t.Fatalf("chooser evaluated = %t, want %t", called, tc.want)
+				t.Fatalf("account page observed = %t, want %t", called, tc.want)
 			}
 		})
 	}
 }
 
 func TestMofaOAuthChooserDiscardsWorldAfterReload(t *testing.T) {
-	chooser := mofaOAuthChooser{frameID: "root", state: "fixture-state", observing: true}
+	pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", state: "fixture-state", observing: true}
 	sent := []string{}
 	send := func(method string, _ map[string]any) (int, error) {
 		sent = append(sent, method)
@@ -384,18 +415,48 @@ func TestMofaOAuthChooserDiscardsWorldAfterReload(t *testing.T) {
 	msg.Params.Frame.ID = "root"
 	msg.Params.Frame.URL = "https://auth.openai.com/choose-an-account"
 	msg.Params.Frame.LoaderID = "first-document"
-	if err := chooser.handle(msg, send); err != nil {
+	if _, err := pages.handle(msg, false, send); err != nil {
 		t.Fatal(err)
 	}
 	msg.Params.Frame.LoaderID = "reloaded-document"
-	if err := chooser.handle(msg, send); err != nil {
+	if _, err := pages.handle(msg, false, send); err != nil {
 		t.Fatal(err)
 	}
 	response := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 1, Result: map[string]any{"executionContextId": float64(9)}}}
-	if err := chooser.handle(response, send); err != nil {
+	if _, err := pages.handle(response, false, send); err != nil {
 		t.Fatal(err)
 	}
 	if len(sent) != 1 || sent[0] != "Page.createIsolatedWorld" {
 		t.Fatalf("stale observation ran after reloading: %v", sent)
+	}
+}
+
+func TestMofaOAuthIgnoresLateLoginHandoffAfterNavigation(t *testing.T) {
+	pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", state: "fixture-state", observing: true}
+	var sent []string
+	send := func(method string, _ map[string]any) (int, error) {
+		sent = append(sent, method)
+		return len(sent), nil
+	}
+	navigation := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	navigation.Params.Frame.ID = "root"
+	navigation.Params.Frame.LoaderID = "login"
+	navigation.Params.Frame.URL = "https://auth.openai.com/log-in"
+	if _, err := pages.handle(navigation, false, send); err != nil {
+		t.Fatal(err)
+	}
+	world := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 1, Result: map[string]any{"executionContextId": float64(10)}}}
+	if _, err := pages.handle(world, false, send); err != nil {
+		t.Fatal(err)
+	}
+	navigation.Params.Frame.LoaderID = "consent"
+	navigation.Params.Frame.URL = "https://auth.openai.com/consent"
+	if _, err := pages.handle(navigation, false, send); err != nil {
+		t.Fatal(err)
+	}
+	lateResult := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 2, Result: map[string]any{"result": map[string]any{"value": "manual"}}}}
+	phase, err := pages.handle(lateResult, false, send)
+	if err != nil || phase != "" || !slices.Equal(sent, []string{"Page.createIsolatedWorld", "Runtime.evaluate"}) {
+		t.Fatalf("late login result after leaving the form: phase = %q, commands = %v, error = %v", phase, sent, err)
 	}
 }

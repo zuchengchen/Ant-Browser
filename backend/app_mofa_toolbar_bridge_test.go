@@ -153,12 +153,14 @@ func TestMofaToolbarImportStreamsProgressBeforeResult(t *testing.T) {
 	w := httptest.NewRecorder()
 	const wantProgress = `{"phase":"checking"}
 {"phase":"waiting_for_oauth"}
+{"phase":"logging_in"}
 {"phase":"login_required"}
 {"phase":"verification_required"}
 `
 	serveMofaToolbarImport(w, true, func(progress func(string)) (map[string]interface{}, error) {
 		progress("checking")
 		progress(mofaOAuthWaitingPhase)
+		progress(mofaOAuthLoggingInPhase)
 		progress(mofaOAuthLoginRequiredPhase)
 		progress(mofaOAuthVerificationRequiredPhase)
 		progress("unknown")
