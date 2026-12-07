@@ -55,7 +55,12 @@ func (a *App) prepareProfileExtensionsLocked(ctx context.Context, p *BrowserProf
 		}
 		warning = joinBrowserStartWarnings(warning, "Outlook 登录凭据尚未就绪，请检查实例的内置扩展后重试")
 	}
-	return a.prepareProfileGPTSessionLocked(ctx, p, paths, warning, recovered)
+	warning, err := a.prepareProfileGPTSessionLocked(ctx, p, paths, warning, recovered)
+	if restage := a.restageChatGPTRebindLocked(ctx, p, paths); restage != nil {
+		logger.New("KeyPouch").Warn("换绑 Outlook 邮箱尚未写入插件", logger.F("error", restage.Error()))
+		warning = joinBrowserStartWarnings(warning, "换绑 Outlook 邮箱尚未写入插件，请关闭该页后重新打开实例")
+	}
+	return warning, err
 }
 
 func (a *App) prepareProfileOutlookSessionLocked(ctx context.Context, p *BrowserProfile, paths []string, recovered bool) error {
@@ -212,25 +217,24 @@ func (a *App) ensureProfileExtensionsLoaded(profileId string, debugPort int, pat
 // 并剔除浏览器里已经加载过的目录（旧版 Chrome 走 --load-extension 已经把插件装上了）。
 // 抽成纯函数是为了能脱离浏览器进程做单测。
 func missingExtensionPaths(alreadyLoaded []string, wanted []string) []string {
-	loaded := make(map[string]bool, len(alreadyLoaded))
-	for _, path := range alreadyLoaded {
-		if clean := normalizeExtensionPath(path); clean != "" {
-			loaded[clean] = true
-		}
-	}
-
 	pending := make([]string, 0, len(wanted))
 	seen := make(map[string]bool, len(wanted))
 	for _, path := range wanted {
 		clean := normalizeExtensionPath(path)
-		if clean == "" {
-			continue
-		}
-		if loaded[clean] || seen[clean] {
+		if clean == "" || seen[clean] {
 			continue
 		}
 		seen[clean] = true
-		pending = append(pending, clean)
+		loaded := false
+		for _, have := range alreadyLoaded {
+			if sameGPTDirectory(clean, normalizeExtensionPath(have)) {
+				loaded = true
+				break
+			}
+		}
+		if !loaded {
+			pending = append(pending, clean)
+		}
 	}
 	return pending
 }

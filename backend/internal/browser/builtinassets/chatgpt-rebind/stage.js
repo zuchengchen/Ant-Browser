@@ -1,8 +1,10 @@
 export const rebindKey = 'antChatGPTRebind'
 const handoffPage = 'handoff.html'
 
-function inHandoffPage() {
-  return window === window.top && location.href === chrome.runtime.getURL(handoffPage)
+function canWriteMailbox() {
+  if (window !== window.top || !chrome?.storage?.session || !chrome.runtime?.id) return false
+  const url = location.href
+  return url === chrome.runtime.getURL(handoffPage) || url.startsWith(chrome.runtime.getURL('panel.html'))
 }
 
 export function normalizeEmailAddress(email) {
@@ -65,7 +67,7 @@ export function normalizeRebindMailbox(input = {}) {
 }
 
 export async function stageChatGPTRebind(input) {
-  if (!inHandoffPage()) return false
+  if (!canWriteMailbox()) return false
   const mailbox = normalizeRebindMailbox(input)
   if (!mailbox) return false
   try {
@@ -77,7 +79,7 @@ export async function stageChatGPTRebind(input) {
 }
 
 export async function clearChatGPTRebind() {
-  if (!inHandoffPage()) return false
+  if (!canWriteMailbox()) return false
   try {
     await chrome.storage.session.remove(rebindKey)
     return true

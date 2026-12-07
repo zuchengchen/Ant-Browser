@@ -25,6 +25,21 @@ import (
 // Run startup in a child test process so a regressed lock cannot leave a
 // blocked goroutine in the suite. A local CDP server exercises the actual
 // extension warning path while the caller holds the required Manager lock.
+func TestMissingExtensionPathsTreatsSymlinkAsLoaded(t *testing.T) {
+	root := t.TempDir()
+	realDir := filepath.Join(root, "real")
+	linkDir := filepath.Join(root, "link")
+	if err := os.Mkdir(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		t.Fatal(err)
+	}
+	if pending := missingExtensionPaths([]string{realDir}, []string{linkDir}); len(pending) != 0 {
+		t.Fatalf("symlink path was treated as unloaded: %v", pending)
+	}
+}
+
 func TestBrowserStartupExtensionWarningDoesNotDeadlock(t *testing.T) {
 	const modeEnv = "ANT_BROWSER_TEST_EXTENSION_WARNING_MODE"
 	if mode := os.Getenv(modeEnv); mode != "" {
