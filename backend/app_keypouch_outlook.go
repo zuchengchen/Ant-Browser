@@ -184,6 +184,11 @@ func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouc
 	}
 	err = a.publishChatGPTRebindOutlookEmailLocked(ctx, p, paths, email, false)
 	a.reportOutlookPanelSyncLocked(p, err)
+	if err == nil {
+		if restage := a.restageChatGPTRebindLocked(ctx, p, paths); restage != nil {
+			logger.New("KeyPouch").Warn("换绑 Outlook 凭据未写入扩展", logger.F("error", restage.Error()))
+		}
+	}
 	return nil
 }
 

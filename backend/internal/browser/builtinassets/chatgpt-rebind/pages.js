@@ -134,17 +134,20 @@ export function pageCall(action, arg) {
       return !!box && /work email|工作邮箱|email future receipts|未来收据/i.test(box.innerText || '')
     },
     billingDialogReady: () => {
-      const box = dialog()
-      return !!box && /billing email|账单邮箱|edit billing information/i.test(box.innerText || '')
+      const box = [...document.querySelectorAll('[role="dialog"]')].find(el => visible(el) && /billing email|账单邮箱|edit billing information/i.test(el.innerText || ''))
+      if (!box) return false
+      const input = box.querySelector('input[name="billing-email"], input[type="email"]')
+      const save = namedButton(/^(Save|保存)$/i, box) || box.querySelector('button[type="submit"]')
+      return !!(input && save && visible(input) && visible(save))
     },
-    submitReceiptEmail: () => {
-      const box = dialog()
+    submitReceiptEmail: async () => {
+      const box = [...document.querySelectorAll('[role="dialog"]')].find(el => visible(el) && /work email|工作邮箱|email future receipts|未来收据/i.test(el.innerText || ''))
       if (!box) return 'missing-dialog'
-      if (!/work email|工作邮箱|email future receipts|未来收据/i.test(box.innerText || '')) return 'wrong-dialog'
       const input = box.querySelector('input[type="email"]')
-      const save = namedButton(/^(Save|保存)$/i, box)
+      const save = namedButton(/^(Save|保存)$/i, box) || box.querySelector('button[type="submit"]')
       if (!input || !save || !arg) return 'missing-form'
       fillInput(input, arg)
+      await waitEnabled(save)
       save.click()
       return 'submitted'
     },
@@ -159,14 +162,14 @@ export function pageCall(action, arg) {
       btn.click()
       return true
     },
-    submitBillingEmail: () => {
-      const box = dialog()
+    submitBillingEmail: async () => {
+      const box = [...document.querySelectorAll('[role="dialog"]')].find(el => visible(el) && /billing email|账单邮箱|edit billing information/i.test(el.innerText || ''))
       if (!box) return 'missing-dialog'
-      if (!/billing email|账单邮箱|edit billing information/i.test(box.innerText || '')) return 'wrong-dialog'
       const input = box.querySelector('input[name="billing-email"], input[type="email"]')
-      const save = namedButton(/^(Save|保存)$/i, box)
+      const save = namedButton(/^(Save|保存)$/i, box) || [...box.querySelectorAll('button')].find(el => visible(el) && /^(Save|保存)$/i.test(labelOf(el).split('\n')[0])) || box.querySelector('button[type="submit"]')
       if (!input || !save || !arg) return 'missing-form'
       fillInput(input, arg)
+      await waitEnabled(save)
       save.click()
       return 'submitted'
     },

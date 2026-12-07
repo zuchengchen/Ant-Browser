@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises'
 import test from 'node:test'
 import { extractVerificationCode } from './builtinassets/chatgpt-rebind/inbox.js'
 import { authenticatorCode } from './builtinassets/chatgpt-rebind/totp.js'
-import { logoutOtherSessions, signInAppCount } from './builtinassets/chatgpt-rebind/pages.js'
+import { logoutOtherSessions, pageCall, signInAppCount } from './builtinassets/chatgpt-rebind/pages.js'
 import {
   clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
 } from './builtinassets/chatgpt-rebind/stage.js'
@@ -17,7 +17,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.3.js')
-  assert.equal(manifest.version, '1.0.6')
+  assert.equal(manifest.version, '1.0.7')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
@@ -133,6 +133,7 @@ test('open panel follows the current address; session changes never start a stal
   fixture.window.top = {}
   assert.equal(await stageChatGPTRebindOutlookEmail(email), false)
   fixture.window.top = fixture.window
+  stored[rebindKey] = { outlookEmail: oldEmail }
   assert.ok(await stageChatGPTRebindOutlookEmail('  ' + email + '  '))
   const displayOnly = { [rebindOutlookEmailKey]: email, [rebindKey]: null, [rebindStatusKey]: null }
   assert.deepEqual(writes, [displayOnly])
@@ -151,6 +152,47 @@ test('open panel follows the current address; session changes never start a stal
   assert.equal(mailbox.textContent, '未同步 Outlook 邮箱')
   assert.equal(manual.hidden, true)
   assert.equal(start.hidden, true)
+})
+
+test('display email keeps a matching executable mailbox and clears a different one', async t => {
+  const email = 'current@outlook.example'
+  const mailbox = { outlookEmail: email, emailCodeURL: 'https://mail.example.test/code' }
+  const stored = {
+    [rebindKey]: mailbox,
+    [rebindOutlookEmailKey]: email,
+    [rebindStatusKey]: { outlookEmail: email, status: { step: 'verify' } },
+  }
+  const writes = []
+  const fixture = {
+    window: { top: null },
+    location: new URL(panelURL),
+    chrome: {
+      storage: { session: {
+        get: async () => ({ ...stored }),
+        set: async values => { writes.push({ ...values }); Object.assign(stored, values) },
+      } },
+      runtime: { id: 'fixture', getURL: path => 'chrome-extension://fixture/' + path },
+    },
+  }
+  fixture.window.top = fixture.window
+  const previous = {}
+  for (const key of Object.keys(fixture)) {
+    previous[key] = globalThis[key]
+    globalThis[key] = fixture[key]
+  }
+  t.after(() => {
+    for (const key of Object.keys(fixture)) {
+      if (previous[key] === undefined) delete globalThis[key]
+      else globalThis[key] = previous[key]
+    }
+  })
+  assert.ok(await stageChatGPTRebindOutlookEmail('  ' + email + '  '))
+  assert.equal(stored[rebindKey], mailbox)
+  assert.equal(stored[rebindStatusKey], null)
+  assert.deepEqual(writes, [{ [rebindOutlookEmailKey]: email, [rebindStatusKey]: null }])
+  assert.ok(await stageChatGPTRebindOutlookEmail('other@outlook.example'))
+  assert.equal(stored[rebindKey], null)
+  assert.equal(stored[rebindOutlookEmailKey], 'other@outlook.example')
 })
 
 test('toolbar click can be claimed once only when its mailbox was already prepared', async () => {
@@ -234,6 +276,59 @@ test('session logout skips the current device', () => {
   const result = logoutOtherSessions()
   assert.equal(result.loggedOut, 1)
   assert.deepEqual(clicks, ['ChatGPT Web\nComputer · windows\nDurham, NC\nLog out'])
+  delete globalThis.document
+  delete globalThis.getComputedStyle
+})
+
+test('verify-email dialog is a code form even with a single 6-digit input', () => {
+  const input = {
+    type: 'text', name: 'verification_code', autocomplete: 'one-time-code',
+    inputMode: 'numeric', maxLength: 6, value: '',
+    getBoundingClientRect: () => ({ width: 120, height: 16 }),
+  }
+  const verify = {
+    innerText: 'Verify',
+    getAttribute: () => '',
+    getBoundingClientRect: () => ({ width: 40, height: 16 }),
+    disabled: false,
+  }
+  const dialog = {
+    innerText: 'Verify email\nEnter the 6-digit code we just sent to mail@outlook.example\nVerification code\nVerify',
+    querySelector: sel => sel.includes('verification_code') || sel.includes('one-time-code') ? input : null,
+    querySelectorAll: sel => sel.includes('input') ? [input] : sel.includes('button') ? [verify] : [],
+  }
+  globalThis.document = {
+    querySelector: sel => sel === '[role="dialog"]' ? dialog : null,
+    querySelectorAll: () => [verify],
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  assert.equal(pageCall('verificationState'), 'code')
+  delete globalThis.document
+  delete globalThis.getComputedStyle
+})
+
+test('billing dialog is ready when the email field and Save submit button exist', () => {
+  const input = {
+    type: 'email', name: 'billing-email',
+    getBoundingClientRect: () => ({ width: 200, height: 16 }),
+  }
+  const save = {
+    tagName: 'BUTTON', type: 'submit', innerText: 'Save', disabled: false,
+    getAttribute: name => name === 'type' ? 'submit' : name === 'aria-label' ? '' : null,
+    getBoundingClientRect: () => ({ width: 80, height: 32 }),
+  }
+  const dialog = {
+    innerText: 'Edit billing information\nBilling email\nSave\nClose dialog',
+    getBoundingClientRect: () => ({ width: 480, height: 240 }),
+    querySelector: sel => sel.includes('billing-email') || sel.includes('type="email"') ? input : sel.includes('type="submit"') ? save : null,
+    querySelectorAll: sel => sel.includes('button') ? [save] : sel.includes('input') ? [input] : [save],
+  }
+  globalThis.document = {
+    querySelector: sel => sel === '[role="dialog"]' ? dialog : null,
+    querySelectorAll: sel => sel === '[role="dialog"]' ? [dialog] : sel.includes('button') ? [save] : [],
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  assert.equal(pageCall('billingDialogReady'), true)
   delete globalThis.document
   delete globalThis.getComputedStyle
 })

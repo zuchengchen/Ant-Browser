@@ -318,7 +318,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			gpt := testLocalGPTCredential()
 			var workerReady atomic.Bool
 			var readiness, requests, stages, clears atomic.Int32
-			var displayWrites, displayClears atomic.Int32
+			var displayWrites, displayClears, mailboxWrites atomic.Int32
 			var refuseDisplayClear atomic.Bool
 			var assignedEmail, displayedEmail atomic.Value
 			assignedEmail.Store(outlookEmail)
@@ -435,6 +435,17 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 									displayWrites.Add(1)
 									displayedEmail.Store(assignedEmail.Load())
 								}
+							case strings.Contains(source, "stageChatGPTRebind(record)"):
+								args, _ := req.Params["arguments"].([]any)
+								var mailbox map[string]any
+								if len(args) == 1 {
+									record, _ := args[0].(map[string]any)
+									mailbox, _ = record["value"].(map[string]any)
+								}
+								if mailbox["outlookEmail"] != assignedEmail.Load() || mailbox["emailCodeURL"] != emailCodeURL {
+									t.Errorf("unexpected mailbox restage %#v", mailbox)
+								}
+								mailboxWrites.Add(1)
 							default:
 								t.Error("unexpected command in the rebind extension")
 							}
@@ -588,17 +599,17 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if got := <-reports; got != want || readiness.Load() != tc.readiness || requests.Load() != tc.requests || stages.Load() != tc.stages {
 				t.Fatalf("got receipt %q, %d readiness checks, %d credential requests and %d staging commands", got, readiness.Load(), requests.Load(), stages.Load())
 			}
-			checkDisplay := func(email string, writes, clears int32) {
+			checkDisplay := func(email string, writes, clears, mailboxes int32) {
 				t.Helper()
-				if displayedEmail.Load() != email || displayWrites.Load() != writes || displayClears.Load() != clears {
-					t.Fatalf("displayed email = %q, writes = %d, clears = %d; want %q, %d, %d",
-						displayedEmail.Load(), displayWrites.Load(), displayClears.Load(), email, writes, clears)
+				if displayedEmail.Load() != email || displayWrites.Load() != writes || displayClears.Load() != clears || mailboxWrites.Load() != mailboxes {
+					t.Fatalf("displayed email = %q, writes = %d, clears = %d, mailboxes = %d; want %q, %d, %d, %d",
+						displayedEmail.Load(), displayWrites.Load(), displayClears.Load(), mailboxWrites.Load(), email, writes, clears, mailboxes)
 				}
 			}
 			if want == "opened" && tc.rebind == "" {
-				checkDisplay(outlookEmail, 1, 0)
+				checkDisplay(outlookEmail, 1, 0, 1)
 			} else {
-				checkDisplay("", 0, 0)
+				checkDisplay("", 0, 0, 0)
 			}
 			wantWarning := tc.rebind != "" && tc.rebind != "disabled"
 			if strings.Contains(profile.RuntimeWarning, "换绑 Outlook") != wantWarning {
@@ -630,7 +641,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if tc.rebind == "unloaded" {
 				unassigned.Store(true)
 				openAgain("opened", "")
-				checkDisplay("", 0, 0)
+				checkDisplay("", 0, 0, 0)
 				if profile.RuntimeWarning != otherWarning {
 					t.Fatalf("unexpected warning after removing the assigned mailbox: %q", profile.RuntimeWarning)
 				}
@@ -638,14 +649,14 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			}
 			replay.Store(true)
 			openAgain("opened", outlookEmail)
-			checkDisplay(outlookEmail, 1, 0)
+			checkDisplay(outlookEmail, 1, 0, 1)
 			if clears.Load() != 0 || requests.Load() != 1 || stages.Load() != 1 {
 				t.Fatal("a completed ticket replay changed the saved assignment")
 			}
 			replay.Store(false)
 			assignedEmail.Store(refreshEmail)
 			openAgain("opened", refreshEmail)
-			checkDisplay(refreshEmail, 2, 1)
+			checkDisplay(refreshEmail, 2, 1, 2)
 			if clears.Load() != 1 || requests.Load() != 2 || stages.Load() != 2 {
 				t.Fatal("a fresh signed assignment must replace the previous mailbox")
 			}
@@ -655,7 +666,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			}
 			unassigned.Store(true)
 			openAgain("opened", "")
-			checkDisplay("", 2, 2)
+			checkDisplay("", 2, 2, 2)
 			if clears.Load() != 2 || requests.Load() != 2 || stages.Load() != 2 {
 				t.Fatal("unassigning the mailbox must clear both extensions without requesting credentials")
 			}
@@ -664,10 +675,10 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			}
 			unassigned.Store(false)
 			openAgain("opened", refreshEmail)
-			checkDisplay(refreshEmail, 3, 2)
+			checkDisplay(refreshEmail, 3, 2, 3)
 			unavailable.Store(true)
 			openAgain("outlook_login_failed", "")
-			checkDisplay("", 3, 3)
+			checkDisplay("", 3, 3, 3)
 			if clears.Load() != 3 || requests.Load() != 4 || stages.Load() != 3 {
 				t.Fatal("a failed fresh delivery left the previous credentials available")
 			}
@@ -676,13 +687,13 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			refuseDisplayClear.Store(true)
 			assignedEmail.Store(outlookEmail)
 			openAgain("storage_error", refreshEmail)
-			checkDisplay(refreshEmail, 4, 3)
+			checkDisplay(refreshEmail, 4, 3, 4)
 			if requests.Load() != 5 || stages.Load() != 4 {
 				t.Fatal("requested a replacement before retiring the previous display")
 			}
 			refuseDisplayClear.Store(false)
 			openAgain("opened", outlookEmail)
-			checkDisplay(outlookEmail, 5, 4)
+			checkDisplay(outlookEmail, 5, 4, 5)
 		})
 	}
 }

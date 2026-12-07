@@ -99,11 +99,16 @@ export async function stageChatGPTRebindOutlookEmail(email) {
   const address = normalizeEmailAddress(email)
   if (!address) return false
   try {
-    await chrome.storage.session.set({
+    const stored = await chrome.storage.session.get([rebindKey])
+    const mailbox = normalizeRebindMailbox(stored[rebindKey] || {})
+    const next = {
       [rebindOutlookEmailKey]: address,
-      [rebindKey]: null,
       [rebindStatusKey]: null,
-    })
+    }
+    if (!mailbox || !sameEmailAddress(address, mailbox.outlookEmail)) {
+      next[rebindKey] = null
+    }
+    await chrome.storage.session.set(next)
     return true
   } catch {
     return false

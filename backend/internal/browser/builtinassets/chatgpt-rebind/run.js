@@ -106,6 +106,8 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
     if (!account?.canChange) throw new Error('账号设置页没有「Change email」按钮。')
     for (let attempt = 0; attempt < 2 && !account?.matches; attempt++) {
       say('account', `正在把账号邮箱改为 ${mailbox.outlookEmail}。`)
+      const existingForm = await exec(chatTab, 'verificationState').catch(() => '')
+      if (existingForm === 'code') break
       const beforeAuth = new Set((await authTabs()).map(tab => tab.id))
       await exec(chatTab, 'openChangeEmail')
       const formState = await waitFor(chatTab, 'verificationState', undefined, 12000, value => value === 'email' || value === 'code')
@@ -133,25 +135,9 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
       break
     }
     if (!account?.matches) {
-      let verifyState = await exec(chatTab, 'verificationState').catch(() => '')
-      if (verifyState !== 'code') {
-        say('verify', '已发送验证邮件，正在接码页读取验证码。')
-        if (!mailbox.emailCodeURL) throw new Error('实例没有 Outlook 接码地址。')
-        const inboxTab = await openOrReuse(windowId, mailbox.emailCodeURL)
-        const code = await pollInboxCode(inboxTab)
-        if (!code) throw new Error('接码页在时限内没有出现 6 位验证码。')
-        say('verify', `已取得验证码 ${code}，正在提交。`)
-        const settings = await waitForSettingsResume(20000)
-        if (settings?.tabId) chatTab = settings.tabId
-        else {
-          await chrome.tabs.update(chatTab, { url: accountURL, active: true })
-          await waitLoaded(chatTab)
-        }
-        await waitFor(chatTab, 'verificationState', undefined, 20000, value => value === 'code')
-        const filled = await exec(chatTab, 'submitVerificationCode', code)
-        if (filled !== 'submitted') throw new Error('未能提交邮箱验证码。')
-      }
-      account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 30000, value => value?.matches)
+      const verified = await submitInboxVerification(chatTab, windowId, mailbox, say)
+      chatTab = verified.tabId
+      account = verified.account
     }
     if (!account?.matches) throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
   }
@@ -422,6 +408,34 @@ async function requestKeyPouchLoginOnAuth(email, beforeAuth = new Set()) {
   const tabs = await chrome.tabs.query({})
   const chat = tabs.find(tab => /^https:\/\/chatgpt\.com\//.test(tab.url || ''))
   if (chat) await requestKeyPouchLogin(chat.id, email)
+}
+
+async function submitInboxVerification(chatTab, windowId, mailbox, say) {
+  say('verify', '正在接码页读取验证码。')
+  if (!mailbox.emailCodeURL) throw new Error('实例没有 Outlook 接码地址。')
+  const inboxTab = await openOrReuse(windowId, mailbox.emailCodeURL)
+  const code = await pollInboxCode(inboxTab)
+  if (!code) throw new Error('接码页在时限内没有出现 6 位验证码。')
+  say('verify', `已取得验证码 ${code}，正在提交。`)
+  let tabId = chatTab
+  const settings = await waitForSettingsResume(20000)
+  if (settings?.tabId) tabId = settings.tabId
+  else {
+    await chrome.tabs.update(tabId, { url: accountURL, active: true })
+    await waitLoaded(tabId)
+  }
+  await waitFor(tabId, 'verificationState', undefined, 20000, value => value === 'code')
+  const filled = await exec(tabId, 'submitVerificationCode', code)
+  if (filled !== 'submitted') throw new Error('未能提交邮箱验证码。')
+  let account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.matches)
+  if (account?.matches) return { tabId, account }
+  say('login', '验证邮箱后需要重新登录，正在通过「登录 GPT」登录。')
+  tabId = await loginWithGPT(tabId, mailbox.outlookEmail, windowId, say)
+  tabId = await openOrReuse(windowId, accountURL, tabId)
+  await waitLoaded(tabId)
+  await waitFor(tabId, 'accountPageReady', undefined, 20000, value => value === true)
+  account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
+  return { tabId, account }
 }
 
 async function pollInboxCode(tabId) {
