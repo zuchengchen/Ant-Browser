@@ -22,6 +22,7 @@ var (
 const (
 	mofaOAuthWaitingPhase              = "waiting_for_oauth"
 	mofaOAuthLoggingInPhase            = "logging_in"
+	mofaOAuthEmailEnteredPhase         = "email_entered"
 	mofaOAuthLoginRequiredPhase        = "login_required"
 	mofaOAuthVerificationRequiredPhase = "verification_required"
 )
@@ -162,7 +163,10 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		var msg mofaOAuthCDPEvent
 		if err := conn.ReadJSON(&msg); err != nil {
 			if !time.Now().Before(deadline) {
-				if phase == mofaOAuthVerificationRequiredPhase {
+				switch phase {
+				case mofaOAuthEmailEnteredPhase:
+					return "", "", errors.New("等待确认邮箱超时，请重新导入，在 OpenAI 授权页核对邮箱后点击 Continue（继续）。")
+				case mofaOAuthVerificationRequiredPhase:
 					return "", "", errors.New("等待 OpenAI 安全验证超时，请重新导入并在授权页完成验证")
 				}
 				return "", "", errors.New("等待 OpenAI 授权超时，请重新发起导入")
@@ -180,7 +184,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 			}
 			if loginPhase != "" {
 				next = loginPhase
-			} else if next == "" && phase == mofaOAuthLoggingInPhase {
+			} else if next == "" && (phase == mofaOAuthLoggingInPhase || phase == mofaOAuthEmailEnteredPhase) {
 				// Hand an unfamiliar OpenAI sign-in step to the user. A
 				// redirect to an external identity provider stays interactive.
 				if address, _, ok := mofaOAuthMainNavigation(msg, frameID); ok {
@@ -200,7 +204,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 					progress(phase)
 				}
 			}
-			needsFocus := next == mofaOAuthLoginRequiredPhase || next == mofaOAuthVerificationRequiredPhase
+			needsFocus := next == mofaOAuthEmailEnteredPhase || next == mofaOAuthLoginRequiredPhase || next == mofaOAuthVerificationRequiredPhase
 			if next == mofaOAuthWaitingPhase && accountPages.startedLogin() && len(focused) == 0 {
 				address, _, _ := mofaOAuthMainNavigation(msg, frameID)
 				u := mofaOpenAIAuthURL(address)

@@ -17,13 +17,14 @@ const progressLabels: Record<MofaImportPhase, string> = {
   checking: '正在核对账号',
   waiting_for_oauth: '等待 OpenAI 授权，请按授权页提示操作',
   logging_in: '正在授权页登录本实例的 ChatGPT 账号',
+  email_entered: '授权页已显示本实例邮箱。请核对邮箱后点击 Continue（继续）。',
   login_required: '请在授权页继续登录。已同步密码时，可在密码页点击「登录 GPT」',
   verification_required: '请在授权页完成 OpenAI 安全验证',
   saving: '正在保存到 MOFA',
 }
 
 function canShowAuthorization(phase: MofaImportPhase) {
-  return phase === 'waiting_for_oauth' || phase === 'logging_in' || phase === 'login_required' || phase === 'verification_required'
+  return ['waiting_for_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required'].includes(phase)
 }
 
 function showImportResult(profileName: string, { status, accountId, schedulable }: MofaImportResult) {

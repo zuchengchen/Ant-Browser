@@ -133,6 +133,11 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		if result["value"] == "submitted" {
 			return "", nil
 		}
+		if p.path == "/log-in" && result["value"] == "email_ready" {
+			p.manualLogin = true
+			p.phase = mofaOAuthEmailEnteredPhase
+			return p.phase, nil
+		}
 		// A destroyed execution context can be a successful form navigation.
 		// Yield this document but allow the next verified login step to run.
 		if result["value"] == "manual" {

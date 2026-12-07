@@ -16,9 +16,21 @@ async ([address, email]) => {
     return width > 2 && height > 2
   }
   const enabled = element => !element.matches(':disabled') && !element.closest('[aria-disabled="true"]')
-  const reachable = element => {
+  const centerElement = element => {
     const {x, y, width, height} = element.getBoundingClientRect()
-    return element.contains(document.elementFromPoint(x + width / 2, y + height / 2))
+    return document.elementFromPoint(x + width / 2, y + height / 2)
+  }
+  const coveredByEmailLabel = (field, form, hit) => {
+    const label = hit?.closest('label')
+    if (!label || !Array.from(field.labels).includes(label) || label.control !== field ||
+        label.closest('form') !== form || !form.contains(label) || label.isContentEditable ||
+        label.closest('button,a[href],input,select,textarea,iframe,summary,[role="button"],[role="link"],[role="textbox"]')) return false
+    for (let node = hit; node; node = node.parentElement) {
+      if (['role', 'contenteditable', 'tabindex', 'onclick'].some(name => node.hasAttribute(name))) return false
+      if (node === label) return true
+      if (node.tagName !== 'DIV' && node.tagName !== 'SPAN') return false
+    }
+    return false
   }
   const shown = selector => Array.from(document.querySelectorAll(selector)).filter(visible)
   const needsUser = () => /just a moment|security verification|verify (?:that )?you are human|enter (?:your |the )?verification code|incorrect password|too many (?:failed )?attempts|oops, an error occurred|人机验证|人機驗證|请输入验证码|密[码碼](?:错误|錯誤)/i.test(
@@ -103,7 +115,18 @@ async ([address, email]) => {
       if (plan === 'manual' || (written && plan?.field !== written)) return 'manual'
       if (plan && plan.field === previous?.field && plan.form === previous.form && plan.button === previous.button) {
         const {field, form, button} = plan
-        if (!reachable(field) || (enabled(button) && !reachable(button))) return 'manual'
+        const hit = centerElement(field)
+        if (enabled(button) && !button.contains(centerElement(button))) return 'manual'
+        if (!field.contains(hit)) {
+          if (passwordPage || !coveredByEmailLabel(field, form, hit) || !enabled(button)) return 'manual'
+          // A floating label covers the email field. Leave submission to the
+          // user, including on sites that post automatically on an input event.
+          if (!field.value) Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, email)
+          const current = inspect()
+          if (manual || !onPage() || needsUser() || current?.field !== field || current.form !== form || current.button !== button ||
+              field.value.trim().toLowerCase() !== expected || !enabled(button) || !button.contains(centerElement(button)) || !form.checkValidity()) return 'manual'
+          return 'email_ready'
+        }
         if (!passwordPage && !field.value) {
           if (written) return 'manual'
           written = field

@@ -154,6 +154,7 @@ func TestMofaToolbarImportStreamsProgressBeforeResult(t *testing.T) {
 	const wantProgress = `{"phase":"checking"}
 {"phase":"waiting_for_oauth"}
 {"phase":"logging_in"}
+{"phase":"email_entered"}
 {"phase":"login_required"}
 {"phase":"verification_required"}
 `
@@ -161,6 +162,7 @@ func TestMofaToolbarImportStreamsProgressBeforeResult(t *testing.T) {
 		progress("checking")
 		progress(mofaOAuthWaitingPhase)
 		progress(mofaOAuthLoggingInPhase)
+		progress(mofaOAuthEmailEnteredPhase)
 		progress(mofaOAuthLoginRequiredPhase)
 		progress(mofaOAuthVerificationRequiredPhase)
 		progress("unknown")

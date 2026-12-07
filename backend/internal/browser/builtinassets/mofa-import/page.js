@@ -21,6 +21,7 @@ const phaseLabels = {
   checking: '正在核对本实例登录的 ChatGPT 账号。',
   waiting_for_oauth: '正在等待 OpenAI 授权。如需验证或确认，请在授权页继续。',
   logging_in: '正在 OpenAI 授权页登录本实例的 ChatGPT 账号。',
+  email_entered: '授权页已显示本实例邮箱。请核对邮箱后点击 Continue（继续）。',
   login_required: '请在授权页继续登录同一账号。如果本实例已同步密码，可在 OpenAI 密码页点击工具栏的「登录 GPT」。',
   verification_required: '请在授权页完成 OpenAI 安全验证，导入随后会自动继续。',
   saving: '正在保存到 MOFA。',
@@ -31,7 +32,7 @@ const hex = bytes => Array.from(new Uint8Array(bytes), byte => byte.toString(16)
 function showPhase(phase) {
   if (!Object.hasOwn(phaseLabels, phase)) return
   status.textContent = phaseLabels[phase]
-  showAuthorization.hidden = !['waiting_for_oauth', 'logging_in', 'login_required', 'verification_required'].includes(phase)
+  showAuthorization.hidden = !['waiting_for_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required'].includes(phase)
   authorizationStatus.textContent = ''
 }
 

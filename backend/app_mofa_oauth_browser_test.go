@@ -48,6 +48,26 @@ func TestMofaOAuthCallback(t *testing.T) {
 }
 
 func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
+	testMofaOAuthBrowserFlow(t, "", "")
+}
+
+func TestMofaOAuthEmailEnteredFocusAndNavigation(t *testing.T) {
+	for name, destination := range map[string]string{
+		"unrecognized OpenAI page":   "https://auth.openai.com/fixture-sign-in-method",
+		"external identity provider": "https://identity.example.invalid/sign-in",
+	} {
+		t.Run(name, func(t *testing.T) { testMofaOAuthBrowserFlow(t, destination, "") })
+	}
+}
+
+func TestMofaOAuthEmailEntryTimeoutMatchesTheCurrentPage(t *testing.T) {
+	for _, phase := range []string{mofaOAuthEmailEnteredPhase, mofaOAuthVerificationRequiredPhase, mofaOAuthWaitingPhase} {
+		t.Run(phase, func(t *testing.T) { testMofaOAuthBrowserFlow(t, "", phase) })
+	}
+}
+
+func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string) {
+	t.Helper()
 	const targetID = "11223344556677889900112233445566"
 	const loginURL = "https://auth.openai.com/log-in"
 	const emailURL = loginURL + "?fixture=1"
@@ -60,6 +80,9 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	wrongTarget := make(chan struct{}, 1)
 	activated := make(chan struct{}, 3)
 	expectedPages := []string{emailURL, passwordURL, chooserURL}
+	if afterEmailEntry != "" || timeoutPhase != "" {
+		expectedPages = []string{emailURL}
+	}
 	evaluated := make(chan struct{}, len(expectedPages))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
@@ -208,6 +231,26 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 				evaluated <- struct{}{}
 				switch address {
 				case emailURL:
+					if afterEmailEntry != "" || timeoutPhase != "" {
+						respond(call, map[string]any{"result": map[string]any{"value": "email_ready"}})
+						if timeoutPhase != "" {
+							switch timeoutPhase {
+							case mofaOAuthWaitingPhase:
+								navigateFrame("root", "", "consent", consentURL)
+							case mofaOAuthVerificationRequiredPhase:
+								navigateFrame("root", "", "verification", "https://auth.openai.com/email-verification")
+							}
+							continue // Let the short parent deadline expire on this page.
+						}
+						navigateFrame("other", "root", "subframe", afterEmailEntry)
+						navigateFrame("root", "", "login", emailURL)
+						navigateWithinFrame("root", emailURL)
+						navigateFrame("root", "", "next", afterEmailEntry)
+						navigateFrame("root", "", "verification", "https://auth.openai.com/email-verification")
+						navigateFrame("root", "", "password", passwordURL)
+						pause("the-callback", "root", "correct-code")
+						continue
+					}
 					respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
 					navigateFrame("root", "", "password", passwordURL)
 					navigateFrame("root", "", "password", passwordURL)
@@ -250,7 +293,11 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	defer server.Close()
 	addr := strings.TrimPrefix(server.URL, "http://")
 	browser := mofaBrowser{address: addr, socket: "ws://" + addr + "/devtools/browser/test"}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	deadline := 5 * time.Second
+	if timeoutPhase != "" {
+		deadline = 250 * time.Millisecond
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
 	var show func(context.Context) error
 	var phases []string
@@ -260,6 +307,10 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	}, func(phase string) {
 		phases = append(phases, phase)
 		switch {
+		case len(phases) > 1 && phases[len(phases)-2] == "email_entered":
+			if got := len(activated); got != 1 {
+				t.Errorf("filled email prompt activated the owned tab %d times, want once", got)
+			}
 		case phase == "logging_in" && !checkedTarget:
 			checkedTarget = true
 			if show == nil {
@@ -281,12 +332,32 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 			}
 		}
 	})
+	if timeoutPhase != "" {
+		want := map[string]string{
+			mofaOAuthEmailEnteredPhase:         "等待确认邮箱超时，请重新导入，在 OpenAI 授权页核对邮箱后点击 Continue（继续）。",
+			mofaOAuthVerificationRequiredPhase: "等待 OpenAI 安全验证超时，请重新导入并在授权页完成验证",
+			mofaOAuthWaitingPhase:              "等待 OpenAI 授权超时，请重新发起导入",
+		}
+		if len(phases) == 0 || phases[len(phases)-1] != timeoutPhase || err == nil || err.Error() != want[timeoutPhase] {
+			t.Fatalf("deadline on %s reported phases %v and error %v", timeoutPhase, phases, err)
+		}
+		return
+	}
 	if err != nil || code != "correct-code" || state != flow.State {
 		t.Fatalf("authorization callback was not verified: %v", err)
 	}
 	wantPhases := []string{
 		"waiting_for_oauth", "logging_in", "login_required", "waiting_for_oauth",
 		"verification_required", "waiting_for_oauth", "verification_required", "waiting_for_oauth",
+	}
+	if afterEmailEntry != "" {
+		wantPhases = []string{"waiting_for_oauth", "logging_in", "email_entered"}
+		if mofaOpenAIAuthURL(afterEmailEntry) == nil {
+			wantPhases = append(wantPhases, "waiting_for_oauth")
+		} else {
+			wantPhases = append(wantPhases, "login_required")
+		}
+		wantPhases = append(wantPhases, "verification_required", "login_required")
 	}
 	if !slices.Equal(phases, wantPhases) {
 		t.Fatalf("authorization phases = %v, want %v", phases, wantPhases)
@@ -298,7 +369,7 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 		t.Error("the completed authorization tab could still be activated")
 	}
 	if got := len(activated); got != 3 {
-		t.Fatalf("the owned tab was activated %d times, want once for manual login, once on request and once for verification", got)
+		t.Fatalf("the owned tab was activated %d times, want 3", got)
 	}
 	select {
 	case <-closed:
@@ -454,9 +525,20 @@ func TestMofaOAuthIgnoresLateLoginHandoffAfterNavigation(t *testing.T) {
 	if _, err := pages.handle(navigation, false, send); err != nil {
 		t.Fatal(err)
 	}
-	lateResult := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 2, Result: map[string]any{"result": map[string]any{"value": "manual"}}}}
-	phase, err := pages.handle(lateResult, false, send)
-	if err != nil || phase != "" || !slices.Equal(sent, []string{"Page.createIsolatedWorld", "Runtime.evaluate"}) {
-		t.Fatalf("late login result after leaving the form: phase = %q, commands = %v, error = %v", phase, sent, err)
+	for _, value := range []string{"manual", "email_ready"} {
+		lateResult := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 2, Result: map[string]any{"result": map[string]any{"value": value}}}}
+		phase, err := pages.handle(lateResult, false, send)
+		if err != nil || phase != "" || !slices.Equal(sent, []string{"Page.createIsolatedWorld", "Runtime.evaluate"}) {
+			t.Fatalf("late %q result after leaving the form: phase = %q, commands = %v, error = %v", value, phase, sent, err)
+		}
+	}
+}
+
+func TestMofaOAuthEmailReadyOnPasswordPageCannotReportEmailEntered(t *testing.T) {
+	pages := mofaOAuthAccountPages{observing: true, path: "/log-in/password", phase: mofaOAuthLoggingInPhase, evaluation: 2}
+	result := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 2, Result: map[string]any{"result": map[string]any{"value": "email_ready"}}}}
+	phase, err := pages.handle(result, false, nil)
+	if err != nil || phase != mofaOAuthLoginRequiredPhase || pages.manualLogin {
+		t.Fatalf("unexpected email result on password form: phase=%q, manual=%v, err=%v", phase, pages.manualLogin, err)
 	}
 }

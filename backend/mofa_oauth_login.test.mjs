@@ -16,11 +16,15 @@ function fixture(path = '/log-in') {
     removeEventListener: type => listeners.delete(type),
   }
   window.top = window
-  const page = {location, window, listeners, passwordReads: 0, navigateOnClick: true}
+  const page = {location, window, listeners, passwordReads: 0, submissions: 0, navigateOnClick: true}
   const scope = {innerText: ''}
   const form = {
     elements: [], action: location.origin + location.pathname, method: 'post', target: '',
-    contains: node => form.elements.includes(node), closest: () => scope, checkValidity: () => true,
+    tagName: 'FORM', contains(node) {
+      if (form.elements.includes(node)) return true
+      for (; node; node = node.parentElement) if (node === form) return true
+      return false
+    }, closest: () => scope, checkValidity: () => true,
   }
   class Element {
     constructor(options) {
@@ -34,14 +38,27 @@ function fixture(path = '/log-in') {
     matches(selector) {
       return selector === ':disabled' ? this.disabled : [':autofill', 'input:autofill'].includes(selector) && this.autofilled
     }
+    get isContentEditable() {
+      if (!this.hasAttribute('contenteditable')) return !!this.parentElement?.isContentEditable
+      return this.getAttribute('contenteditable') !== 'false'
+    }
     getAttribute(key) { return this.attributes[key] ?? null }
     hasAttribute(key) { return Object.hasOwn(this.attributes, key) }
-    closest() { return null }
+    closest(selector) {
+      for (let node = this; node; node = node.parentElement) {
+        if (selector.split(',').some(part => part.toUpperCase() === node.tagName)) return node
+        if (selector.includes('a[href]') && node.tagName === 'A' && node.hasAttribute('href')) return node
+        if (node.getAttribute?.('role') && selector.includes('[role="' + node.getAttribute('role') + '"]')) return node
+        if (selector.split(',').some(part => /^\[([\w-]+)\]$/.test(part) && node.hasAttribute?.(part.slice(1, -1)))) return node
+      }
+      return null
+    }
     checkVisibility() { return !this.hidden }
     getBoundingClientRect() { return {x: this.position, y: 0, width: 41, height: 20} }
     contains(node) { return node === this }
     click() {
       this.clicks++
+      page.submissions++
       listeners.get('submit')?.({target: this.form})
       if (page.navigateOnClick) location.href = origin + (password ? '/consent' : '/log-in/password')
     }
@@ -57,6 +74,7 @@ function fixture(path = '/log-in') {
     set value(value) {
       assert.notEqual(this.type, 'password')
       this.text = value
+      this.onValue?.()
     }
     dispatchEvent(event) {
       this.events.push(event.type)
@@ -87,10 +105,11 @@ function fixture(path = '/log-in') {
       return []
     },
     elementFromPoint(x) {
+      if (page.overlay && x >= field.position && x < field.position + 41) return page.overlay
       return form.elements.find(node => !node.occluded && !node.hidden && x >= node.position && x < node.position + 41) ?? null
     },
   }
-  Object.assign(page, {field, form, button, sendCode, providers, document, scope, submit, input})
+  Object.assign(page, {field, form, button, sendCode, providers, document, scope, submit, input, Element})
   let time = 100_000
   page.run = (address = location.href) => runInNewContext(source, {
     URL, Event, InputEvent: Event, document, window, location, HTMLInputElement: Input, Date: {now: () => time},
@@ -114,6 +133,71 @@ test('submits the verified address through the email action among three identity
   filled.field.value = email.toUpperCase()
   assert.equal(await filled.run(), 'submitted')
   assert.deepEqual(filled.field.events, [])
+})
+
+function coverEmailWithLabel(page, ...tags) {
+  const label = new page.Element({tagName: 'LABEL', control: page.field, parentElement: page.form})
+  page.field.labels.push(label)
+  page.overlay = tags.reduce((parentElement, tagName) => new page.Element({tagName, parentElement}), label)
+  return label
+}
+
+test('a bound floating label leaves the verified email ready for a user click', async () => {
+  for (const [tags, moveAfterFill, existing] of [[[], false, ''], [['DIV', 'SPAN'], true, ''], [['DIV'], false, email.toUpperCase()]]) {
+    const page = fixture()
+    page.field.value = existing
+    coverEmailWithLabel(page, ...tags)
+    if (moveAfterFill) page.field.onValue = () => { page.overlay = null }
+    page.field.onEvent = () => page.button.click() // This site would submit on input.
+    assert.equal(await page.run(), 'email_ready')
+    assert.equal(page.field.value, existing || email)
+    assert.deepEqual(page.field.events, [])
+    assert.ok(page.form.elements.every(node => !node.clicks))
+    assert.equal(page.submissions, 0)
+    assert.equal(page.location.pathname, '/log-in')
+  }
+})
+
+test('a static label in a focusable main or dialog leaves Continue to the user', async () => {
+  for (const role of ['main', 'dialog']) {
+    const page = fixture()
+    page.form.parentElement = new page.Element({tagName: 'MAIN', attributes: {role, tabindex: '-1'}})
+    coverEmailWithLabel(page, 'DIV')
+    assert.equal(await page.run(), 'email_ready')
+    assert.equal(page.field.value, email)
+    assert.equal(page.button.clicks, 0)
+    assert.equal(page.submissions, 0)
+  }
+})
+
+test('unrelated or interactive overlays and changed accounts hand off without submitting', async () => {
+  for (const setup of [
+    (page, label) => { page.field.labels = [] },
+    (page, label) => { label.control = page.button },
+    (page, label) => { label.parentElement = {tagName: 'FORM'} },
+    page => { page.overlay = new page.Element({tagName: 'DIV', parentElement: page.form}) },
+    page => { page.overlay.attributes.role = 'button' },
+    (page, label) => { label.attributes.contenteditable = 'true' },
+    ...[{tagName: 'BUTTON'}, {tagName: 'A', attributes: {href: '#other'}}, {tagName: 'DIV', attributes: {role: 'button'}},
+      {tagName: 'DIV', attributes: {contenteditable: 'true'}}].map(props => (page, label) => {
+      label.parentElement = new page.Element({...props, parentElement: page.form})
+    }),
+    page => { page.overlay.attributes.tabindex = '0' },
+    page => { page.field.value = 'other@example.test' },
+    page => { page.button.occluded = true },
+    page => { page.button.disabled = true },
+    ...['A', 'BUTTON', 'INPUT', 'IFRAME'].map(tag => page => { page.overlay.parentElement.tagName = tag }),
+  ]) {
+    const page = fixture()
+    const label = coverEmailWithLabel(page, 'DIV', 'SPAN')
+    setup(page, label)
+    const before = page.field.value
+    assert.equal(await page.run(), 'manual')
+    assert.equal(page.field.value, before)
+    assert.deepEqual(page.field.events, [])
+    assert.ok(page.form.elements.every(node => !node.clicks))
+    assert.equal(page.submissions, 0)
+  }
 })
 
 test('leaves unrelated, ambiguous, obstructed and verification forms for the user', async () => {
