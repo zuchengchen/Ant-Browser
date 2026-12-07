@@ -246,8 +246,11 @@ func (a *App) updateKeyPouchBoundProfileLocked(ctx context.Context, site string,
 		if bound.ProfileName == keyPouchTemplate || previousEmail == c.Email {
 			return nil, "profile_conflict"
 		}
+		// A handoff rollback can also run inside BeforeCommit. Snapshot the
+		// selection before SQLite reserves its sole connection.
+		paths := m.ProfileExtensionLoadPaths(current)
 		rename = &browser.BoundProfileRename{From: bound.ProfileName, To: c.Email, BeforeCommit: func() error {
-			restore, retireErr = a.retireRenamedKeyPouchCredentialLocked(ctx, current, site, c)
+			restore, retireErr = a.retireKeyPouchCredentialsLocked(ctx, current, site, c, paths)
 			return retireErr
 		}}
 	}

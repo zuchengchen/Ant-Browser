@@ -4,7 +4,10 @@ import test from 'node:test'
 import { extractVerificationCode } from './builtinassets/chatgpt-rebind/inbox.js'
 import { authenticatorCode } from './builtinassets/chatgpt-rebind/totp.js'
 import { logoutOtherSessions, signInAppCount } from './builtinassets/chatgpt-rebind/pages.js'
-import { normalizeRebindMailbox } from './builtinassets/chatgpt-rebind/stage.js'
+import {
+  clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
+} from './builtinassets/chatgpt-rebind/stage.js'
+import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
@@ -13,8 +16,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.1.js')
-  assert.equal(manifest.version, '1.0.2')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.3.js')
+  assert.equal(manifest.version, '1.0.6')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
@@ -31,7 +34,160 @@ test('rebind mailbox requires an Outlook address and keeps the inbox URL', () =>
     gptEmail: 'gpt@icloud.example.test',
     gptPassword: 'secret',
     totpSecret: 'ABCD',
+    site: '',
+    recordId: 0,
+    accountName: '',
   })
+})
+
+const panelURL = 'chrome-extension://fixture/panel.html'
+const flushEvents = () => new Promise(resolve => setImmediate(resolve))
+
+test('open panel follows the current address; session changes never start a stale toolbar request', async t => {
+  const elements = new Map()
+  const fakeDocument = {
+    getElementById(id) {
+      if (!elements.has(id)) elements.set(id, { addEventListener() {}, replaceChildren() {} })
+      return elements.get(id)
+    },
+    createElement: () => ({ dataset: {} }),
+  }
+  const oldEmail = 'previous@outlook.example'
+  const email = 'current@outlook.example'
+  const stored = {
+    [rebindStatusKey]: { mailbox: { outlookEmail: oldEmail }, status: { step: 'verify', message: '旧进度' } },
+  }
+  let notify
+  const messages = []
+  const writes = []
+  const location = new URL(panelURL + '#run')
+  const fixture = {
+    document: fakeDocument,
+    location,
+    history: { replaceState(_state, _unused, url) { location.href = url } },
+    window: { addEventListener() {} },
+    chrome: {
+      storage: { session: {
+        get: async () => ({ ...stored }),
+        set: async values => {
+          writes.push(values)
+          Object.assign(stored, values)
+          notify(Object.fromEntries(Object.entries(values).map(([key, newValue]) => [key, { newValue }])))
+        },
+        onChanged: { addListener(callback) { notify = callback } },
+        remove: async keys => { for (const key of keys) delete stored[key] },
+      } },
+      runtime: {
+        id: 'fixture',
+        getURL: path => 'chrome-extension://fixture/' + path,
+        sendMessage: async message => { messages.push(message) },
+      },
+    },
+  }
+  fixture.window.top = fixture.window
+  Object.assign(globalThis, fixture)
+  t.after(() => { for (const key of Object.keys(fixture)) delete globalThis[key] })
+  await import('./builtinassets/chatgpt-rebind/panel.js')
+  await flushEvents()
+
+  const mailbox = elements.get('mailbox')
+  const start = elements.get('start')
+  const manual = elements.get('account-settings')
+  const status = elements.get('status')
+  assert.equal(mailbox.textContent, '未同步 Outlook 邮箱')
+  assert.match(status.textContent, /KeyPouch.*「创建并打开」/)
+  assert.equal(start.hidden, true)
+  assert.equal(manual.hidden, true)
+  assert.equal(location.hash, '')
+
+  location.hash = '#run'
+  stored[rebindOutlookEmailKey] = email
+  notify({ [rebindOutlookEmailKey]: { newValue: email } })
+  await flushEvents()
+  assert.equal(mailbox.textContent, 'Outlook 邮箱 ' + email)
+  assert.equal(start.hidden, true)
+  assert.equal(start.disabled, true)
+  assert.equal(manual.hidden, false)
+  assert.match(status.textContent, /手动换绑/)
+  const panelHTML = await readFile(new URL('panel.html', assets), 'utf8')
+  assert.match(panelHTML, /<a [^>]*href="https:\/\/chatgpt\.com\/settings\/account"[^>]*>打开 ChatGPT 账号设置<\/a>/)
+
+  for (const address of [oldEmail, email.toUpperCase()]) {
+    stored[rebindKey] = { outlookEmail: address }
+    notify({ [rebindKey]: { newValue: stored[rebindKey] } })
+    await flushEvents()
+    assert.equal(start.hidden, address === oldEmail)
+    assert.equal(manual.hidden, address === email.toUpperCase())
+    assert.doesNotMatch(status.textContent, /旧进度/)
+  }
+  stored[rebindStatusKey] = { outlookEmail: email, status: { step: 'verify', message: '当前进度' } }
+  notify({ [rebindStatusKey]: { newValue: stored[rebindStatusKey] } })
+  await flushEvents()
+  assert.equal(status.textContent, '当前进度')
+  assert.deepEqual(messages, [])
+
+  assert.equal(await stageChatGPTRebindOutlookEmail('invalid'), false)
+  location.pathname = '/panel.html.bak'
+  assert.equal(await stageChatGPTRebindOutlookEmail(email), false)
+  location.href = panelURL
+  fixture.window.top = {}
+  assert.equal(await stageChatGPTRebindOutlookEmail(email), false)
+  fixture.window.top = fixture.window
+  assert.ok(await stageChatGPTRebindOutlookEmail('  ' + email + '  '))
+  const displayOnly = { [rebindOutlookEmailKey]: email, [rebindKey]: null, [rebindStatusKey]: null }
+  assert.deepEqual(writes, [displayOnly])
+  assert.deepEqual(stored, displayOnly)
+  await flushEvents()
+  assert.equal(mailbox.textContent, 'Outlook 邮箱 ' + email)
+  assert.equal(start.hidden, true)
+  assert.equal(manual.hidden, false)
+  assert.match(status.textContent, /手动换绑/)
+  assert.deepEqual(messages, [])
+
+  assert.ok(await clearChatGPTRebind())
+  assert.deepEqual(stored, {})
+  notify({ [rebindOutlookEmailKey]: { oldValue: email } })
+  await flushEvents()
+  assert.equal(mailbox.textContent, '未同步 Outlook 邮箱')
+  assert.equal(manual.hidden, true)
+  assert.equal(start.hidden, true)
+})
+
+test('toolbar click can be claimed once only when its mailbox was already prepared', async () => {
+  const email = 'current@outlook.example'
+  const stored = { [rebindOutlookEmailKey]: email }
+  let click, receive, openedURL
+  const runtime = {
+    id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page,
+    onMessage: { addListener(callback) { receive = callback } },
+  }
+  registerChatGPTRebindWorker({
+    runtime,
+    action: { onClicked: { addListener(callback) { click = callback } } },
+    storage: { session: { get: async () => ({ ...stored }) } },
+    tabs: { query: async () => [], create: async ({ url }) => { openedURL = new URL(url) } },
+  })
+  click({ windowId: 7, incognito: false })
+  await flushEvents()
+  assert.equal(openedURL.href, panelURL)
+
+  // Older prepared profiles have only the original session key.
+  delete stored[rebindOutlookEmailKey]
+  stored[rebindKey] = { outlookEmail: email }
+  click({ windowId: 7, incognito: false })
+  await flushEvents()
+  assert.match(openedURL.hash, /^#run=.+/)
+  const token = openedURL.hash.slice('#run='.length)
+  const message = { type: 'chatgpt-rebind-claim-click', token }
+  function claim(windowId, claimMessage = message) {
+    let reply
+    receive(claimMessage, { id: runtime.id, frameId: 0, url: panelURL, tab: { windowId } }, answer => { reply = answer })
+    return reply
+  }
+  assert.equal(claim(8), undefined)
+  assert.equal(claim(7, { ...message, token: 'previous-session' }), undefined)
+  assert.equal(claim(7), email)
+  assert.equal(claim(7), undefined)
 })
 
 test('authenticator codes are six digits', async () => {

@@ -74,7 +74,7 @@ func (a *App) withOutlookHandoffLocked(ctx context.Context, p *BrowserProfile, p
 		return errOutlookTarget
 	}
 	profileDir := a.browserMgr.ResolveUserDataDir(p)
-	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, func(page gptSessionCall, objectID, root string) error {
+	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, nil, func(page gptSessionCall, objectID, root string) error {
 		if root != "chrome-extension://"+browser.OutlookLoginExtensionID+"/" {
 			return errOutlookTarget
 		}
@@ -105,9 +105,9 @@ func (a *App) publishOutlookCredentialLocked(ctx context.Context, p *BrowserProf
 	if c != nil && (p == nil || c.RecordEmail != p.ProfileName || c.Validate() != nil) {
 		return errOutlookCredential
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	outlookCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	err := a.withOutlookHandoffLocked(ctx, p, paths, c == nil, func(page gptSessionCall, objectID, profileDir, dir string) error {
+	err := a.withOutlookHandoffLocked(outlookCtx, p, paths, c == nil, func(page gptSessionCall, objectID, profileDir, dir string) error {
 		if c != nil {
 			return stageOutlookCredential(page, objectID, profileDir, dir, c)
 		}
@@ -119,13 +119,18 @@ func (a *App) publishOutlookCredentialLocked(ctx context.Context, p *BrowserProf
 	if err != nil {
 		return err
 	}
+	if c == nil {
+		if err := a.clearChatGPTRebindMailboxLocked(ctx, p); err != nil {
+			// The Outlook slot was already removed. Keep the marker for a
+			// retry, and let a failed rename restore its original assignment.
+			return errors.Join(errOutlookSession, err)
+		}
+		return forgetOutlookSessionExtension(a.browserMgr.ResolveUserDataDir(p))
+	}
 	if rebindErr := a.publishChatGPTRebindLocked(ctx, p, paths, c); rebindErr != nil {
 		logger.New("KeyPouch").Warn("换绑 Outlook 凭据未写入扩展", logger.F("error", rebindErr.Error()))
 	}
-	if c != nil {
-		return nil
-	}
-	return forgetOutlookSessionExtension(a.browserMgr.ResolveUserDataDir(p))
+	return nil
 }
 
 func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouch.Device, path, site string, claim keyPouchOpenClaim, id string) error {
@@ -136,9 +141,11 @@ func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouc
 	if p == nil || p.ProfileId != id || !p.Running || p.ProfileName != claim.Email {
 		return errOutlookTarget
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	paths := m.ProfileExtensionLoadPaths(p)
+	outlookCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return a.withOutlookHandoffLocked(ctx, p, m.ProfileExtensionLoadPaths(p), false, func(page gptSessionCall, objectID, profileDir, dir string) error {
+	var email string
+	err := a.withOutlookHandoffLocked(outlookCtx, p, paths, false, func(page gptSessionCall, objectID, profileDir, dir string) error {
 		const ready = `async function () {
 			const {waitForOutlookLoginWorker} = await import(chrome.runtime.getURL('login.js'))
 			return await waitForOutlookLoginWorker() === true
@@ -153,7 +160,7 @@ func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouc
 			Password     string `json:"password"`
 			EmailCodeURL string `json:"email_code_url"`
 		}
-		if err := device.Post(ctx, path+"outlook-credentials", input, &response); err != nil {
+		if err := device.Post(outlookCtx, path+"outlook-credentials", input, &response); err != nil {
 			return errOutlookCredentialRequest
 		}
 		c := keypouch.LocalOutlookCredential{
@@ -166,14 +173,40 @@ func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouc
 		if err := keypouch.SaveLocalOutlookCredential(a.appRoot, id, c); err != nil {
 			return errOutlookVault
 		}
-		return stageOutlookCredential(page, objectID, profileDir, dir, &c)
+		if err := stageOutlookCredential(page, objectID, profileDir, dir, &c); err != nil {
+			return err
+		}
+		email = c.Email
+		return nil
 	})
+	if err != nil {
+		return err
+	}
+	err = a.publishChatGPTRebindOutlookEmailLocked(ctx, p, paths, email, false)
+	a.reportOutlookPanelSyncLocked(p, err)
+	return nil
+}
+
+func (a *App) reportOutlookPanelSyncLocked(p *BrowserProfile, err error) {
+	const warning = "Outlook 邮箱已同步到本机，未能更新「换绑 Outlook」面板的邮箱显示"
+	parts := strings.Split(p.RuntimeWarning, "；")
+	index := slices.Index(parts, warning)
+	if err != nil {
+		logger.New("KeyPouch").Warn(warning, logger.F("profile_id", p.ProfileId), logger.F("error", err.Error()))
+		if index < 0 {
+			a.appendProfileRuntimeWarningLocked(p.ProfileId, p, warning)
+			a.emitBrowserInstanceUpdated(p)
+		}
+	} else if index >= 0 {
+		p.RuntimeWarning = strings.Join(slices.Delete(parts, index, index+1), "；")
+		a.emitBrowserInstanceUpdated(p)
+	}
 }
 
 // Called under the manager lock before renaming or refreshing a bound record.
 // Retire the live slot first so a retained Chromium cannot use a removed
 // assignment. A failed database rename can restore the preceding snapshot.
-func (a *App) retireKeyPouchOutlookLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim, refresh bool) (func() error, error) {
+func (a *App) retireKeyPouchOutlookLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim, paths []string) (func() error, error) {
 	old, err := keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
 	if err != nil {
 		return nil, err
@@ -182,7 +215,7 @@ func (a *App) retireKeyPouchOutlookLocked(ctx context.Context, p *BrowserProfile
 		if old.Site != site || old.RecordID != claim.RecordID {
 			return nil, errOutlookTarget
 		}
-		if old.RecordEmail == claim.Email && !refresh {
+		if old.RecordEmail == claim.Email && claim.outlookSync() == nil {
 			return nil, nil
 		}
 	}
@@ -194,8 +227,12 @@ func (a *App) retireKeyPouchOutlookLocked(ctx context.Context, p *BrowserProfile
 	if !a.uniqueGPTProfileDirLocked(p) {
 		return nil, errOutlookTarget
 	}
+	port, err := a.keyPouchCredentialSessionPortLocked(ctx, p, dir, errOutlookSessionRecovery)
+	if err != nil {
+		return nil, err
+	}
 	candidate := *p
-	candidate.DebugPort = 0
+	candidate.DebugPort = port
 	restore := func() error {
 		if err := keypouch.SaveLocalOutlookCredential(a.appRoot, p.ProfileId, *old); err != nil {
 			return err
@@ -203,33 +240,45 @@ func (a *App) retireKeyPouchOutlookLocked(ctx context.Context, p *BrowserProfile
 		if candidate.DebugPort == 0 || candidate.ProfileName != old.RecordEmail {
 			return nil
 		}
-		return a.publishOutlookCredentialLocked(context.WithoutCancel(ctx), &candidate, []string{extension}, old)
+		restoreCtx := context.WithoutCancel(ctx)
+		if extension != "" {
+			if err := a.publishOutlookCredentialLocked(restoreCtx, &candidate, []string{extension}, old); err != nil {
+				return err
+			}
+		}
+		err := a.publishChatGPTRebindOutlookEmailLocked(restoreCtx, &candidate, paths, old.Email, true)
+		a.reportOutlookPanelSyncLocked(p, err)
+		return err
 	}
-	if extension != "" {
-		port, err := a.keyPouchCredentialSessionPortLocked(ctx, p, dir, errOutlookSessionRecovery)
+	if port != 0 {
+		if extension == "" {
+			// Older launches could populate the rebind panel with only its
+			// own extension selected, leaving no Outlook login marker.
+			err = a.clearChatGPTRebindMailboxLocked(ctx, &candidate)
+		} else {
+			err = a.publishOutlookCredentialLocked(ctx, &candidate, []string{extension}, nil)
+		}
 		if err != nil {
+			// The key may already be gone even though the storage reply or
+			// marker unlink failed. A failed rename keeps the old account.
+			var markerErr *os.PathError
+			if old != nil && old.RecordEmail != claim.Email && (errors.Is(err, errOutlookSession) || errors.As(err, &markerErr)) {
+				err = errors.Join(err, restore())
+			}
 			return nil, err
 		}
-		candidate.DebugPort = port
-		if port != 0 {
-			if err := a.publishOutlookCredentialLocked(ctx, &candidate, []string{extension}, nil); err != nil {
-				// The key may already be gone even though the storage reply or
-				// marker unlink failed. A failed rename keeps the old account.
-				var markerErr *os.PathError
-				if old != nil && old.RecordEmail != claim.Email && (errors.Is(err, errOutlookSession) || errors.As(err, &markerErr)) {
-					err = errors.Join(err, restore())
-				}
-				return nil, err
-			}
-		} else if err := forgetOutlookSessionExtension(dir); err != nil {
+	} else if extension != "" {
+		if err := forgetOutlookSessionExtension(dir); err != nil {
 			return nil, err
 		}
 	}
 	if old == nil {
+		a.reportOutlookPanelSyncLocked(p, nil)
 		return nil, nil
 	}
 	if err := keypouch.RemoveLocalOutlookCredential(a.appRoot, p.ProfileId); err != nil {
 		return nil, errors.Join(err, restore())
 	}
+	a.reportOutlookPanelSyncLocked(p, nil)
 	return restore, nil
 }

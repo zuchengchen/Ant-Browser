@@ -231,18 +231,27 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 		recordID     = 42
 		recordEmail  = "record@example.test"
 		outlookEmail = "mailbox@outlook.example.test"
+		refreshEmail = "replacement@outlook.example.test"
 		password     = "  synthetic----pass  "
 		emailCodeURL = "https://mail.example.test/detail?email=mailbox@outlook.example.test"
 		otherID      = "abcdefabcdefabcdefabcdefabcdefab"
+		otherWarning = "existing instance warning"
 	)
 	for _, tc := range []struct {
 		name                        string
 		bad                         string
+		rebind                      string
 		autoNextEmail               string
 		readiness, requests, stages int32
 	}{
-		{name: "new server", autoNextEmail: "binginingbot3@gmail.com", readiness: 1, requests: 1, stages: 1},
+		{name: "new server", autoNextEmail: "owner@example.test", readiness: 1, requests: 1, stages: 1},
 		{name: "older server with credential flags", bad: "legacy", readiness: 1, requests: 1, stages: 1},
+		{name: "rebind extension excluded by profile", rebind: "disabled", readiness: 1, requests: 1, stages: 1},
+		{name: "rebind extension not loaded", rebind: "unloaded", readiness: 1, requests: 1, stages: 1},
+		{name: "wrong rebind extension identity", rebind: "identity", readiness: 1, requests: 1, stages: 1},
+		{name: "wrong rebind extension directory", rebind: "directory", readiness: 1, requests: 1, stages: 1},
+		{name: "modified rebind extension files", rebind: "files", readiness: 1, requests: 1, stages: 1},
+		{name: "rebind display storage unavailable", rebind: "storage", readiness: 1, requests: 1, stages: 1},
 		{name: "wrong live profile", bad: "profile"},
 		{name: "wrong live extension directory", bad: "directory"},
 		{name: "wrong runtime extension identity", bad: "identity"},
@@ -269,12 +278,26 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			}
 			profile := m.Profiles["target"]
 			profile.ProfileName = recordEmail
+			if tc.rebind == "unloaded" {
+				profile.RuntimeWarning = otherWarning
+			}
 			if err := m.ProfileDAO.Upsert(profile); err != nil {
 				t.Fatal(err)
 			}
 			dir := app.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
+			rebindDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.ChatGPTRebindExtensionID))
+			if tc.rebind == "disabled" {
+				if _, err := m.ExtensionDAO.SetProfileSettings(profile.ProfileId, []string{browser.OutlookLoginExtensionID}, true); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if tc.bad == "files" {
 				if err := os.WriteFile(filepath.Join(dir, "toolbar.js"), []byte("// modified"), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.rebind == "files" {
+				if err := os.WriteFile(filepath.Join(rebindDir, "panel.js"), []byte("// modified"), 0600); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -287,19 +310,42 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 				extensionID = otherID
 			}
 			handoffPage := "chrome-extension://" + extensionID + "/handoff.html"
-			var verified, workerReady atomic.Bool
+			rebindID := browser.ChatGPTRebindExtensionID
+			if tc.rebind == "identity" {
+				rebindID = otherID
+			}
+			rebindPage := "chrome-extension://" + rebindID + "/handoff.html"
+			gpt := testLocalGPTCredential()
+			var workerReady atomic.Bool
 			var readiness, requests, stages, clears atomic.Int32
+			var displayWrites, displayClears atomic.Int32
+			var refuseDisplayClear atomic.Bool
+			var assignedEmail, displayedEmail atomic.Value
+			assignedEmail.Store(outlookEmail)
+			displayedEmail.Store("")
 			var replay, unassigned, unavailable atomic.Bool
 			debug := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/json/list":
-					_, _ = w.Write([]byte(`[{"type":"page","id":"existing-tab"}]`))
+					tabs := []map[string]string{{"type": "page", "id": "existing-tab"}}
+					if tc.rebind == "identity" || tc.rebind == "directory" {
+						tabs = append(tabs, map[string]string{
+							"type": "page", "id": "unverified-panel",
+							"url":                  "chrome-extension://" + browser.ChatGPTRebindExtensionID + "/panel.html",
+							"webSocketDebuggerUrl": "ws://" + r.Host + "/devtools/page/unverified-panel",
+						})
+					}
+					_ = json.NewEncoder(w).Encode(tabs)
 					return
 				case "/json/activate/existing-tab":
 					w.WriteHeader(http.StatusOK)
 					return
 				case "/json/version":
 					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws://" + r.Host + "/devtools/browser/test"})
+					return
+				case "/devtools/page/unverified-panel":
+					t.Error("selected a rebind panel by URL after its extension failed verification")
+					http.NotFound(w, r)
 					return
 				}
 				upgrader := websocket.Upgrader{}
@@ -309,6 +355,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 					return
 				}
 				defer conn.Close()
+				var currentPage, verifiedStorage string
 				for {
 					var req cdpMessage
 					if conn.ReadJSON(&req) != nil {
@@ -330,9 +377,19 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 						if tc.bad == "directory" {
 							loadedDir = filepath.Join(dir, "different")
 						}
-						result["extensions"] = []map[string]any{{"id": extensionID, "path": loadedDir}}
+						extensions := []map[string]any{{"id": extensionID, "path": loadedDir}}
+						if tc.rebind != "unloaded" {
+							loadedRebindDir := rebindDir
+							if tc.rebind == "directory" {
+								loadedRebindDir = filepath.Join(rebindDir, "different")
+							}
+							extensions = append(extensions, map[string]any{"id": rebindID, "path": loadedRebindDir})
+						}
+						result["extensions"] = extensions
 					case "Page.navigate":
-						if req.Params["url"] != handoffPage {
+						currentPage, _ = req.Params["url"].(string)
+						verifiedStorage = ""
+						if currentPage != handoffPage && currentPage != rebindPage {
 							t.Error("unexpected handoff page")
 						}
 					case "Runtime.evaluate":
@@ -343,16 +400,46 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 								current = filepath.Join(profileDir, "different")
 							}
 							result["result"] = map[string]any{"value": filepath.Join(current, "Default")}
-						} else if strings.Contains(expression, handoffPage) && strings.Contains(expression, "chrome.storage?.session") {
-							verified.Store(true)
-							result["result"] = map[string]any{"objectId": "outlook-extension-session"}
+						} else if currentPage != "" && strings.Contains(expression, currentPage) && strings.Contains(expression, "chrome.storage?.session") {
+							verifiedStorage = currentPage + "#session"
+							result["result"] = map[string]any{"objectId": verifiedStorage}
 						} else {
 							t.Error("missing verification of the extension document")
 						}
 					case "Runtime.callFunctionOn":
 						source, _ := req.Params["functionDeclaration"].(string)
-						if r.URL.Path != "/devtools/page/handoff-tab" || !verified.Load() || req.Params["objectId"] != "outlook-extension-session" {
+						if r.URL.Path != "/devtools/page/handoff-tab" || verifiedStorage == "" || req.Params["objectId"] != verifiedStorage {
 							t.Error("handoff used the wrong extension object")
+						}
+						if currentPage == rebindPage {
+							for _, secret := range []string{password, gpt.Password, gpt.TOTPSecret, emailCodeURL} {
+								if strings.Contains(source, secret) {
+									t.Error("display command contains private credential data")
+								}
+							}
+							switch {
+							case strings.Contains(source, "clearChatGPTRebind()"):
+								if !reflect.DeepEqual(req.Params["arguments"], []any{}) {
+									t.Error("clearing a mailbox should not pass credentials")
+								}
+								if refuseDisplayClear.Load() {
+									break
+								}
+								displayClears.Add(1)
+								displayedEmail.Store("")
+							case strings.Contains(source, "stageChatGPTRebindOutlookEmail(email)"):
+								if !reflect.DeepEqual(req.Params["arguments"], []any{map[string]any{"value": assignedEmail.Load()}}) {
+									t.Error("display handoff must contain only the assigned Outlook email")
+								}
+								if tc.rebind != "storage" {
+									displayWrites.Add(1)
+									displayedEmail.Store(assignedEmail.Load())
+								}
+							default:
+								t.Error("unexpected command in the rebind extension")
+							}
+							result["result"] = map[string]any{"value": tc.rebind != "storage" && !refuseDisplayClear.Load()}
+							break
 						}
 						if strings.Contains(source, "waitForOutlookLoginWorker()") {
 							readiness.Add(1)
@@ -375,7 +462,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 						}
 						stages.Add(1)
 						args := []any{
-							map[string]any{"value": outlookEmail}, map[string]any{"value": password},
+							map[string]any{"value": assignedEmail.Load()}, map[string]any{"value": password},
 							map[string]any{"value": tc.autoNextEmail}, map[string]any{"value": emailCodeURL},
 						}
 						if !workerReady.Load() || !strings.Contains(source, "stageOutlookLogin(email, password, autoNextEmail, emailCodeURL)") ||
@@ -444,7 +531,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 						responsePassword = ""
 					}
 					_ = json.NewEncoder(w).Encode(map[string]any{
-						"record_id": responseRecord, "outlook_email": outlookEmail, "password": responsePassword,
+						"record_id": responseRecord, "outlook_email": assignedEmail.Load(), "password": responsePassword,
 						"email_code_url": emailCodeURL,
 					})
 				case route + "complete", route + "fail":
@@ -482,6 +569,12 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if err := links.Bind(recordID, profile.ProfileId); err != nil {
 				t.Fatal(err)
 			}
+			if tc.name == "new server" {
+				gpt.Site, gpt.RecordID, gpt.Email = site.URL, recordID, recordEmail
+				if err := app.saveLocalGPTCredential(profile.ProfileId, gpt); err != nil {
+					t.Fatal(err)
+				}
+			}
 			if err := app.openKeyPouchRecord(context.Background(), site.URL, "create-open", ticket, func(int) bool { return true }); err != nil {
 				t.Fatal(err)
 			}
@@ -495,6 +588,22 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if got := <-reports; got != want || readiness.Load() != tc.readiness || requests.Load() != tc.requests || stages.Load() != tc.stages {
 				t.Fatalf("got receipt %q, %d readiness checks, %d credential requests and %d staging commands", got, readiness.Load(), requests.Load(), stages.Load())
 			}
+			checkDisplay := func(email string, writes, clears int32) {
+				t.Helper()
+				if displayedEmail.Load() != email || displayWrites.Load() != writes || displayClears.Load() != clears {
+					t.Fatalf("displayed email = %q, writes = %d, clears = %d; want %q, %d, %d",
+						displayedEmail.Load(), displayWrites.Load(), displayClears.Load(), email, writes, clears)
+				}
+			}
+			if want == "opened" && tc.rebind == "" {
+				checkDisplay(outlookEmail, 1, 0)
+			} else {
+				checkDisplay("", 0, 0)
+			}
+			wantWarning := tc.rebind != "" && tc.rebind != "disabled"
+			if strings.Contains(profile.RuntimeWarning, "换绑 Outlook") != wantWarning {
+				t.Fatalf("unexpected runtime warning %q", profile.RuntimeWarning)
+			}
 			stored, err := keypouch.ReadLocalOutlookCredential(app.appRoot, profile.ProfileId)
 			if err != nil {
 				t.Fatal(err)
@@ -502,10 +611,10 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if tc.stages == 0 && stored != nil || tc.stages == 1 && (stored == nil || stored.Password != password || stored.Email != outlookEmail || stored.EmailCodeURL != emailCodeURL || stored.RecordEmail != recordEmail || stored.Site != site.URL || stored.RecordID != recordID) {
 				t.Fatal("unexpected Outlook vault snapshot after handoff")
 			}
-			if tc.name != "new server" {
+			if tc.name != "new server" && tc.rebind != "unloaded" {
 				return
 			}
-			openAgain := func(expectedReceipt string, hasSnapshot bool) {
+			openAgain := func(expectedReceipt string, expectedEmail string) {
 				t.Helper()
 				if err := app.openKeyPouchRecord(context.Background(), site.URL, "create-open", ticket, func(int) bool { return true }); err != nil {
 					t.Fatal(err)
@@ -514,28 +623,66 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 					t.Fatal("unexpected open receipt")
 				}
 				c, err := keypouch.ReadLocalOutlookCredential(app.appRoot, profile.ProfileId)
-				if err != nil || (c != nil) != hasSnapshot {
+				if err != nil || (c != nil) != (expectedEmail != "") || c != nil && c.Email != expectedEmail {
 					t.Fatal("unexpected saved assignment")
 				}
 			}
+			if tc.rebind == "unloaded" {
+				unassigned.Store(true)
+				openAgain("opened", "")
+				checkDisplay("", 0, 0)
+				if profile.RuntimeWarning != otherWarning {
+					t.Fatalf("unexpected warning after removing the assigned mailbox: %q", profile.RuntimeWarning)
+				}
+				return
+			}
 			replay.Store(true)
-			openAgain("opened", true)
+			openAgain("opened", outlookEmail)
+			checkDisplay(outlookEmail, 1, 0)
 			if clears.Load() != 0 || requests.Load() != 1 || stages.Load() != 1 {
 				t.Fatal("a completed ticket replay changed the saved assignment")
 			}
 			replay.Store(false)
+			assignedEmail.Store(refreshEmail)
+			openAgain("opened", refreshEmail)
+			checkDisplay(refreshEmail, 2, 1)
+			if clears.Load() != 1 || requests.Load() != 2 || stages.Load() != 2 {
+				t.Fatal("a fresh signed assignment must replace the previous mailbox")
+			}
+			// Chromium still has the rebind extension loaded after the user changes this profile's next-launch settings.
+			if _, err := m.ExtensionDAO.SetProfileSettings(profile.ProfileId, []string{browser.OutlookLoginExtensionID}, true); err != nil {
+				t.Fatal(err)
+			}
 			unassigned.Store(true)
-			openAgain("opened", false)
-			if clears.Load() != 1 || requests.Load() != 1 || stages.Load() != 1 {
-				t.Fatal("unassigning the mailbox must clear only the previous staging slot")
+			openAgain("opened", "")
+			checkDisplay("", 2, 2)
+			if clears.Load() != 2 || requests.Load() != 2 || stages.Load() != 2 {
+				t.Fatal("unassigning the mailbox must clear both extensions without requesting credentials")
+			}
+			if _, err := m.ExtensionDAO.SetProfileSettings(profile.ProfileId, nil, false); err != nil {
+				t.Fatal(err)
 			}
 			unassigned.Store(false)
-			openAgain("opened", true)
+			openAgain("opened", refreshEmail)
+			checkDisplay(refreshEmail, 3, 2)
 			unavailable.Store(true)
-			openAgain("outlook_login_failed", false)
-			if clears.Load() != 2 || requests.Load() != 3 || stages.Load() != 2 {
+			openAgain("outlook_login_failed", "")
+			checkDisplay("", 3, 3)
+			if clears.Load() != 3 || requests.Load() != 4 || stages.Load() != 3 {
 				t.Fatal("a failed fresh delivery left the previous credentials available")
 			}
+			unavailable.Store(false)
+			openAgain("opened", refreshEmail)
+			refuseDisplayClear.Store(true)
+			assignedEmail.Store(outlookEmail)
+			openAgain("storage_error", refreshEmail)
+			checkDisplay(refreshEmail, 4, 3)
+			if requests.Load() != 5 || stages.Load() != 4 {
+				t.Fatal("requested a replacement before retiring the previous display")
+			}
+			refuseDisplayClear.Store(false)
+			openAgain("opened", outlookEmail)
+			checkDisplay(outlookEmail, 5, 4)
 		})
 	}
 }

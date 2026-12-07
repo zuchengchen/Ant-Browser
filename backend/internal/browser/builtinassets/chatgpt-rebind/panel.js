@@ -1,20 +1,23 @@
-import { readChatGPTRebind } from './stage.js'
+import {
+  readChatGPTRebind, rebindKey, rebindMailboxView, rebindOutlookEmailKey, rebindStatusKey, sameEmailAddress,
+} from './stage.js'
 import { runChatGPTRebind, steps } from './run.js'
 
 const mailboxLabel = document.getElementById('mailbox')
 const stepsList = document.getElementById('steps')
 const status = document.getElementById('status')
 const start = document.getElementById('start')
+const accountSettings = document.getElementById('account-settings')
 const showChatGPT = document.getElementById('show-chatgpt')
 let running = false
+let displayed = { outlookEmail: '', mailbox: null }
+let readNumber = 0
 
-function render(payload) {
-  const mailbox = payload?.mailbox
-  const current = payload?.status || {}
-  mailboxLabel.textContent = mailbox?.outlookEmail
-    ? `Outlook 邮箱 ${mailbox.outlookEmail}${mailbox.emailCodeURL ? '' : '（无接码地址）'}`
+function render(view, current = {}, items = []) {
+  displayed = view
+  mailboxLabel.textContent = view.outlookEmail
+    ? `Outlook 邮箱 ${view.outlookEmail}${view.mailbox && !view.mailbox.emailCodeURL ? '（无接码地址）' : ''}`
     : '未同步 Outlook 邮箱'
-  const items = payload?.steps || []
   stepsList.replaceChildren(...items.map(([id, label]) => {
     const item = document.createElement('li')
     item.textContent = label
@@ -24,50 +27,68 @@ function render(payload) {
     item.dataset.state = current.step === 'error' && id === current.step ? 'active' : index < currentIndex ? 'done' : index === currentIndex ? 'active' : ''
     return item
   }))
-  status.textContent = current.message || '请点击「开始换绑」，或使用工具栏中的「换绑 Outlook」图标。'
-  start.hidden = running || ['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'sync'].includes(current.step)
-  start.disabled = running || !mailbox?.outlookEmail
-  showChatGPT.hidden = !['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'sync', 'error'].includes(current.step)
+  if (!view.outlookEmail) {
+    status.textContent = '请在 KeyPouch 的对应记录中点击「创建并打开」，同步此实例的 Outlook 邮箱。'
+  } else if (!view.mailbox) {
+    status.textContent = '请在 ChatGPT 账号设置中手动换绑到上面的 Outlook 邮箱。'
+  } else {
+    status.textContent = current.message || '请点击「开始换绑」，或使用工具栏中的「换绑 Outlook」图标。'
+  }
+  const activeStep = ['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'sync'].includes(current.step)
+  start.hidden = !view.mailbox || running || activeStep
+  start.disabled = !view.mailbox || running
+  accountSettings.hidden = !view.outlookEmail || Boolean(view.mailbox)
+  showChatGPT.hidden = !view.mailbox || (!activeStep && current.step !== 'error')
 }
 
-chrome.runtime.onMessage.addListener(message => {
-  if (message?.type === 'chatgpt-rebind-status') render(message)
-  if (message?.type === 'chatgpt-rebind-start') void begin()
-})
-
 async function loadMailboxView() {
-  const stored = await chrome.storage.session.get(['antChatGPTRebindStatus', 'antChatGPTRebind'])
-  const mailbox = stored.antChatGPTRebind || stored.antChatGPTRebindStatus?.mailbox
-  const payload = stored.antChatGPTRebindStatus || {}
-  payload.mailbox = mailbox
-  if (mailbox && (!payload.status || /尚未同步 Outlook 邮箱/.test(payload.status.message || ''))) {
-    payload.status = {}
-    await chrome.storage.session.remove('antChatGPTRebindStatus').catch(() => {})
+  const number = ++readNumber
+  const stored = await chrome.storage.session.get([rebindKey, rebindOutlookEmailKey, rebindStatusKey]).catch(() => ({}))
+  if (number !== readNumber) return
+  const view = rebindMailboxView(stored)
+  const previous = stored[rebindStatusKey]
+  if (view.mailbox && sameEmailAddress(view.outlookEmail, previous?.outlookEmail || previous?.mailbox?.outlookEmail)
+      && previous.status && !/尚未同步 Outlook 邮箱/.test(previous.status.message || '')) {
+    render(view, previous.status, previous.steps)
+  } else {
+    render(view)
   }
-  render(payload)
-  if (location.hash === '#run' && mailbox?.outlookEmail && !running) void begin()
 }
 
 chrome.storage.session.onChanged.addListener(changes => {
-  if (changes.antChatGPTRebind || changes.antChatGPTRebindStatus) void loadMailboxView()
+  if (changes[rebindKey] || changes[rebindOutlookEmailKey] || changes[rebindStatusKey]) void loadMailboxView()
 })
 void loadMailboxView()
 
+async function consumeToolbarClick() {
+  const hash = location.hash
+  if (hash !== '#run' && !hash.startsWith('#run=')) return
+  history.replaceState(null, '', location.href.split('#')[0])
+  if (hash === '#run') return
+  const email = await chrome.runtime.sendMessage({
+    type: 'chatgpt-rebind-claim-click', token: hash.slice('#run='.length),
+  }).catch(() => '')
+  if (email) void begin(email)
+}
+window.addEventListener('hashchange', () => { void consumeToolbarClick() })
+void consumeToolbarClick()
+
 async function publish(mailbox, current) {
-  render({ mailbox, status: current, steps })
-  await chrome.runtime.sendMessage({ type: 'chatgpt-rebind-status', mailbox, status: current }).catch(() => {})
+  if (displayed.mailbox && sameEmailAddress(displayed.outlookEmail, mailbox.outlookEmail)) {
+    render(displayed, current, steps)
+  }
+  await chrome.runtime.sendMessage({
+    type: 'chatgpt-rebind-status', outlookEmail: mailbox.outlookEmail, status: current,
+  }).catch(() => {})
 }
 
-async function begin() {
-  if (running) return
+async function begin(expectedEmail) {
+  if (running || !expectedEmail) return
   running = true
   start.disabled = true
   const mailbox = await readChatGPTRebind()
   try {
-    if (!mailbox) {
-      await publish(null, { step: 'error', message: '实例尚未同步 Outlook 邮箱。请从 KeyPouch 创建并打开此实例，关闭后重新打开本页。' })
-      return
-    }
+    if (!mailbox || !sameEmailAddress(expectedEmail, mailbox.outlookEmail)) return
     await publish(mailbox, { step: 'account', message: '正在开始换绑。' })
     const windowId = (await chrome.windows.getCurrent()).id
     await runChatGPTRebind({
@@ -78,11 +99,11 @@ async function begin() {
     await publish(mailbox, { step: 'error', message: error.message || String(error) })
   } finally {
     running = false
-    start.disabled = false
+    await loadMailboxView()
   }
 }
 
-start.addEventListener('click', () => { void begin() })
+start.addEventListener('click', () => { void begin(displayed.outlookEmail) })
 
 showChatGPT.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'chatgpt-rebind-focus' })

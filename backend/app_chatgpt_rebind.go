@@ -10,27 +10,31 @@ import (
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
-	"ant-chrome/backend/internal/logger"
 )
 
-func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProfile, paths []string, allowUnloaded bool, apply func(gptSessionCall, string, string) error) error {
+func (a *App) chatGPTRebindExtensionDir() string {
+	return a.resolveAppPath(filepath.Join("data", "extensions", browser.ChatGPTRebindExtensionID))
+}
+
+func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProfile, paths []string, allowUnloaded bool, apply func(gptSessionCall, string) error) error {
 	if p == nil || p.DeletedAt != "" || p.DebugPort <= 0 || !a.uniqueGPTProfileDirLocked(p) {
 		return errOutlookTarget
 	}
-	dir := a.resolveAppPath(filepath.Join("data", "extensions", browser.ChatGPTRebindExtensionID))
+	dir := a.chatGPTRebindExtensionDir()
 	if !slices.ContainsFunc(paths, func(path string) bool { return sameGPTDirectory(path, dir) }) {
 		return nil
 	}
-	if err := browser.VerifyChatGPTRebindFiles(dir); err != nil {
-		logger.New("KeyPouch").Warn("换绑 Outlook 扩展校验失败，未写入邮箱", logger.F("error", err.Error()))
-		return nil
+	checkExtension := func(id string) (bool, error) {
+		if id != browser.ChatGPTRebindExtensionID {
+			return false, nil
+		}
+		return true, browser.VerifyChatGPTRebindFiles(dir)
 	}
 	profileDir := a.browserMgr.ResolveUserDataDir(p)
-	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, func(page gptSessionCall, objectID, root string) error {
-		if !strings.HasPrefix(root, "chrome-extension://") {
-			return errOutlookTarget
-		}
-		return apply(page, objectID, dir)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, checkExtension, func(page gptSessionCall, objectID, _ string) error {
+		return apply(page, objectID)
 	})
 	if errors.Is(err, errGPTCredentialTarget) {
 		return errOutlookTarget
@@ -38,10 +42,38 @@ func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProf
 	return err
 }
 
+// Signed opens publish the assigned address for display after the Outlook
+// login handoff. The rebind extension's executable record has its own key.
+func (a *App) publishChatGPTRebindOutlookEmailLocked(ctx context.Context, p *BrowserProfile, paths []string, email string, allowUnloaded bool) error {
+	return a.withChatGPTRebindHandoffLocked(ctx, p, paths, allowUnloaded, func(page gptSessionCall, objectID string) error {
+		const command = `async function (email) {
+			const {stageChatGPTRebindOutlookEmail} = await import(chrome.runtime.getURL('stage.js'))
+			return await stageChatGPTRebindOutlookEmail(email) === true
+		}`
+		if !callExtensionHandoff(page, objectID, command, []map[string]any{{"value": email}}) {
+			return errOutlookSession
+		}
+		return nil
+	})
+}
+
+func (a *App) clearChatGPTRebindMailboxLocked(ctx context.Context, p *BrowserProfile) error {
+	// A deselected extension may still be loaded in a retained browser.
+	// Target the original built-in even when future starts omit its path.
+	path := a.chatGPTRebindExtensionDir()
+	return a.withChatGPTRebindHandoffLocked(ctx, p, []string{path}, true, func(page gptSessionCall, objectID string) error {
+		const command = `async function () {
+			const {clearChatGPTRebind} = await import(chrome.runtime.getURL('stage.js'))
+			return await clearChatGPTRebind() === true
+		}`
+		if !callExtensionHandoff(page, objectID, command, []map[string]any{}) {
+			return errOutlookSession
+		}
+		return nil
+	})
+}
+
 func (a *App) chatGPTRebindMailboxInput(p *BrowserProfile, c *keypouch.LocalOutlookCredential) (map[string]any, error) {
-	if c == nil {
-		return nil, nil
-	}
 	input := map[string]any{
 		"outlookEmail": c.Email, "emailCodeURL": c.EmailCodeURL,
 		"site": c.Site, "recordId": c.RecordID, "accountName": p.ProfileName,
@@ -62,19 +94,6 @@ func (a *App) chatGPTRebindMailboxInput(p *BrowserProfile, c *keypouch.LocalOutl
 	return input, nil
 }
 
-func chatGPTRebindStageCommand(clear bool) string {
-	if clear {
-		return `async function () {
-			const {clearChatGPTRebind} = await import(chrome.runtime.getURL('stage.js'))
-			return await clearChatGPTRebind() === true
-		}`
-	}
-	return `async function (record) {
-		const {stageChatGPTRebind} = await import(chrome.runtime.getURL('stage.js'))
-		return await stageChatGPTRebind(record) === true
-	}`
-}
-
 func (a *App) publishChatGPTRebindLocked(ctx context.Context, p *BrowserProfile, paths []string, c *keypouch.LocalOutlookCredential) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
 	defer cancel()
@@ -82,19 +101,19 @@ func (a *App) publishChatGPTRebindLocked(ctx context.Context, p *BrowserProfile,
 	if err != nil {
 		return err
 	}
-	command := chatGPTRebindStageCommand(c == nil)
-	args := []map[string]any{}
-	if input != nil {
-		args = []map[string]any{{"value": input}}
-	}
-	err = a.withChatGPTRebindHandoffLocked(ctx, p, paths, c == nil, func(page gptSessionCall, objectID, dir string) error {
+	const command = `async function (record) {
+		const {stageChatGPTRebind} = await import(chrome.runtime.getURL('stage.js'))
+		return await stageChatGPTRebind(record) === true
+	}`
+	args := []map[string]any{{"value": input}}
+	err = a.withChatGPTRebindHandoffLocked(ctx, p, paths, false, func(page gptSessionCall, objectID string) error {
 		if !callExtensionHandoff(page, objectID, command, args) {
 			return errOutlookSession
 		}
 		return nil
 	})
-	if err == nil {
-		return nil
+	if !errors.Is(err, errOutlookSession) {
+		return err
 	}
 	if stageChatGPTRebindOnOpenPages(ctx, p.DebugPort, command, args) {
 		return nil

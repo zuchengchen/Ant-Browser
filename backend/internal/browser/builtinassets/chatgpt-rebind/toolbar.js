@@ -1,14 +1,11 @@
 import { steps } from './run.js'
+import { readChatGPTRebind, rebindStatusKey } from './stage.js'
 
 const panelPage = 'panel.html'
 const readyType = 'chatgpt-rebind-ready'
-const startType = 'chatgpt-rebind-start'
+const claimClickType = 'chatgpt-rebind-claim-click'
 const statusType = 'chatgpt-rebind-status'
 const focusType = 'chatgpt-rebind-focus'
-
-function panelURL() {
-  return chrome.runtime.getURL(panelPage)
-}
 
 export async function waitForRebindWorker() {
   if (window !== window.top || location.href !== chrome.runtime.getURL('handoff.html')) return false
@@ -27,21 +24,30 @@ export async function waitForRebindWorker() {
 }
 
 export function registerChatGPTRebindWorker(api) {
-  async function openPanel(windowId, run) {
+  const panelURL = api.runtime.getURL(panelPage)
+  // Only the toolbar click that opened this URL can start a prepared mailbox.
+  const toolbarClicks = new Map()
+  async function openPanel(windowId) {
     if (!Number.isInteger(windowId) || windowId < 0) return
-    const url = panelURL() + (run ? '#run' : '')
-    const existing = (await api.tabs.query({ windowId, url: panelURL() + '*' }))[0]
-      || (await api.tabs.query({ windowId })).find(tab => (tab.url || '').startsWith(panelURL()))
+    const mailbox = await readChatGPTRebind(api.storage.session)
+    let url = panelURL
+    toolbarClicks.delete(windowId)
+    if (mailbox) {
+      const token = crypto.randomUUID()
+      toolbarClicks.set(windowId, { token, email: mailbox.outlookEmail, expires: Date.now() + 10_000 })
+      url += '#run=' + token
+    }
+    const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
+      || (await api.tabs.query({ windowId })).find(tab => (tab.url || '').startsWith(panelURL))
     if (existing?.id) {
       await api.tabs.update(existing.id, { url, active: true })
-      if (run) await api.tabs.sendMessage(existing.id, { type: startType }).catch(() => {})
       return
     }
     await api.tabs.create({ windowId, url, active: true })
   }
   api.action.onClicked.addListener(({ windowId, incognito }) => {
     if (incognito !== false) return
-    void openPanel(windowId, true)
+    void openPanel(windowId)
   })
   api.runtime.onMessage.addListener((message, sender, reply) => {
     if (message?.type === readyType) {
@@ -49,8 +55,17 @@ export function registerChatGPTRebindWorker(api) {
       reply(true)
       return
     }
+    if (message?.type === claimClickType) {
+      const windowId = sender.tab?.windowId
+      const click = toolbarClicks.get(windowId)
+      if (sender.id !== api.runtime.id || sender.frameId !== 0 || sender.url?.split('#')[0] !== panelURL
+          || !click || message.token !== click.token) return
+      toolbarClicks.delete(windowId)
+      reply(Date.now() <= click.expires ? click.email : '')
+      return
+    }
     if (message?.type === focusType) {
-      if (sender.id !== api.runtime.id || sender.url !== panelURL()) return
+      if (sender.id !== api.runtime.id || sender.url?.split('#')[0] !== panelURL) return
       api.tabs.query({ windowId: sender.tab?.windowId }).then(tabs => {
         const chat = tabs.find(tab => /^https:\/\/chatgpt\.com\//.test(tab.url || ''))
         if (chat) return api.tabs.update(chat.id, { active: true })
@@ -58,17 +73,11 @@ export function registerChatGPTRebindWorker(api) {
       return true
     }
     if (message?.type === statusType) {
-      if (sender.id !== api.runtime.id || sender.frameId !== 0 || !sender.url?.startsWith(panelURL())) return
-      void publishStatus(api, sender.tab?.id, message.mailbox, message.status).then(() => reply(true), () => reply(false))
+      if (sender.id !== api.runtime.id || sender.frameId !== 0 || sender.url?.split('#')[0] !== panelURL) return
+      void api.storage.session.set({
+        [rebindStatusKey]: { outlookEmail: message.outlookEmail || message.mailbox?.outlookEmail, status: message.status, steps, at: Date.now() },
+      }).then(() => reply(true), () => reply(false))
       return true
     }
   })
-}
-
-async function publishStatus(api, tabId, mailbox, status) {
-  if (!Number.isInteger(tabId)) return
-  await api.storage.session.set({
-    antChatGPTRebindStatus: { mailbox, status, steps, at: Date.now() },
-  })
-  await api.tabs.sendMessage(tabId, { type: statusType, mailbox, status, steps }).catch(() => {})
 }

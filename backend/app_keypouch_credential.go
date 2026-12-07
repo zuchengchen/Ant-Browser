@@ -13,15 +13,19 @@ import (
 
 var errGPTCredentialTarget = errors.New("无法确认 GPT 凭据所属的实例或内置扩展")
 
+func (a *App) retireRenamedKeyPouchCredentialLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim) (func() error, error) {
+	return a.retireKeyPouchCredentialsLocked(ctx, p, site, claim, a.browserMgr.ProfileExtensionLoadPaths(p))
+}
+
 // The resolver calls this just before committing a bound profile's rename.
 // The manager lock also excludes starts, credential refreshes and explicit clones.
 // The caller runs restore under the same lock if the database commit fails.
-func (a *App) retireRenamedKeyPouchCredentialLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim) (restore func() error, err error) {
+func (a *App) retireKeyPouchCredentialsLocked(ctx context.Context, p *BrowserProfile, site string, claim keyPouchOpenClaim, paths []string) (restore func() error, err error) {
 	restoreGPT, err := a.retireRenamedKeyPouchGPTLocked(ctx, p, site, claim)
 	if err != nil {
 		return nil, err
 	}
-	restoreOutlook, err := a.retireKeyPouchOutlookLocked(ctx, p, site, claim, claim.outlookSync() != nil)
+	restoreOutlook, err := a.retireKeyPouchOutlookLocked(ctx, p, site, claim, paths)
 	if err != nil {
 		if restoreGPT != nil {
 			err = errors.Join(err, restoreGPT())
