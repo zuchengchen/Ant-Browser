@@ -27,6 +27,11 @@ func (a *App) prepareOpenAIAPIKeysToolbarPin(userDataDir string, args, extension
 	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_openai_api_keys_toolbar_pin_default")
 }
 
+func (a *App) prepareChatGPTRebindToolbarPin(userDataDir string, args, extensionPaths []string) error {
+	directory := filepath.Join("extensions", browser.ChatGPTRebindExtensionID)
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_chatgpt_rebind_toolbar_pin_default")
+}
+
 func (a *App) prepareBuiltinToolbarPin(userDataDir string, args, extensionPaths []string, directory, marker string) error {
 	builtin := a.resolveAppPath(filepath.Join("data", directory))
 	for _, path := range extensionPaths {

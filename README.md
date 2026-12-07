@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-43` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-44` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 ## 推荐内核项目
 
@@ -233,7 +233,7 @@ Ant Browser 适合以下场景：
 
 在同一台电脑上访问 KeyPouch，从记录详情点「创建并打开 Ant 实例」。首次连接时选择「配对这台电脑」，核对 Ant 弹窗和网页上的短码。如果本机已有同邮箱的实例，首次关联时 Ant 会请你确认，之后直接打开原实例。
 
-在 KeyPouch 记录中点「创建并打开 Ant 实例」。Ant 打开对应实例，把这条记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码网址加密保存在本机。Outlook 行来自「使用 OL 邮箱」或备注。以后重新打开同一实例也可以使用这组凭据。点击「Outlook 登录」时，插件会同时打开接码页（若有）。
+在 KeyPouch 记录中点「创建并打开 Ant 实例」。Ant 打开对应实例，把这条记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码网址加密保存在本机。Outlook 行来自「使用 OL 邮箱」或备注。以后重新打开同一实例也可以使用这组凭据。点击「Outlook 登录」时，插件会同时打开接码页（若有）。点击「换绑 Outlook」或面板中的「开始换绑」，会把 ChatGPT 账号邮箱改为该 Outlook 邮箱，到接码地址读取验证码；若官网要求重新登录，会调用「登录 GPT」。随后把 Email future receipts 和 Billing email 改为同一 Outlook 邮箱，退出其他会话，并把 Sign in with ChatGPT 清为零。
 
 实例书签栏的「Outlook」打开 `https://outlook.live.com/mail`。需要用实例绑定的账号登录时，点击地址栏旁的「Outlook 登录」信封图标，插件会打开 `https://outlook.live.com/mail/?prompt=select_account`，在微软显示登录表单时填写邮箱和密码。使用手动插件配置的实例，请在「插件配置」中勾选「Outlook 登录」，保存后重新打开实例。
 

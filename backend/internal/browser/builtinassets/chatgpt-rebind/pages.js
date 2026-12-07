@@ -1,0 +1,221 @@
+export function pageCall(action, arg) {
+  const visible = e => !!(e && e.getBoundingClientRect().width && e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden')
+  const buttons = () => [...document.querySelectorAll('button,a,[role="button"]')].filter(visible)
+  const labelOf = el => ((el.getAttribute('aria-label') || '') + '\n' + (el.innerText || '')).trim()
+  const dialog = () => document.querySelector('[role="dialog"]')
+  const clickNamed = (pattern, root = document) => {
+    const node = [...root.querySelectorAll('button,a,[role="button"]')].filter(visible).find(el => pattern.test(labelOf(el)))
+    if (!node) return false
+    node.click()
+    return true
+  }
+  const fillInput = (input, value) => {
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
+    setter ? setter.call(input, value) : (input.value = value)
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    input.dispatchEvent(new Event('change', { bubbles: true }))
+  }
+  const namedButton = (pattern, root = document) => [...root.querySelectorAll('button,a,[role="button"]')].filter(visible).find(el => pattern.test(labelOf(el).split('\n')[0]))
+  const accountEmailState = expected => {
+    const change = buttons().find(el => /change email|更改邮箱|更换邮箱/i.test(labelOf(el)))
+    const current = /change email:\s*(\S+@\S+)/i.exec(change ? labelOf(change) : '')?.[1]
+      || (document.querySelector('main')?.innerText.match(/Email\nThe email address linked to your account\n(\S+@\S+)/i) || [])[1]
+      || ''
+    const want = (expected || '').trim().toLowerCase()
+    return { current, matches: !!want && current.toLowerCase() === want, canChange: !!change }
+  }
+  const billingEditButton = () => {
+    const heading = [...document.querySelectorAll('div,h2,h3')].find(el => /^(Billing information|账单信息)$/i.test((el.innerText || '').trim()))
+    const root = heading?.closest('div.flex')?.parentElement || heading?.parentElement
+    return [...(root?.querySelectorAll('button') || [])].find(el => visible(el) && /^(Edit|编辑)$/i.test(el.innerText.trim()))
+      || buttons().find(el => el.innerText.trim() === 'Edit' || el.innerText.trim() === '编辑')
+  }
+  const loginRequired = () => location.hostname === 'auth.openai.com'
+    || /\/(?:auth|log-in|login)(?:\/|$)/i.test(location.pathname)
+    || buttons().some(el => /^(Log in|Sign in|登录|登入)$/i.test(el.innerText.trim()))
+  const settingsReady = () => /Account|Billing|Security and login|账号|账单|安全/.test(document.querySelector('main')?.innerText || '')
+  const actions = {
+    accountEmailState: () => accountEmailState(arg),
+    openChangeEmail: () => clickNamed(/change email|更改邮箱|更换邮箱/i),
+    submitNewEmail: () => {
+      const box = dialog()
+      if (!box) return 'missing-dialog'
+      const input = box.querySelector('input[type="email"], input[name="email"]')
+      const send = [...box.querySelectorAll('button')].find(el => /send verification email|发送验证邮件|发送验证/i.test(labelOf(el)))
+      if (!input || !send || !arg) return 'missing-form'
+      fillInput(input, arg)
+      send.click()
+      return 'submitted'
+    },
+    verificationState: () => {
+      const box = dialog() || document
+      const text = box.innerText || ''
+      if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text)) return 'rejected'
+      const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
+      const code = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[inputmode="numeric"]')
+      if (slots.length >= 6 || code) return 'code'
+      if (/send verification email|Edit email|Enter your new email/i.test(text)) return 'email'
+      if (/verified|updated|email address has been|已更新|已验证/i.test(text)) return 'done'
+      return 'waiting'
+    },
+    submitVerificationCode: () => {
+      const digits = String(arg || '').replace(/\D/g, '')
+      const box = dialog() || document
+      if (digits.length !== 6) return 'invalid-code'
+      const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
+      if (slots.length >= 6) digits.split('').forEach((digit, i) => fillInput(slots[i], digit))
+      else {
+        const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
+        if (!input) return 'missing-form'
+        fillInput(input, digits)
+      }
+      const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(labelOf(el).split('\n')[0]))
+      confirm?.click()
+      return 'submitted'
+    },
+    dismissUnrelatedDialogs: () => {
+      const box = dialog()
+      if (!box) return false
+      const text = box.innerText || ''
+      if (/Keep Plus/i.test(text) && /Continue to cancel/i.test(text)) {
+        return clickNamed(/^Keep Plus$/i, box) || clickNamed(/^Close$/i, box)
+      }
+      return false
+    },
+    receiptEmailState: () => {
+      const row = document.getElementById('billing-email-future-receipts')
+      const toggle = row?.querySelector('button[role="switch"]')
+      const blob = `${row?.innerText || ''}\n${dialog()?.innerText || ''}`
+      const current = (blob.match(/\b(\S+@\S+)\b/) || [])[1] || ''
+      const want = (arg || '').trim().toLowerCase()
+      const enabled = toggle?.getAttribute('aria-checked') === 'true' || toggle?.getAttribute('data-state') === 'checked'
+      return {
+        current, enabled, matches: !!want && current.toLowerCase() === want,
+        canEdit: !!toggle || /email future receipts|未来收据|工作邮箱/i.test(document.querySelector('main')?.innerText || ''),
+      }
+    },
+    openReceiptEditor: () => {
+      const row = document.getElementById('billing-email-future-receipts')
+      const toggle = row?.querySelector('button[role="switch"]')
+      if (toggle && toggle.getAttribute('aria-checked') !== 'true') { toggle.click(); return true }
+      if (row) { row.click(); return true }
+      return clickNamed(/email future receipts|未来收据|工作邮箱/i)
+    },
+    receiptDialogReady: () => {
+      const box = dialog()
+      return !!box && /work email|工作邮箱|email future receipts|未来收据/i.test(box.innerText || '')
+    },
+    billingDialogReady: () => {
+      const box = dialog()
+      return !!box && /billing email|账单邮箱|edit billing information/i.test(box.innerText || '')
+    },
+    submitReceiptEmail: () => {
+      const box = dialog()
+      if (!box) return 'missing-dialog'
+      if (!/work email|工作邮箱|email future receipts|未来收据/i.test(box.innerText || '')) return 'wrong-dialog'
+      const input = box.querySelector('input[type="email"]')
+      const save = namedButton(/^(Save|保存)$/i, box)
+      if (!input || !save || !arg) return 'missing-form'
+      fillInput(input, arg)
+      save.click()
+      return 'submitted'
+    },
+    billingEmailState: () => {
+      const current = (document.querySelector('main')?.innerText.match(/Billing email\n([^\n]+)/i) || [])[1] || ''
+      const want = (arg || '').trim().toLowerCase()
+      return { current, matches: !!want && current.toLowerCase() === want, canEdit: !!billingEditButton() }
+    },
+    openBillingEditor: () => {
+      const btn = billingEditButton()
+      if (!btn) return false
+      btn.click()
+      return true
+    },
+    submitBillingEmail: () => {
+      const box = dialog()
+      if (!box) return 'missing-dialog'
+      if (!/billing email|账单邮箱|edit billing information/i.test(box.innerText || '')) return 'wrong-dialog'
+      const input = box.querySelector('input[name="billing-email"], input[type="email"]')
+      const save = namedButton(/^(Save|保存)$/i, box)
+      if (!input || !save || !arg) return 'missing-form'
+      fillInput(input, arg)
+      save.click()
+      return 'submitted'
+    },
+    openActiveSessions: () => clickNamed(/Active sessions|活动会话|活跃会话/i),
+    logoutOtherSessions: () => {
+      const main = document.querySelector('main') || document.body
+      const rows = [...main.querySelectorAll('button')].filter(el => visible(el) && /^Log out$|^退出$|^登出$/i.test(el.innerText.trim()))
+      const others = rows.filter(button => {
+        const text = button.closest('li,article,section,div')?.innerText || ''
+        return !/Current session|当前会话|本机会话/i.test(text)
+      })
+      if (others[0]) others[0].click()
+      return { remaining: others.length, loggedOut: others[0] ? 1 : 0 }
+    },
+    confirmSessionLogout: () => {
+      const box = dialog()
+      if (!box) return false
+      const text = box.innerText || ''
+      if (!/log out|sign out|session|退出|登出/i.test(text)) return false
+      if (/keep plus|edit email|work email|billing email/i.test(text)) return false
+      return clickNamed(/^(Log out|Confirm|Continue|退出|确认)$/i, box)
+    },
+    openSignInApps: () => clickNamed(/Sign in with ChatGPT|使用 ChatGPT 登录/i),
+    signInAppCount: () => {
+      const btn = buttons().find(el => /Sign in with ChatGPT|使用 ChatGPT 登录/i.test(labelOf(el)))
+      const labeled = labelOf(btn || '')
+      if (btn) {
+        const count = Number((labeled.match(/Sign in with ChatGPT[\s\S]*?\n(\d+)\s*$/i) || labeled.match(/\n(\d+)\s*$/) || [])[1])
+        return Number.isFinite(count) ? count : -1
+      }
+      const main = document.querySelector('main')?.innerText || ''
+      const matched = main.match(/Sign in with ChatGPT\n[^\n]*\n(\d+)/i) || main.match(/使用 ChatGPT 登录\n[^\n]*\n(\d+)/)
+      const count = Number(matched?.[1])
+      return Number.isFinite(count) ? count : -1
+    },
+    revokeSignInApps: () => {
+      const names = /revoke|remove access|disconnect|撤销|移除访问|断开/i
+      const targets = buttons().filter(el => names.test(labelOf(el)))
+      targets.forEach(el => el.click())
+      return targets.length
+    },
+    settingsReady: () => settingsReady(),
+    locationStartsWith: () => typeof arg === 'string' && location.href.startsWith(arg),
+    accountPageReady: () => accountEmailState('').canChange
+      || /The email address linked to your account|关联的电子邮件|关联的邮箱/i.test(document.querySelector('main')?.innerText || ''),
+    loginRequired: () => loginRequired(),
+    loggedInChatGPT: () => {
+      if (loginRequired()) return false
+      return settingsReady()
+        || !!document.querySelector('button[aria-label="Open profile menu"]')
+        || buttons().some(el => /Open profile menu|打开个人资料菜单/i.test(labelOf(el)))
+    },
+    pageText: () => document.querySelector('main')?.innerText || '',
+    inboxCode: () => {
+      const openaiHint = /openai|chatgpt|verification code|verify your email|确认你的邮箱|验证码/i
+      const source = document.body?.innerText || document.documentElement?.innerText || ''
+      if (!source.trim()) return ''
+      const blocks = source.split(/\n{2,}/)
+      const preferred = blocks.filter(block => openaiHint.test(block))
+      const search = preferred.length ? preferred : [source]
+      for (const block of search) {
+        const labeled = block.match(/verification code is\s+(\d{6})|验证码[是为：:\s]+(\d{6})/i)
+        if (labeled) return labeled[1] || labeled[2]
+        const codes = [...block.matchAll(/\b(\d{6})\b/g)].map(match => match[1])
+        if (codes.length) return codes[0]
+      }
+      return ''
+    },
+  }
+  if (!Object.hasOwn(actions, action)) throw new Error('unknown page action')
+  return actions[action]()
+}
+
+export function logoutOtherSessions() {
+  return pageCall('logoutOtherSessions')
+}
+
+export function signInAppCount() {
+  return pageCall('signInAppCount')
+}

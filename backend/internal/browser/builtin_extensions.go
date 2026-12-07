@@ -36,6 +36,9 @@ const OpenAIAPIKeysExtensionID = "jdmhgghofocpcolbgbiooahllecnfmcg"
 // OutlookLoginExtensionID identifies the bundled Outlook sign-in extension.
 const OutlookLoginExtensionID = "mecapnmjhdjjejihnodlphneknhhenka"
 
+// ChatGPTRebindExtensionID identifies the bundled ChatGPT Outlook rebind extension.
+const ChatGPTRebindExtensionID = "lhgoakpoeohpfniojgfglingkhkejnco"
+
 // MofaAccountEmailExpression uses the same visible settings reader as the
 // toolbar extension. The caller evaluates it in an isolated page world.
 func MofaAccountEmailExpression() string {
@@ -75,6 +78,15 @@ func VerifyOutlookLoginFiles(dir string) error {
 		return errors.New("Outlook 登录扩展目录无效")
 	}
 	return verifyBuiltinExtensionFiles(dir, "builtinassets/outlook-login", "Outlook 登录")
+}
+
+// VerifyChatGPTRebindFiles checks the bundle before staging mailbox data.
+func VerifyChatGPTRebindFiles(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.New("换绑 Outlook 扩展目录无效")
+	}
+	return verifyBuiltinExtensionFiles(dir, "builtinassets/chatgpt-rebind", "换绑 Outlook")
 }
 
 func verifyBuiltinExtensionFiles(dir, src, name string) error {
@@ -132,6 +144,7 @@ var builtinExtensionSpecs = []builtinExtensionSpec{
 	{ID: MofaImportExtensionID, Dir: "mofa-import", DefaultInstall: true},
 	{ID: OpenAIAPIKeysExtensionID, Dir: "openai-api-keys", DefaultInstall: true},
 	{ID: OutlookLoginExtensionID, Dir: "outlook-login", DefaultInstall: true},
+	{ID: ChatGPTRebindExtensionID, Dir: "chatgpt-rebind", DefaultInstall: true},
 }
 
 // NormalizeCatalogExtensionID also recognizes Ant's older built-in catalog

@@ -33,6 +33,21 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 })
 chrome.tabs.onRemoved.addListener(tabId => clicks.delete(tabId))
 
+const rebindLoginType = 'chatgpt-rebind-login'
+const rebindEmailKey = 'antRebindLoginEmail'
+
+chrome.runtime.onMessage.addListener((message, sender, reply) => {
+  if (message?.type !== rebindLoginType || sender.id !== chrome.runtime.id || sender.frameId !== 0 || !sender.tab) return
+  if (!loginOrigins.has(sender.origin)) return
+  const email = typeof message.email === 'string' ? message.email.trim() : ''
+  void (async () => {
+    if (email) await chrome.storage.session.set({ [rebindEmailKey]: { email, at: Date.now() } })
+    await showPicker(sender.tab, { skipPasswordPage: true })
+    reply(true)
+  })().catch(() => reply(false))
+  return true
+})
+
 function isPasswordPage(raw) {
   try {
     const url = new URL(raw)
@@ -63,12 +78,15 @@ async function capturePasswordPage(tab) {
 
 chrome.action.onClicked.addListener(tab => showPicker(tab).catch(() => {}))
 
-async function showPicker(tab) {
+async function showPicker(tab, options = {}) {
   const windowId = tab.windowId
   if (opening.has(windowId)) return false
   opening.add(windowId)
   try {
-    const permit = { windowId, deadline: Date.now() + 30_000, revision: recordRevision, passwordPage: await capturePasswordPage(tab) }
+    const permit = {
+      windowId, deadline: Date.now() + 30_000, revision: recordRevision,
+      passwordPage: options.skipPasswordPage ? null : await capturePasswordPage(tab),
+    }
     const contexts = await chrome.runtime.getContexts?.({ contextTypes: ['TAB'], windowIds: [windowId], documentUrls: [pickerURL] })
     if (contexts?.length) {
       const tabId = contexts[0].tabId

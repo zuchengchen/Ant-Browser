@@ -219,6 +219,18 @@ function waitForRedirectRetry(signal) {
   })
 }
 
+async function loginEmailOverride() {
+  try {
+    const stored = (await chrome.storage.session.get('antRebindLoginEmail')).antRebindLoginEmail
+    const email = typeof stored?.email === 'string' ? stored.email.trim() : ''
+    if (!email || !/^[^\s@]+@[^\s@]+$/.test(email) || Date.now() - stored.at > 120_000) return ''
+    await chrome.storage.session.remove('antRebindLoginEmail')
+    return email
+  } catch {
+    return ''
+  }
+}
+
 async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
   if (login) return
   const local = requestPage || vault === localVault
@@ -245,6 +257,8 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         return
       }
       const account = vault ? await vault.login(record, signal, true) : await getVaultAccount(site, record.id, record.email, signal, true)
+      const override = await loginEmailOverride()
+      if (override) account.email = override
       if (!local && await configuredSite(signal) !== site) {
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
         return

@@ -259,6 +259,7 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 	const outlookPinMarker = "ant_outlook_toolbar_pin_default"
 	openAIAPIKeysDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.OpenAIAPIKeysExtensionID))
 	outlookDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
+	rebindDir := app.resolveAppPath(filepath.Join("data", "extensions", browser.ChatGPTRebindExtensionID))
 	originalFinder := findBrowserUserDataProcesses
 	findBrowserUserDataProcesses = func(string) ([]browserUserDataProcess, error) { return nil, nil }
 	t.Cleanup(func() { findBrowserUserDataProcesses = originalFinder })
@@ -294,6 +295,9 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		if slices.Contains(plan.extensionPaths, outlookDir) != wantInstalled {
 			t.Fatalf("unexpected Outlook selection for %s: %v", id, plan.extensionPaths)
 		}
+		if slices.Contains(plan.extensionPaths, rebindDir) != wantInstalled {
+			t.Fatalf("unexpected ChatGPT rebind selection for %s: %v", id, plan.extensionPaths)
+		}
 		prefsPath := filepath.Join(plan.userDataDir, "Default", "Preferences")
 		prefs := readPasswordTestPreferences(t, prefsPath)
 		_, initialized := prefs["ant_gpt_toolbar_pin_default"]
@@ -305,6 +309,10 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		outlookMarker, outlookInitialized := prefs[outlookPinMarker]
 		if outlookInitialized != wantInstalled || outlookInitialized && string(outlookMarker) != fmt.Sprintf("%q", browser.OutlookLoginExtensionID) {
 			t.Fatalf("unexpected Outlook pin initialization for %s: %s", id, outlookMarker)
+		}
+		rebindMarker, rebindInitialized := prefs["ant_chatgpt_rebind_toolbar_pin_default"]
+		if rebindInitialized != wantInstalled || rebindInitialized && string(rebindMarker) != fmt.Sprintf("%q", browser.ChatGPTRebindExtensionID) {
+			t.Fatalf("unexpected ChatGPT rebind pin initialization for %s: %s", id, rebindMarker)
 		}
 		var extensions struct {
 			Pins []string `json:"pinned_extensions"`
@@ -319,6 +327,9 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		}
 		if slices.Contains(extensions.Pins, browser.OutlookLoginExtensionID) != wantInstalled {
 			t.Fatalf("unexpected Outlook toolbar pin for %s: %v", id, extensions.Pins)
+		}
+		if slices.Contains(extensions.Pins, browser.ChatGPTRebindExtensionID) != wantInstalled {
+			t.Fatalf("unexpected ChatGPT rebind toolbar pin for %s: %v", id, extensions.Pins)
 		}
 		if _, err := os.Stat(filepath.Join(plan.userDataDir, "First Run")); (err == nil) != initialized {
 			t.Fatal("start plan did not protect the selected extension from Chromium's first-run importer")

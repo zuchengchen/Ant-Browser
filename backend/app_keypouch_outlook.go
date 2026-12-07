@@ -13,6 +13,7 @@ import (
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
+	"ant-chrome/backend/internal/logger"
 )
 
 type outlookHandoffFailure string
@@ -115,8 +116,14 @@ func (a *App) publishOutlookCredentialLocked(ctx context.Context, p *BrowserProf
 		}
 		return nil
 	})
-	if err != nil || c != nil {
+	if err != nil {
 		return err
+	}
+	if rebindErr := a.publishChatGPTRebindLocked(ctx, p, paths, c); rebindErr != nil {
+		logger.New("KeyPouch").Warn("换绑 Outlook 凭据未写入扩展", logger.F("error", rebindErr.Error()))
+	}
+	if c != nil {
+		return nil
 	}
 	return forgetOutlookSessionExtension(a.browserMgr.ResolveUserDataDir(p))
 }

@@ -154,6 +154,13 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err != nil || !outlook.Enabled || !outlook.DefaultInstall || outlook.Name != "Outlook 登录" || outlook.SourceURL != "builtin://outlook-login" {
 		t.Fatalf("unexpected built-in Outlook extension: %+v, %v", outlook, err)
 	}
+	rebind, err := dao.Get(ChatGPTRebindExtensionID)
+	if err != nil || !rebind.Enabled || !rebind.DefaultInstall || rebind.Name != "换绑 Outlook" || rebind.SourceURL != "builtin://chatgpt-rebind" {
+		t.Fatalf("unexpected built-in ChatGPT rebind extension: %+v, %v", rebind, err)
+	}
+	if runtimeID, err := UnpackedExtensionID(rebind.InstallDir); err != nil || runtimeID != ChatGPTRebindExtensionID {
+		t.Fatalf("ChatGPT rebind extension ID = %q, %v", runtimeID, err)
+	}
 	if runtimeID, err := UnpackedExtensionID(outlook.InstallDir); err != nil || runtimeID != OutlookLoginExtensionID {
 		t.Fatalf("Outlook extension ID = %q, %v", runtimeID, err)
 	}
@@ -200,7 +207,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 			t.Fatalf("%s loads %v, want %v", profile, got, want)
 		}
 	}
-	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir)
+	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir)
 	check("empty")
 	if _, err := dao.SetProfileSettings("explicit", []string{KeyPouchGPTExtensionID}, true); err != nil {
 		t.Fatal(err)
@@ -214,7 +221,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir)
+	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir)
 	check("explicit", gpt.InstallDir)
 	if err := dao.SetEnabled(KeyPouchGPTExtensionID, false); err != nil {
 		t.Fatal(err)
@@ -223,6 +230,9 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := dao.SetDefaultInstall(OutlookLoginExtensionID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := dao.SetDefaultInstall(ChatGPTRebindExtensionID, false); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.SyncBuiltinExtensions(); err != nil {
