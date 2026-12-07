@@ -108,8 +108,8 @@ func verifyBuiltinExtensionFiles(dir, src, name string) error {
 	seen := 0
 	for _, entry := range files {
 		file := entry.Name()
-		if file == "_metadata" && entry.IsDir() {
-			continue // Reserved by Chromium.
+		if ignoreBuiltinExtensionNoise(entry) {
+			continue
 		}
 		if !entry.Type().IsRegular() {
 			return errors.New(name + " 扩展目录包含未知资源")
@@ -136,6 +136,17 @@ func verifyBuiltinExtensionFiles(dir, src, name string) error {
 		return errors.New(name + " 扩展资源不完整")
 	}
 	return nil
+}
+
+func ignoreBuiltinExtensionNoise(entry os.DirEntry) bool {
+	name := entry.Name()
+	if name == "_metadata" && entry.IsDir() {
+		return true // Reserved by Chromium.
+	}
+	if strings.HasPrefix(name, ".") || strings.HasSuffix(name, ".tmp") {
+		return true
+	}
+	return false
 }
 
 type builtinExtensionSpec struct {

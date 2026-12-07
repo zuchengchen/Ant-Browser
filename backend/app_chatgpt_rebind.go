@@ -9,6 +9,7 @@ import (
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
+	"ant-chrome/backend/internal/logger"
 )
 
 func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProfile, paths []string, allowUnloaded bool, apply func(gptSessionCall, string, string) error) error {
@@ -16,8 +17,11 @@ func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProf
 		return errOutlookTarget
 	}
 	dir := a.resolveAppPath(filepath.Join("data", "extensions", browser.ChatGPTRebindExtensionID))
-	if !slices.ContainsFunc(paths, func(path string) bool { return sameGPTDirectory(path, dir) }) ||
-		browser.VerifyChatGPTRebindFiles(dir) != nil {
+	if !slices.ContainsFunc(paths, func(path string) bool { return sameGPTDirectory(path, dir) }) {
+		return nil
+	}
+	if err := browser.VerifyChatGPTRebindFiles(dir); err != nil {
+		logger.New("KeyPouch").Warn("换绑 Outlook 扩展校验失败，未写入邮箱", logger.F("error", err.Error()))
 		return nil
 	}
 	profileDir := a.browserMgr.ResolveUserDataDir(p)

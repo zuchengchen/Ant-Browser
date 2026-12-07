@@ -10,6 +10,22 @@ import (
 	"testing"
 )
 
+func TestVerifyBuiltinExtensionFilesIgnoresEditorTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := writeBuiltinExtensionFiles("builtinassets/chatgpt-rebind", dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyChatGPTRebindFiles(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".grok-write-fixture.tmp"), []byte("partial write"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := VerifyChatGPTRebindFiles(dir); err != nil {
+		t.Fatalf("temp editor file rejected the bundle: %v", err)
+	}
+}
+
 func TestGPTCredentialDestinationMatchesBundledExtension(t *testing.T) {
 	dir := t.TempDir()
 	if err := writeBuiltinExtensionFiles("builtinassets/keypouch-gpt", dir); err != nil {

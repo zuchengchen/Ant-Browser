@@ -35,9 +35,14 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'chatgpt-rebind-start') void begin()
 })
 
-chrome.storage.session.get(['antChatGPTRebindStatus', 'antChatGPTRebind']).then(stored => {
+chrome.storage.session.get(['antChatGPTRebindStatus', 'antChatGPTRebind']).then(async stored => {
+  const mailbox = stored.antChatGPTRebind || stored.antChatGPTRebindStatus?.mailbox
   const payload = stored.antChatGPTRebindStatus || {}
-  if (!payload.mailbox) payload.mailbox = stored.antChatGPTRebind
+  payload.mailbox = mailbox
+  if (mailbox && (!payload.status || /尚未同步 Outlook 邮箱/.test(payload.status.message || ''))) {
+    payload.status = {}
+    await chrome.storage.session.remove('antChatGPTRebindStatus').catch(() => {})
+  }
   render(payload)
 })
 
@@ -52,8 +57,11 @@ async function begin() {
   start.disabled = true
   const mailbox = await readChatGPTRebind()
   try {
-    await publish(mailbox, { step: 'account', message: mailbox ? '正在开始换绑。' : '实例尚未同步 Outlook 邮箱。' })
-    if (!mailbox) return
+    if (!mailbox) {
+      await publish(null, { step: 'error', message: '实例尚未同步 Outlook 邮箱。请从 KeyPouch 创建并打开此实例，关闭后重新打开本页。' })
+      return
+    }
+    await publish(mailbox, { step: 'account', message: '正在开始换绑。' })
     const windowId = (await chrome.windows.getCurrent()).id
     await runChatGPTRebind({
       api: chrome, windowId, mailbox,
@@ -68,7 +76,9 @@ async function begin() {
 }
 
 start.addEventListener('click', () => { void begin() })
-if (location.hash === '#run') void begin()
+if (location.hash === '#run') {
+  readChatGPTRebind().then(mailbox => { if (mailbox) void begin() })
+}
 
 showChatGPT.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'chatgpt-rebind-focus' })
