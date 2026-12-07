@@ -38,7 +38,7 @@ func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProf
 }
 
 func (a *App) publishChatGPTRebindLocked(ctx context.Context, p *BrowserProfile, paths []string, c *keypouch.LocalOutlookCredential) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	return a.withChatGPTRebindHandoffLocked(ctx, p, paths, c == nil, func(page gptSessionCall, objectID, dir string) error {
 		if c == nil {

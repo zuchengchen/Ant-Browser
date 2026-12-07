@@ -35,7 +35,8 @@ chrome.runtime.onMessage.addListener(message => {
   if (message?.type === 'chatgpt-rebind-start') void begin()
 })
 
-chrome.storage.session.get(['antChatGPTRebindStatus', 'antChatGPTRebind']).then(async stored => {
+async function loadMailboxView() {
+  const stored = await chrome.storage.session.get(['antChatGPTRebindStatus', 'antChatGPTRebind'])
   const mailbox = stored.antChatGPTRebind || stored.antChatGPTRebindStatus?.mailbox
   const payload = stored.antChatGPTRebindStatus || {}
   payload.mailbox = mailbox
@@ -44,7 +45,13 @@ chrome.storage.session.get(['antChatGPTRebindStatus', 'antChatGPTRebind']).then(
     await chrome.storage.session.remove('antChatGPTRebindStatus').catch(() => {})
   }
   render(payload)
+  if (location.hash === '#run' && mailbox?.outlookEmail && !running) void begin()
+}
+
+chrome.storage.session.onChanged.addListener(changes => {
+  if (changes.antChatGPTRebind || changes.antChatGPTRebindStatus) void loadMailboxView()
 })
+void loadMailboxView()
 
 async function publish(mailbox, current) {
   render({ mailbox, status: current, steps })
@@ -76,9 +83,6 @@ async function begin() {
 }
 
 start.addEventListener('click', () => { void begin() })
-if (location.hash === '#run') {
-  readChatGPTRebind().then(mailbox => { if (mailbox) void begin() })
-}
 
 showChatGPT.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'chatgpt-rebind-focus' })

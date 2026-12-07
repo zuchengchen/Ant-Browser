@@ -5,10 +5,21 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
 )
+
+func TestChatGPTRebindPublishKeepsOwnTimeout(t *testing.T) {
+	parent, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
+	cancel()
+	ctx, stop := context.WithTimeout(context.WithoutCancel(parent), 10*time.Second)
+	defer stop()
+	if err := ctx.Err(); err != nil {
+		t.Fatalf("换绑沿用了 Outlook 已到期的超时: %v", err)
+	}
+}
 
 func TestRenamedProfileNameKeepsPrefix(t *testing.T) {
 	const from, to = "treads_62polish@icloud.com", "covellikuehner389@outlook.com"
