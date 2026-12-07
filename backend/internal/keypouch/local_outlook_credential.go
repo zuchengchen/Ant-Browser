@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/mail"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,11 +15,12 @@ import (
 // LocalOutlookCredential is the last signed Outlook credential saved for a
 // KeyPouch record and its Ant profile.
 type LocalOutlookCredential struct {
-	Site        string `json:"site"`
-	RecordID    int64  `json:"record_id"`
-	RecordEmail string `json:"record_email"`
-	Email       string `json:"email"`
-	Password    string `json:"password"`
+	Site         string `json:"site"`
+	RecordID     int64  `json:"record_id"`
+	RecordEmail  string `json:"record_email"`
+	Email        string `json:"email"`
+	Password     string `json:"password"`
+	EmailCodeURL string `json:"email_code_url,omitempty"`
 }
 
 func (c LocalOutlookCredential) Validate() error {
@@ -29,7 +31,21 @@ func (c LocalOutlookCredential) Validate() error {
 	if strings.TrimSpace(c.Password) == "" || !utf8.ValidString(c.Password) {
 		return errors.New("Outlook 登录凭据的密码无效")
 	}
+	if !validEmailCodeURL(c.EmailCodeURL) {
+		return errors.New("Outlook 登录凭据的接码网址无效")
+	}
 	return nil
+}
+
+func validEmailCodeURL(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) > 2048 || strings.ContainsAny(value, "\r\n\t ") || !utf8.ValidString(value) {
+		return false
+	}
+	u, err := url.Parse(value)
+	return err == nil && u.Host != "" && u.User == nil && (u.Scheme == "http" || u.Scheme == "https")
 }
 
 func validOutlookEmail(value string) bool {

@@ -232,6 +232,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 		recordEmail  = "record@example.test"
 		outlookEmail = "mailbox@outlook.example.test"
 		password     = "  synthetic----pass  "
+		emailCodeURL = "https://mail.example.test/detail?email=mailbox@outlook.example.test"
 		otherID      = "abcdefabcdefabcdefabcdefabcdefab"
 	)
 	for _, tc := range []struct {
@@ -373,8 +374,11 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 							break
 						}
 						stages.Add(1)
-						args := []any{map[string]any{"value": outlookEmail}, map[string]any{"value": password}, map[string]any{"value": tc.autoNextEmail}}
-						if !workerReady.Load() || !strings.Contains(source, "stageOutlookLogin(email, password, autoNextEmail)") ||
+						args := []any{
+							map[string]any{"value": outlookEmail}, map[string]any{"value": password},
+							map[string]any{"value": tc.autoNextEmail}, map[string]any{"value": emailCodeURL},
+						}
+						if !workerReady.Load() || !strings.Contains(source, "stageOutlookLogin(email, password, autoNextEmail, emailCodeURL)") ||
 							!reflect.DeepEqual(req.Params["arguments"], args) {
 							t.Error("wrong target or credentials in the Outlook handoff")
 						}
@@ -439,7 +443,10 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 					if tc.bad == "empty" {
 						responsePassword = ""
 					}
-					_ = json.NewEncoder(w).Encode(map[string]any{"record_id": responseRecord, "outlook_email": outlookEmail, "password": responsePassword})
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"record_id": responseRecord, "outlook_email": outlookEmail, "password": responsePassword,
+						"email_code_url": emailCodeURL,
+					})
 				case route + "complete", route + "fail":
 					var receipt struct {
 						ID     string `json:"profile_id"`
@@ -492,7 +499,7 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if tc.stages == 0 && stored != nil || tc.stages == 1 && (stored == nil || stored.Password != password || stored.Email != outlookEmail || stored.RecordEmail != recordEmail || stored.Site != site.URL || stored.RecordID != recordID) {
+			if tc.stages == 0 && stored != nil || tc.stages == 1 && (stored == nil || stored.Password != password || stored.Email != outlookEmail || stored.EmailCodeURL != emailCodeURL || stored.RecordEmail != recordEmail || stored.Site != site.URL || stored.RecordID != recordID) {
 				t.Fatal("unexpected Outlook vault snapshot after handoff")
 			}
 			if tc.name != "new server" {

@@ -13,6 +13,7 @@ func TestLocalOutlookCredentialEncryptedAndBound(t *testing.T) {
 	credential := LocalOutlookCredential{
 		Site: "https://keys.example.test", RecordID: 19, RecordEmail: "member@example.test",
 		Email: "mailbox@example.test", Password: "  synthetic outlook password  ",
+		EmailCodeURL: "https://mail.example.test/detail?email=mailbox@example.test",
 	}
 	path, err := outlookCredentialPath(installation, "first")
 	if err != nil || filepath.Dir(path) != filepath.Dir(gptPath) || path == gptPath {
@@ -35,7 +36,7 @@ func TestLocalOutlookCredentialEncryptedAndBound(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, value := range []string{credential.Site, credential.RecordEmail, credential.Email, credential.Password} {
+	for _, value := range []string{credential.Site, credential.RecordEmail, credential.Email, credential.Password, credential.EmailCodeURL} {
 		if bytes.Contains(blob, []byte(value)) {
 			t.Fatal("cleartext present in saved Outlook credential")
 		}
@@ -69,6 +70,7 @@ func TestLocalOutlookCredentialEncryptedAndBound(t *testing.T) {
 	credential.RecordEmail = "renamed@example.test"
 	credential.Email = "new-mailbox@example.test"
 	credential.Password = "  synthetic refreshed password  "
+	credential.EmailCodeURL = "http://mail.example.test/inbox"
 	if err := SaveLocalOutlookCredential(installation, "first", credential); err != nil {
 		t.Fatal(err)
 	}
@@ -102,6 +104,7 @@ func TestLocalOutlookCredentialValidation(t *testing.T) {
 		"record email": func(c *LocalOutlookCredential) { c.RecordEmail = "Name <member@example.test>" },
 		"mailbox":      func(c *LocalOutlookCredential) { c.Email = "mailbox@example.test\n" },
 		"password":     func(c *LocalOutlookCredential) { c.Password = " \t\r\n " },
+		"email code":   func(c *LocalOutlookCredential) { c.EmailCodeURL = "javascript:alert(1)" },
 	} {
 		t.Run(name, func(t *testing.T) {
 			candidate := valid

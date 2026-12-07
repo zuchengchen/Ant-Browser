@@ -156,7 +156,7 @@ func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionI
 					if probe.loseClearReply.Swap(false) {
 						return
 					}
-				case extensionID == browser.OutlookLoginExtensionID && len(args) == 3 && strings.Contains(f, "stageOutlookLogin"):
+				case extensionID == browser.OutlookLoginExtensionID && len(args) == 4 && strings.Contains(f, "stageOutlookLogin"):
 					if previous, err := outlookSessionExtension(profileDir); err != nil || previous != extension {
 						t.Error("Outlook delivery started before persisting the recovery marker")
 					}

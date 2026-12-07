@@ -20,10 +20,25 @@ function normalizeEmailAddress(email) {
   return /^[^\s@]+@[^\s@]+$/.test(address) ? address : ''
 }
 
-function normalizeOutlookCredentials(email, password) {
+function normalizeEmailCodeURL(value) {
+  const text = typeof value === 'string' ? value.trim() : ''
+  if (!text || /\s/.test(text)) return ''
+  try {
+    const parsed = new URL(text)
+    if ((parsed.protocol !== 'http:' && parsed.protocol !== 'https:') || !parsed.hostname || parsed.username) return ''
+    return text
+  } catch {
+    return ''
+  }
+}
+
+function normalizeOutlookCredentials(email, password, emailCodeURL) {
   const address = normalizeEmailAddress(email)
   if (!address || typeof password !== 'string' || !password.trim()) return null
-  return { email: address, password }
+  const credentials = { email: address, password }
+  const inbox = normalizeEmailCodeURL(emailCodeURL)
+  if (inbox) credentials.emailCodeURL = inbox
+  return credentials
 }
 
 export async function waitForOutlookLoginWorker() {
@@ -49,9 +64,9 @@ export async function waitForOutlookLoginWorker() {
   return false
 }
 
-export async function stageOutlookLogin(email, password, autoNextEmail = '') {
+export async function stageOutlookLogin(email, password, autoNextEmail = '', emailCodeURL = '') {
   if (!inHandoffPage()) return false
-  const credentials = normalizeOutlookCredentials(email, password)
+  const credentials = normalizeOutlookCredentials(email, password, emailCodeURL)
   if (!credentials) return false
   try {
     await chrome.storage.session.set({
@@ -72,6 +87,9 @@ export function registerOutlookWorker(api) {
     try {
       const credentials = await readOutlookCredentials(api)
       const { id: tabId } = await api.tabs.create({ windowId, url: outlookSelectorURL })
+      if (credentials?.emailCodeURL) {
+        await api.tabs.create({ windowId, url: credentials.emailCodeURL, active: false }).catch(() => {})
+      }
       if (!credentials || !Number.isInteger(tabId) || tabId < 0) return
       const state = await automateOutlookLogin(api, tabId, credentials)
       await showOutlookStatus(api, tabId, state).catch(() => {})
@@ -98,7 +116,7 @@ async function readOutlookCredentials(api) {
   try {
     const stored = await api.storage.session.get([loginKey, recoveryNextKey])
     const saved = stored[loginKey]
-    const credentials = normalizeOutlookCredentials(saved?.email, saved?.password)
+    const credentials = normalizeOutlookCredentials(saved?.email, saved?.password, saved?.emailCodeURL)
     if (credentials) credentials.autoNextEmail = normalizeEmailAddress(stored[recoveryNextKey])
     return credentials
   } catch {

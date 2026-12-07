@@ -89,11 +89,11 @@ func stageOutlookCredential(page gptSessionCall, objectID, profileDir, dir strin
 	if err := rememberOutlookSessionExtension(profileDir, dir); err != nil {
 		return errOutlookSession
 	}
-	const stage = `async function (email, password, autoNextEmail) {
+	const stage = `async function (email, password, autoNextEmail, emailCodeURL) {
 		const {stageOutlookLogin} = await import(chrome.runtime.getURL('login.js'))
-		return await stageOutlookLogin(email, password, autoNextEmail) === true
+		return await stageOutlookLogin(email, password, autoNextEmail, emailCodeURL) === true
 	}`
-	args := []map[string]any{{"value": c.Email}, {"value": c.Password}, {"value": localOutlookAutoNextEmail()}}
+	args := []map[string]any{{"value": c.Email}, {"value": c.Password}, {"value": localOutlookAutoNextEmail()}, {"value": c.EmailCodeURL}}
 	if !callExtensionHandoff(page, objectID, stage, args) {
 		return errOutlookSession
 	}
@@ -141,14 +141,18 @@ func (a *App) syncKeyPouchOutlookCredential(ctx context.Context, device *keypouc
 		}
 		input := map[string]any{"profile_id": id, "record_id": claim.RecordID, "email": claim.Email}
 		var response struct {
-			RecordID int64  `json:"record_id"`
-			Email    string `json:"outlook_email"`
-			Password string `json:"password"`
+			RecordID     int64  `json:"record_id"`
+			Email        string `json:"outlook_email"`
+			Password     string `json:"password"`
+			EmailCodeURL string `json:"email_code_url"`
 		}
 		if err := device.Post(ctx, path+"outlook-credentials", input, &response); err != nil {
 			return errOutlookCredentialRequest
 		}
-		c := keypouch.LocalOutlookCredential{Site: site, RecordID: response.RecordID, RecordEmail: claim.Email, Email: response.Email, Password: response.Password}
+		c := keypouch.LocalOutlookCredential{
+			Site: site, RecordID: response.RecordID, RecordEmail: claim.Email,
+			Email: response.Email, Password: response.Password, EmailCodeURL: response.EmailCodeURL,
+		}
 		if c.RecordID != claim.RecordID || c.Validate() != nil {
 			return errOutlookCredential
 		}

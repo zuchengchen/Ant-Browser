@@ -18,6 +18,7 @@ const consumerAuthorize = 'https://login.live.com/oauth20_authorize.srf?redirect
   encodeURIComponent(outlookMail)
 const email = 'mailbox@outlook.example.test'
 const password = 'synthetic ---- password '
+const emailCodeURL = 'http://acg-mail-tool.example.test/detail?email=mailbox@outlook.example.test'
 const recoveryEmail = 'binginingbot3@gmail.com'
 const recoveryPrompt = 'https://account.live.com/interrupt/credentialaction'
 const openedTab = 27
@@ -464,6 +465,22 @@ test('a staged account waits for a toolbar click and deduplicates concurrent cli
   assert.deepEqual(browser.session, { antOutlookLogin: { email, password }, outlookRecoveryNextEmail: '' })
 })
 
+test('a staged mailbox also opens the inbox code page in the same window', { timeout: 5000 }, async t => {
+  const usernamePage = signInDocument('email')
+  const passwordPage = signInDocument('password', { url: microsoftLogin, formEmail: email })
+  const browser = await chromiumFixture(t, [usernamePage, passwordPage, { url: outlookMail }])
+  assert.equal(await stageOutlookLogin(email, password, '', emailCodeURL), true)
+  assert.deepEqual(browser.session, {
+    antOutlookLogin: { email, password, emailCodeURL }, outlookRecoveryNextEmail: '',
+  })
+  await browser.click({ windowId })
+  assert.deepEqual(browser.opened, [
+    { windowId, url: toolbarMailURL },
+    { windowId, url: emailCodeURL, active: false },
+  ])
+  assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
+})
+
 test('a consumer account password form is also supported after the email step', { timeout: 5000 }, async t => {
   const usernamePage = signInDocument('email')
   const passwordPage = signInDocument('password', { url: 'https://login.live.com/login.srf', formEmail: email })
@@ -681,6 +698,8 @@ test('only the top-level handoff page can stage one account and a runtime messag
   assert.deepEqual(browser.session, {})
   assert.equal(await stageOutlookLogin('previous@example.test', 'previous password', recoveryEmail), true)
   assert.equal(browser.session.outlookRecoveryNextEmail, recoveryEmail)
+  assert.equal(await stageOutlookLogin(email, password, '', 'javascript:alert(1)'), true)
+  assert.deepEqual(browser.session, { antOutlookLogin: { email, password }, outlookRecoveryNextEmail: '' })
   assert.equal(await stageOutlookLogin(email, password), true)
   assert.deepEqual(browser.session, { antOutlookLogin: { email, password }, outlookRecoveryNextEmail: '' })
   assert.deepEqual(browser.opened, [])
