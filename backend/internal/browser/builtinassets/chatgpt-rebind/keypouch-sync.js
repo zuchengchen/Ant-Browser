@@ -141,14 +141,32 @@ export async function syncKeyPouchUsername(mailbox, onStatus) {
 }
 
 export async function notifyAntRebindApplied(applied) {
+  const body = {
+    from: applied?.from || '',
+    to: applied?.to || '',
+    site: applied?.site || '',
+    recordId: Number.isSafeInteger(applied?.recordId) ? applied.recordId : 0,
+  }
+  for (const port of [19876, 19877]) {
+    try {
+      const response = await fetch('http://127.0.0.1:' + port + '/api/chatgpt-rebind/applied', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(body),
+      })
+      if (!response.ok) continue
+      const result = await response.json().catch(() => null)
+      if (result?.ok) return result
+    } catch { /* try the next local port */ }
+  }
   const url = encodeChatGPTRebindAppliedLink(applied)
-  if (!url) return false
+  if (!url) return { ok: false }
   try {
     const tab = await chrome.tabs.create({ url, active: false })
     setTimeout(() => { if (tab?.id) chrome.tabs.remove(tab.id).catch(() => {}) }, 4000)
-    return true
   } catch {
     window.open(url, '_blank', 'noopener')
-    return true
   }
+  return { ok: true, usernameError: 'local-protocol' }
 }

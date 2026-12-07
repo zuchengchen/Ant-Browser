@@ -51,6 +51,27 @@ type LaunchRequest struct {
 	LaunchRequestParams
 }
 
+// ChatGPTRebindApplyRequest is the local HTTP payload from the rebind extension.
+type ChatGPTRebindApplyRequest struct {
+	From     string
+	To       string
+	Site     string
+	RecordID int64
+}
+
+// ChatGPTRebindApplyReply reports local rename and KeyPouch username sync.
+type ChatGPTRebindApplyReply struct {
+	ProfileName     string
+	UsernameUpdated bool
+	UsernameSkipped string
+	UsernameError   string
+}
+
+// ChatGPTRebindApplier is implemented by App to apply a finished Outlook rebind.
+type ChatGPTRebindApplier interface {
+	ApplyChatGPTRebindFromLaunch(req ChatGPTRebindApplyRequest) (ChatGPTRebindApplyReply, error)
+}
+
 // BrowserStarterWithParams 可选接口：支持带参数启动实例
 type BrowserStarterWithParams interface {
 	StartInstanceWithParams(profileId string, params LaunchRequestParams) (*browser.Profile, error)

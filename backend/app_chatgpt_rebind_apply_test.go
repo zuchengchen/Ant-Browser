@@ -85,8 +85,12 @@ func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied := chatGPTRebindApplied{From: from, To: to, Site: gpt.Site, RecordID: gpt.RecordID}
-	if err := app.applyChatGPTRebindApplied(context.Background(), applied); err != nil {
+	result, err := app.applyChatGPTRebindApplied(context.Background(), applied)
+	if err != nil {
 		t.Fatal(err)
+	}
+	if result.UsernameError == "" {
+		t.Fatal("unpaired site must report a KeyPouch username error")
 	}
 	if p.ProfileName != "ops "+to {
 		t.Fatalf("profile name = %q", p.ProfileName)
@@ -99,7 +103,7 @@ func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 	if err != nil || storedOutlook == nil || storedOutlook.RecordEmail != to || storedOutlook.Email != to || storedOutlook.Password != outlook.Password {
 		t.Fatalf("outlook credential = %+v err=%v", storedOutlook, err)
 	}
-	if err := app.applyChatGPTRebindApplied(context.Background(), applied); err != nil {
+	if _, err := app.applyChatGPTRebindApplied(context.Background(), applied); err != nil {
 		t.Fatal(err)
 	}
 	if p.ProfileName != "ops "+to {
@@ -125,7 +129,7 @@ func TestApplyChatGPTRebindRejectsNameConflict(t *testing.T) {
 	if err := app.saveLocalGPTCredential(p.ProfileId, gpt); err != nil {
 		t.Fatal(err)
 	}
-	err := app.applyChatGPTRebindApplied(context.Background(), chatGPTRebindApplied{
+	_, err := app.applyChatGPTRebindApplied(context.Background(), chatGPTRebindApplied{
 		From: from, To: to, Site: gpt.Site, RecordID: gpt.RecordID,
 	})
 	if !errors.Is(err, browser.ErrBoundProfileConflict) {

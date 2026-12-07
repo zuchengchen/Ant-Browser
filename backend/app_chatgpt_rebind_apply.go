@@ -6,11 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"net/mail"
+	"os"
 	"strings"
 	"time"
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
+	"ant-chrome/backend/internal/launchcode"
 	"ant-chrome/backend/internal/logger"
 )
 
@@ -21,6 +23,13 @@ type chatGPTRebindApplied struct {
 	To       string `json:"to"`
 	Site     string `json:"site,omitempty"`
 	RecordID int64  `json:"recordId,omitempty"`
+}
+
+type chatGPTRebindApplyResult struct {
+	ProfileName     string `json:"profileName,omitempty"`
+	UsernameUpdated bool   `json:"usernameUpdated"`
+	UsernameSkipped string `json:"usernameSkipped,omitempty"`
+	UsernameError   string `json:"usernameError,omitempty"`
 }
 
 func IsChatGPTRebindLink(raw string) bool {
@@ -93,17 +102,35 @@ func HandleChatGPTRebindLink(a *App, raw string) {
 		return
 	}
 	_ = a.startBackgroundTask(func(ctx context.Context) {
-		if err := a.handleChatGPTRebindApplied(ctx, applied); err != nil && ctx.Err() == nil {
+		result, err := a.handleChatGPTRebindApplied(ctx, applied)
+		if err != nil && ctx.Err() == nil {
 			logger.New("KeyPouch").Warn("换绑后同步实例名失败", logger.F("error", err.Error()))
+		}
+		if result.UsernameError != "" {
+			logger.New("KeyPouch").Warn("换绑后未更新 KeyPouch 账号名", logger.F("error", result.UsernameError))
 		}
 	})
 }
 
-func (a *App) handleChatGPTRebindApplied(ctx context.Context, applied chatGPTRebindApplied) error {
+func (a *App) ApplyChatGPTRebindFromLaunch(req launchcode.ChatGPTRebindApplyRequest) (launchcode.ChatGPTRebindApplyReply, error) {
+	applied := chatGPTRebindApplied{From: req.From, To: req.To, Site: req.Site, RecordID: req.RecordID}
+	if err := applied.validate(); err != nil {
+		return launchcode.ChatGPTRebindApplyReply{}, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	result, err := a.handleChatGPTRebindApplied(ctx, applied)
+	return launchcode.ChatGPTRebindApplyReply{
+		ProfileName: result.ProfileName, UsernameUpdated: result.UsernameUpdated,
+		UsernameSkipped: result.UsernameSkipped, UsernameError: result.UsernameError,
+	}, err
+}
+
+func (a *App) handleChatGPTRebindApplied(ctx context.Context, applied chatGPTRebindApplied) (chatGPTRebindApplyResult, error) {
 	a.keyPouchActionMu.Lock()
 	defer a.keyPouchActionMu.Unlock()
 	if err := ctx.Err(); err != nil || a.browserMgr == nil {
-		return err
+		return chatGPTRebindApplyResult{}, err
 	}
 	return a.applyChatGPTRebindApplied(ctx, applied)
 }
@@ -136,8 +163,10 @@ func renamedProfileName(current, from, to string) string {
 	return to
 }
 
-func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebindApplied) error {
+func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebindApplied) (chatGPTRebindApplyResult, error) {
 	var updated *BrowserProfile
+	var result chatGPTRebindApplyResult
+	var profileID string
 	err := func() error {
 		m := a.browserMgr
 		m.Mutex.Lock()
@@ -146,6 +175,7 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 		if p == nil {
 			return errors.New("未找到对应实例")
 		}
+		profileID = p.ProfileId
 		nextName := renamedProfileName(p.ProfileName, applied.From, applied.To)
 		if nextName == "" {
 			return errors.New("换绑后的实例名无效")
@@ -215,10 +245,53 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 			}
 		}
 		updated = copyBrowserProfileSnapshot(p)
+		result.ProfileName = p.ProfileName
 		return nil
 	}()
 	a.emitBrowserInstanceUpdated(updated)
-	return err
+	if err != nil {
+		return result, err
+	}
+	if applied.Site != "" && applied.RecordID > 0 && profileID != "" {
+		skipped, syncErr := a.syncKeyPouchRebindUsername(ctx, applied.Site, applied.RecordID, profileID, applied.From, applied.To)
+		if syncErr != nil {
+			result.UsernameError = syncErr.Error()
+			logger.New("KeyPouch").Warn("换绑后未更新 KeyPouch 账号名", logger.F("error", syncErr.Error()))
+		} else if skipped != "" {
+			result.UsernameSkipped = skipped
+		} else {
+			result.UsernameUpdated = true
+		}
+	}
+	return result, nil
+}
+
+func (a *App) syncKeyPouchRebindUsername(ctx context.Context, site string, recordID int64, profileID, from, to string) (string, error) {
+	d, err := a.keyPouchDevice(site, false)
+	if errors.Is(err, os.ErrNotExist) {
+		return "", errors.New("本机未配对该 KeyPouch 站点")
+	}
+	if err != nil {
+		return "", err
+	}
+	var out struct {
+		Username string `json:"username"`
+		Updated  bool   `json:"updated"`
+		Skipped  string `json:"skipped"`
+	}
+	err = d.Post(ctx, "/api/ant/device/records/username", map[string]any{
+		"record_id": recordID, "profile_id": profileID, "username": to, "from": from,
+	}, &out)
+	if err != nil {
+		return "", err
+	}
+	if out.Skipped != "" {
+		return out.Skipped, nil
+	}
+	if !out.Updated {
+		return "", errors.New("KeyPouch 账号名尚未变为 Outlook 邮箱")
+	}
+	return "", nil
 }
 
 func (a *App) renameChatGPTRebindProfileLocked(p *BrowserProfile, from, to string) error {
