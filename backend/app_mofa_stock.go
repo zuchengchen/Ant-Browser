@@ -308,8 +308,16 @@ func mofaStockOAuthRejected(message string) bool {
 			return true
 		}
 	}
-	if code, ok := strings.CutPrefix(message, "OpenAI upstream authentication failed (401):"); ok {
-		return mofaStockRejectedTokenCode(strings.TrimSpace(code))
+	if remainder, ok := strings.CutPrefix(message, "OpenAI upstream authentication failed (401)"); ok {
+		remainder = strings.TrimSpace(remainder)
+		if remainder == "" {
+			return true
+		}
+		if code, ok := strings.CutPrefix(remainder, ":"); ok {
+			code = strings.TrimSpace(code)
+			return code == "" || mofaStockRejectedTokenCode(code)
+		}
+		return false
 	}
 	body, ok := strings.CutPrefix(message, "Authentication failed (401):")
 	if !ok {

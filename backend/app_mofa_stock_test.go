@@ -17,6 +17,8 @@ const mofaStockFixtureEmail = "chat+test@example.invalid"
 
 const mofaStockFixtureUpstreamRevoked401 = "OpenAI upstream authentication failed (401): token_revoked"
 
+const mofaStockFixtureUpstreamAuth401 = "OpenAI upstream authentication failed (401)"
+
 const mofaStockFixtureExpired401 = `Authentication failed (401): {
 	"error":{"type":"invalid_request_error","code":"token_expired","message":"Provided authentication token is expired.","param":null},
 	"status":401,
@@ -147,6 +149,8 @@ func TestMofaStockLookup(t *testing.T) {
 		{"revoked authorization", []map[string]any{revoked}, result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
 		{"revoked authorization outside group", []map[string]any{revokedOutsideGroup}, result("reauthorization_required", "Fixture ChatGPT", 31, false), nil},
 		{"upstream revoked token before expiry", accountsWithError(mofaStockFixtureUpstreamRevoked401), result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
+		{"upstream authentication failed without code", accountsWithError(mofaStockFixtureUpstreamAuth401), result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
+		{"upstream authentication failed with empty code", accountsWithError("OpenAI upstream authentication failed (401):"), result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
 		{"upstream invalid token", accountsWithError("OpenAI upstream authentication failed (401): invalid_token"), result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
 		{"upstream non-401 with revoked code", accountsWithError("OpenAI upstream authentication failed (429): token_revoked"), mofaStockResult{}, errMofaStockHealth},
 		{"upstream API key failure", accountsWithError("OpenAI upstream authentication failed (401): invalid_api_key"), mofaStockResult{}, errMofaStockHealth},

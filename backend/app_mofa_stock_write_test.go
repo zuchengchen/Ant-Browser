@@ -216,6 +216,8 @@ func TestMofaStockOAuthRenewalReadback(t *testing.T) {
 	rejectedExpired["error_message"] = mofaStockFixtureExpired401
 	upstreamRevoked := account("error", mofaWriteProxyID, 34, mofaWriteGroupID)
 	upstreamRevoked["error_message"] = mofaStockFixtureUpstreamRevoked401
+	upstreamAuth401 := account("error", mofaWriteProxyID, 34, mofaWriteGroupID)
+	upstreamAuth401["error_message"] = mofaStockFixtureUpstreamAuth401
 	renewed := account("active", mofaWriteProxyID, 34, mofaWriteGroupID)
 	enabled := account("active", mofaWriteProxyID, 34, mofaWriteGroupID)
 	enabled["schedulable"] = true
@@ -230,6 +232,7 @@ func TestMofaStockOAuthRenewalReadback(t *testing.T) {
 		{"scheduling disabled when error clears", previous, renewed, nil},
 		{"provider rejected expired token", rejectedExpired, renewed, nil},
 		{"upstream revoked token before expiry with scheduling disabled", upstreamRevoked, renewed, nil},
+		{"upstream authentication failed without code", upstreamAuth401, renewed, nil},
 		{"unexpectedly enabled scheduling", previouslyPaused, enabled, errMofaStockRenewalSettings},
 		{"changed proxy", previous, account("active", mofaWriteProxyID+1, 34, mofaWriteGroupID), errMofaStockRenewalSettings},
 		{"lost original group", previous, account("active", mofaWriteProxyID, mofaWriteGroupID), errMofaStockRenewalSettings},
