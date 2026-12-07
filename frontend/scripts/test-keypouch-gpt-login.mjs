@@ -439,20 +439,36 @@ function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, cur
   return actions
 }
 
-test('an explicit first-party re-login submits the matching email, password and authenticator once through Add account', async t => {
+test('an explicit first-party re-login waits for Add account navigation to commit before submitting email, password and authenticator once', async t => {
   const home = 'https://chatgpt.com/'
   const menus = []
-  const b = browser(t, { url: home, returnHome: () => {
-    b.navigate({ url: home })
-    renderMenu()
-  } })
+  let pendingEmailNavigation = false, pendingPolls = 0, prematureSettings = 0
+  const b = browser(t, {
+    url: home,
+    accountSettings: () => {
+      if (pendingEmailNavigation) prematureSettings++
+      return verified
+    },
+    returnHome: () => {
+      b.navigate({ url: home })
+      renderMenu()
+    },
+  })
   const prompt = loginEntry + '?next=' + encodeURIComponent('/?account_switch=true&account_switch_login=offline-fixture')
   function openEmailForm() {
-    b.navigate({ kind: 'email', url: prompt, next: {
-      kind: 'password', url: auth + '/log-in/password', text: email, next: {
-        kind: 'totp', url: auth + '/mfa-challenge/fixture', text: 'Check your authenticator app', next: verified,
-      },
-    } })
+    // tabs.get publishes the destination while the original signed-in DOM,
+    // including its profile button, is still available for script execution.
+    pendingEmailNavigation = true
+    b.page.pendingUrl = prompt
+    b.page.onTabPoll = () => {
+      if (++pendingPolls < 3) return
+      pendingEmailNavigation = false
+      b.navigate({ kind: 'email', url: prompt, next: {
+        kind: 'password', url: auth + '/log-in/password', text: email, next: {
+          kind: 'totp', url: auth + '/mfa-challenge/fixture', text: 'Check your authenticator app', next: verified,
+        },
+      } })
+    }
   }
   function renderMenu() {
     menus.push(sameAccountSwitcher(b, [email], openEmailForm, { hoverOnly: true, currentWorkspace: true }))
@@ -463,12 +479,36 @@ test('an explicit first-party re-login submits the matching email, password and 
     codeRequests++
     return { value: '016432', expires: Date.now() + 30000 }
   }, { reauthenticateSameAccount: true })
+  assert.equal(prematureSettings, 0, 'the old homepage must not interrupt the pending Add account navigation')
+  assert.equal(pendingPolls, 3)
   assert.equal(outcome.status, 'success')
   assert.match(outcome.message, /重新登录.*核对账号邮箱/)
   assert.deepEqual(menus.flat(), ['add'])
   assert.deepEqual(b.clicks.map(({ kind, value }) => [kind, value]), [['email', email], ['password', password], ['totp', '016432']])
   assert.equal(codeRequests, 1)
   assert.deepEqual(b.urls, [home, settings, home, prompt, auth + '/log-in/password', auth + '/mfa-challenge/fixture', settings, home])
+})
+
+test('a cancelled Add account navigation cannot verify the unchanged homepage as a reused login', async t => {
+  const home = 'https://chatgpt.com/'
+  const b = browser(t, { url: home })
+  let polls = 0
+  const actions = sameAccountSwitcher(b, [email], () => {
+    b.page.pendingUrl = loginEntry
+    b.page.onTabPoll = page => {
+      if (++polls === 2) {
+        page.pendingUrl = undefined
+        page.onTabPoll = undefined
+      }
+    }
+  })
+  const outcome = await b.run(account, undefined, { reauthenticateSameAccount: true })
+  assert.notEqual(outcome.status, 'success')
+  assert.equal(outcome.verdict, undefined)
+  assert.deepEqual(actions, ['add'])
+  assert.deepEqual(b.urls, [home])
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
 })
 
 test('a workspace current marker cannot authenticate an unmarked email or authorize a changed account menu', async t => {

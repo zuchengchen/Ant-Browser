@@ -782,7 +782,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   const id = crypto.randomUUID()
   const submitted = new Map()
   let usedSavedCredential = false
-  let verifiedReauthCurrent = false, reauthEntryDocument, followedFirstPartyLogin = false
+  let verifiedReauthCurrent = false, reauthEntryDocument
   const finishResult = reason => {
     const outcome = result(reason === 'credentialRejected' ? 'rejected' : reason)
     if (reauthenticateSameAccount && reason === 'success') {
@@ -887,7 +887,9 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
       const openedLogin = submitted.has('login') || submitted.has('addAccount') && !submitted.has('returnFromSignOut')
         || reauthenticateSameAccount && submitted.has('email')
-      if (reauthenticateSameAccount && openedLogin && !/^https:\/\/chatgpt\.com\/(?:[?#]|$)/.test(url)) followedFirstPartyLogin = true
+      // Add account can start loading the email page while the old homepage
+      // still handles injections. Leave that navigation to ChatGPT.
+      if (reauthenticateSameAccount && openedLogin && (tab.pendingUrl || tab.status === 'loading')) continue
       const checkingReauthCurrent = reauthenticateSameAccount && !openedLogin && submitted.has('checkReauthCurrent')
       const info = { id, redirectPages: signInRedirectPages, retry: confirmedRetry, retryStages, reauthenticateSameAccount, openedLogin, checkingReauthCurrent, verifiedReauthCurrent }
       if (redirectTab) redirectDeadline ||= Date.now() + redirectTimeout
@@ -898,8 +900,8 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
           offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher: useAccountSwitcher || reauthenticateSameAccount,
           restartedLogin: submitted.has('restartLogin'),
           confirmedSignOut: useAccountSwitcher && !reauthenticateSameAccount && submitted.has('confirmSignOut'),
-          verifyingSwitch: useAccountSwitcher && (switchedAt !== undefined || confirmedEmail)
-            || reauthenticateSameAccount && openedLogin && (confirmedEmail || followedFirstPartyLogin),
+          verifyingSwitch: reauthenticateSameAccount ? openedLogin && !!reauthEntryDocument && documentId !== reauthEntryDocument
+            : useAccountSwitcher && (switchedAt !== undefined || confirmedEmail),
           switchSettling: switchedAt !== undefined && Date.now() - switchedAt < 1200,
         })
       }
@@ -908,10 +910,18 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         inspection = await executeLoginScript(tabId, { frameIds: [0] }, info)
       } catch { continue } // A navigation can destroy the document between these calls.
       documentId = inspection.documentId
-      if (reauthEntryDocument && openedLogin && documentId !== reauthEntryDocument) followedFirstPartyLogin = true
       const stage = inspection.result
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
+      if (reauthenticateSameAccount && openedLogin && stage && !['waiting', 'signInRedirect', 'credentialRejected'].includes(stage)
+        && (stage === 'success' || !Object.hasOwn(messages, stage))) {
+        // The original homepage may show an email dialog in place. Only a
+        // different committed document can confirm the resulting session.
+        if (documentId === reauthEntryDocument && stage !== 'email' && stage !== 'anotherAccount') continue
+        const current = await chrome.tabs.get(tabId)
+        if (stopped()) return stoppedResult()
+        if (current.pendingUrl || current.status === 'loading' || current.url !== tab.url) continue
+      }
       if (pendingRetry?.stage === 'restartLogin' && documentId !== pendingRetry.documentId && tab.url === loginEntry && !tab.pendingUrl) {
         // The committed public entry can confirm a restart whose script reply was lost.
         confirmRetry(pendingRetry.retry)
