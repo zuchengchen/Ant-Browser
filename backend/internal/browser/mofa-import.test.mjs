@@ -375,7 +375,9 @@ for (const expired of [false, true]) {
 }
 
 for (const [status, schedulable, message] of [
+  ['imported', false, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['reauthorized', false, '已重新授权原账号，并确认账号在「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
+  ['group_added', false, '已将原账号加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['skipped', false, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。该账号的 MOFA 调度当前已关闭。'],
   ['reauthorized', true, '已重新授权原账号，并确认账号在「GPT-不降智」。'],
   ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。'],
