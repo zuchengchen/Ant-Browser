@@ -19,7 +19,21 @@ const keyPouchGPTTestPrefix = "/api/ant/device/instance-opens/"
 func keyPouchGPTLoginTestSite(t *testing.T, app *App, serve http.HandlerFunc) *keypouch.Device {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost || r.Header.Get("X-Ant-Signature") == "" {
+		if r.Method != http.MethodPost {
+			t.Error("expected POST")
+			http.Error(w, "method", http.StatusMethodNotAllowed)
+			return
+		}
+		if r.URL.Path == "/api/gpt-plugin/local-login-attempt" {
+			if r.Header.Get("X-Ant-Signature") != "" {
+				t.Error("login attempt used the signed device route")
+				http.Error(w, "signed", http.StatusUnauthorized)
+				return
+			}
+			serve(w, r)
+			return
+		}
+		if r.Header.Get("X-Ant-Signature") == "" {
 			t.Error("missing signed device request")
 			http.Error(w, "missing signature", http.StatusUnauthorized)
 			return
@@ -77,7 +91,20 @@ func TestKeyPouchGPTLoginUsesTheSameConfiguredInstanceForDifferentRecords(t *tes
 		profile.Pid = 1
 	}
 	requests := make(chan string, 16)
+	attempts := make(chan string, 8)
 	device := keyPouchGPTLoginTestSite(t, app, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/gpt-plugin/local-login-attempt" {
+			var req struct {
+				Binding string `json:"binding"`
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil || r.Header.Get("X-Ant-Signature") != "" {
+				http.Error(w, "wrong attempt", http.StatusBadRequest)
+				return
+			}
+			attempts <- req.Binding
+			_ = json.NewEncoder(w).Encode(map[string]string{"attempt": strings.Repeat("d", 32)})
+			return
+		}
 		ticket, operation, _ := strings.Cut(strings.TrimPrefix(r.URL.Path, keyPouchGPTTestPrefix), "/")
 		claim, ok := claims[ticket]
 		if !ok {
@@ -141,8 +168,16 @@ func TestKeyPouchGPTLoginUsesTheSameConfiguredInstanceForDifferentRecords(t *tes
 			}
 		}
 		select {
+		case binding := <-attempts:
+			if binding != ticket+"."+strings.Repeat("c", 43) {
+				t.Fatal("login attempt used a different binding")
+			}
+		default:
+			t.Fatal("desktop did not claim the login receipt")
+		}
+		select {
 		case received := <-probe.requested:
-			if received.ticket != ticket || received.record != claim.RecordID || received.email != claim.Email {
+			if received.ticket != ticket || received.record != claim.RecordID || received.email != claim.Email || received.attempt != strings.Repeat("d", 32) {
 				t.Fatal("extension received a different login account")
 			}
 		default:
@@ -161,6 +196,83 @@ func TestKeyPouchGPTLoginUsesTheSameConfiguredInstanceForDifferentRecords(t *tes
 	credential, err := app.readLocalGPTCredential(id)
 	if err != nil || credential == nil || *credential != saved || probe.writes.Load() != 0 || !probe.hasSession.Load() {
 		t.Fatal("login changed the previously saved account")
+	}
+}
+
+func TestKeyPouchGPTLoginStartsWhenProfileDidNotSelectTheExtension(t *testing.T) {
+	isolateKeyPouchUser(t)
+	app := ugCompatApp(t)
+	profile, err := app.BrowserProfileCreate(BrowserProfileInput{
+		ProfileName: "login-target@example.test", UserDataDir: t.TempDir(),
+		ProxyId: "__direct__",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := profile.ProfileId
+	if err := app.SaveKeyPouchGPTLoginProfile(id); err != nil {
+		t.Fatal(err)
+	}
+	m := app.browserMgr
+	if err := m.SyncBuiltinExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ExtensionDAO.SetProfileSettings(id, nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if paths := m.ProfileExtensionLoadPaths(profile); len(paths) != 0 {
+		t.Fatalf("profile load paths = %v, want none", paths)
+	}
+	ext := app.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory))
+	probe := testRetainedGPTDebug(t, m.ResolveUserDataDir(profile), ext)
+	profile.Running, profile.DebugReady, profile.DebugPort = true, true, probe.port
+	if runtime.GOOS == "windows" {
+		profile.Pid = 1
+	}
+	ticket := strings.Repeat("a", 32)
+	claim := keyPouchOpenClaim{Action: "login-gpt", RecordID: 41, Email: "first@example.test", GroupID: 3, GroupName: "Vault group", CredentialSync: true, LoginReporting: true}
+	started := make(chan bool, 1)
+	keyPouchGPTLoginTestSite(t, app, func(w http.ResponseWriter, r *http.Request) {
+		out := json.NewEncoder(w)
+		switch r.URL.Path {
+		case "/api/gpt-plugin/local-login-attempt":
+			_ = out.Encode(map[string]string{"attempt": strings.Repeat("d", 32)})
+		case keyPouchGPTTestPrefix + ticket + "/claim":
+			_ = out.Encode(claim)
+		case keyPouchGPTTestPrefix + ticket + "/credentials":
+			_ = out.Encode(map[string]any{"record_id": claim.RecordID, "email": claim.Email, "password": "fixture", "totp_secret": "", "login_binding": ticket + "." + strings.Repeat("c", 43)})
+		case keyPouchGPTTestPrefix + ticket + "/complete":
+		case keyPouchGPTTestPrefix + ticket + "/login-status":
+			var req struct {
+				Started bool `json:"started"`
+			}
+			if json.NewDecoder(r.Body).Decode(&req) != nil {
+				t.Error("invalid login-status")
+			}
+			started <- req.Started
+		default:
+			t.Errorf("unexpected login operation %q", r.URL.Path)
+			http.NotFound(w, r)
+		}
+	})
+	if err := app.handleKeyPouchAction(context.Background(), "login-gpt", ticket, func(int) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case ok := <-started:
+		if !ok {
+			t.Fatal("login did not start on an instance that omitted the toolbar extension")
+		}
+	default:
+		t.Fatal("missing login-status receipt")
+	}
+	select {
+	case received := <-probe.requested:
+		if received.email != claim.Email || received.attempt != strings.Repeat("d", 32) {
+			t.Fatal("extension received a different login account")
+		}
+	default:
+		t.Fatal("the configured instance did not receive the request")
 	}
 }
 

@@ -50,6 +50,38 @@ func TestNormalizeOriginAndDeviceAcceptTheSameSiteRoots(t *testing.T) {
 	}
 }
 
+func TestDeviceClaimsGPTLoginAttemptWithoutADeviceSignature(t *testing.T) {
+	const binding = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	const attempt = "cccccccccccccccccccccccccccccccc"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != "/api/gpt-plugin/local-login-attempt" || r.Header.Get("X-Ant-Signature") != "" {
+			t.Error("login attempt used the signed device route")
+			http.Error(w, "wrong route", http.StatusBadRequest)
+			return
+		}
+		var req struct {
+			Binding string `json:"binding"`
+		}
+		if json.NewDecoder(r.Body).Decode(&req) != nil || req.Binding != binding {
+			http.Error(w, "wrong binding", http.StatusBadRequest)
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]string{"attempt": attempt})
+	}))
+	t.Cleanup(server.Close)
+	device, err := NewDevice(server.URL, make([]byte, ed25519.SeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := device.ClaimGPTLoginAttempt(context.Background(), binding)
+	if err != nil || got != attempt {
+		t.Fatalf("attempt = %q (%v), want %q", got, err, attempt)
+	}
+	if _, err := device.ClaimGPTLoginAttempt(context.Background(), "invalid"); err == nil {
+		t.Fatal("invalid binding was accepted")
+	}
+}
+
 func TestDevicePairsAndSignsNativeRuntimeTransitions(t *testing.T) {
 	pub, private, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

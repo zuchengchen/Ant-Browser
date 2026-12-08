@@ -81,6 +81,7 @@ export function requestedGPTLogin(ticket, value) {
   if (!receiptToken(ticket) || typeof entry.loginBinding !== 'string' || !entry.loginBinding.startsWith(ticket + '.')) {
     throw new VaultError('login_request')
   }
+  const presetAttempt = receiptToken(value.loginAttempt)
   return {
     record: accountSummary(entry),
     vault: {
@@ -89,10 +90,9 @@ export function requestedGPTLogin(ticket, value) {
         entry = null
         signal.throwIfAborted()
         if (!current) throw new VaultError('login_request')
-        const attempt = await localLoginAttempt(current, signal)
+        const attempt = presetAttempt || await localLoginAttempt(current, signal)
         signal.throwIfAborted()
-        if (!attempt) throw new VaultError('login_request')
-        return { email: current.email, password: current.password, totpSecret: current.totpSecret, attempt }
+        return { email: current.email, password: current.password, totpSecret: current.totpSecret, ...(attempt && { attempt }) }
       },
     },
   }

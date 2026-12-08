@@ -85,8 +85,8 @@ type retainedGPTDebug struct {
 }
 
 type receivedGPTRequest struct {
-	ticket, email string
-	record        int64
+	ticket, email, attempt string
+	record                 int64
 }
 
 func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedGPTDebug {
@@ -188,9 +188,10 @@ func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionI
 					ticket, _ := ticketArg["value"].(string)
 					record, _ := recordArg["value"].(map[string]any)
 					email, _ := record["email"].(string)
+					attempt, _ := record["loginAttempt"].(string)
 					id, _ := record["recordId"].(float64)
 					select {
-					case probe.requested <- receivedGPTRequest{ticket, email, int64(id)}:
+					case probe.requested <- receivedGPTRequest{ticket, email, attempt, int64(id)}:
 					default:
 						t.Error("unexpected extra GPT requests")
 					}

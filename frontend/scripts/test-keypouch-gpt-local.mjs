@@ -248,7 +248,7 @@ async function picker(t, options = {}) {
       return { [localKey]: state.entry }
     } }, onChanged: state.storageEvents },
     permissions: { contains: async () => { state.permissionChecks++; return false } },
-    tabs: { getCurrent: async () => ({ id: 23, windowId: 2, incognito: false, active: state.pickerActive }),
+    tabs: { getCurrent: async () => state.missingCurrentTab ? undefined : ({ id: 23, windowId: 2, incognito: false, active: state.pickerActive }),
       get: async id => ({ id, windowId: state.targetWindowId, incognito: false, url: state.targetURL }),
       onRemoved: event(), onActivated: event(), onDetached: event(),
       create: async args => { state.targets.push(args); return { id: 38 } },
@@ -377,15 +377,34 @@ test('an unavailable password record or moved source window hands control back w
   }
 })
 
-test('an invalidated desktop request leaves the existing session alone', async t => {
+test('a valid desktop request still starts when KeyPouch does not issue a receipt', async t => {
   const ticket = 'b'.repeat(32)
   const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
   const { state, element, accounts } = await picker(t, { requestPage: true, entry: source })
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), false)
-  assert.equal(state.targets.length, 0)
+  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
+  assert.equal(state.targets.length, 1)
   assert.equal(state.keyReads, 1)
   assert.equal(state.storageReads, 0)
-  assert.match(element('status').textContent, /无法确认本次 GPT 登录请求/)
+  assert.equal(element('login-email').textContent, entry.email)
+})
+
+test('a desktop-provided login attempt starts without calling KeyPouch from the instance', async t => {
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, recordId: 178, email: 'requested@example.test', loginBinding: ticket + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
+  const { state, element, accounts } = await picker(t, { requestPage: true, entry: source, attempt: 'z'.repeat(32) })
+  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
+  assert.equal(state.targets.length, 1)
+  assert.equal(element('login-email').textContent, entry.email)
+  assert.equal(state.keyReads, 0)
+})
+
+test('a requested login still opens ChatGPT when the request tab has no window id', async t => {
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
+  const { state, accounts } = await picker(t, { requestPage: true, entry: source })
+  state.missingCurrentTab = true
+  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
+  assert.deepEqual(state.targets, [{ url: 'https://chatgpt.com/', active: false }])
 })
 
 test('a background login result leaves the current tab selected until the user opens ChatGPT', async t => {

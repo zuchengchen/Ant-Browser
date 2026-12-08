@@ -272,7 +272,9 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       }
       const tab = await chrome.tabs.getCurrent()
       if (signal.aborted) return
-      const target = await chrome.tabs.create({ windowId: tab.windowId, url: chatgptLoginURL(account.email), active: false })
+      const create = { url: chatgptLoginURL(account.email), active: false }
+      if (Number.isInteger(tab?.windowId)) create.windowId = tab.windowId
+      const target = await chrome.tabs.create(create)
       targetTabId = target.id
       if (signal.aborted) return
       el('show-gpt').hidden = false

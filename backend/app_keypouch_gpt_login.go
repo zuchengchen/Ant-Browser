@@ -2,10 +2,13 @@ package backend
 
 import (
 	"context"
+	"path/filepath"
 	"strings"
 	"time"
 
+	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
+	"ant-chrome/backend/internal/logger"
 )
 
 // The record in the signed claim supplies the account. The local preference
@@ -40,13 +43,28 @@ func (a *App) openKeyPouchGPTRecord(ctx context.Context, device *keypouch.Device
 		}
 		return err
 	}
-	// The extension can claim a login attempt only after the server has recorded
-	// the verified credential delivery for the selected record and target ID.
+	// Claim the receipt from this process after the server has recorded the
+	// verified credential delivery. The instance browser may not reach KeyPouch.
 	if err := postReceipt("complete", map[string]any{"profile_id": id, "opened": true, "credential_status": status}); err != nil {
 		return err
 	}
 	a.notifyKeyPouchRuntime()
-	started := ready && a.startKeyPouchGPTLogin(ctx, id, ticket, credential) == nil
+	started := false
+	if ready {
+		if attempt, err := device.ClaimGPTLoginAttempt(ctx, credential.LoginBinding); err != nil {
+			logger.New("KeyPouch").Warn("未能领取 GPT 登录回执", logger.F("error", err.Error()))
+		} else {
+			credential.LoginAttempt = attempt
+		}
+		if err := a.startKeyPouchGPTLogin(ctx, id, ticket, credential); err != nil {
+			logger.New("KeyPouch").Warn("未能在目标实例启动 GPT 登录",
+				logger.F("profile_id", id),
+				logger.F("error", err.Error()),
+			)
+		} else {
+			started = true
+		}
+	}
 	return postReceipt("login-status", map[string]any{"profile_id": id, "started": started})
 }
 
@@ -68,16 +86,19 @@ func (a *App) keyPouchGPTLoginTargetAvailable(id string) bool {
 func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, ticket string, credential localGPTCredential) error {
 	m := a.browserMgr
 	m.Mutex.Lock()
-	defer m.Mutex.Unlock()
 	p := m.Profiles[id]
-	if p == nil || p.DeletedAt != "" || !p.Running {
+	if p == nil || p.DeletedAt != "" || !p.Running || p.DebugPort <= 0 || !a.uniqueGPTProfileDirLocked(p) {
+		m.Mutex.Unlock()
 		return errGPTCredentialTarget
 	}
-	dir, err := a.keyPouchGPTExtensionLocked(p, m.ProfileExtensionLoadPaths(p))
-	if err != nil {
+	port := p.DebugPort
+	profileDir := m.ResolveUserDataDir(p)
+	m.Mutex.Unlock()
+	extDir := a.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory))
+	if err := browser.VerifyKeyPouchGPTFiles(extDir); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	return launchGPTSession(ctx, p.DebugPort, m.ResolveUserDataDir(p), dir, ticket, credential)
+	return launchGPTSession(ctx, port, profileDir, extDir, ticket, credential)
 }

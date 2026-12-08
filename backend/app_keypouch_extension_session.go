@@ -62,6 +62,9 @@ func gptCredentialFields(credential localGPTCredential) map[string]any {
 	if credential.LoginBinding != "" {
 		fields["loginBinding"] = credential.LoginBinding
 	}
+	if credential.LoginAttempt != "" {
+		fields["loginAttempt"] = credential.LoginAttempt
+	}
 	return fields
 }
 
@@ -79,9 +82,42 @@ func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, t
 	})
 }
 
-func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, checkExtension func(id string) (bool, error), apply func(page gptSessionCall, objectID, extensionRoot string) error) error {
+func waitBrowserDebugVersion(ctx context.Context, port int) (cdpBrowserVersion, error) {
 	var version cdpBrowserVersion
-	if err := fetchBrowserDebugJSONContext(ctx, keyPouchDebugClient, port, "/json/version", &version); err != nil {
+	ticker := time.NewTicker(40 * time.Millisecond)
+	defer ticker.Stop()
+	var last error
+	for {
+		last = fetchBrowserDebugJSONContext(ctx, keyPouchDebugClient, port, "/json/version", &version)
+		if last == nil {
+			return version, nil
+		}
+		select {
+		case <-ctx.Done():
+			if last != nil {
+				return cdpBrowserVersion{}, last
+			}
+			return cdpBrowserVersion{}, errGPTCredentialTarget
+		case <-ticker.C:
+		}
+	}
+}
+
+func loadUnpackedGPTExtension(browser gptSessionCall, dir string) (string, error) {
+	loaded, err := browser(cdpMethodExtensionsLoad, map[string]any{"path": dir})
+	if err != nil {
+		return "", err
+	}
+	id, _ := loaded["id"].(string)
+	if !chromiumExtensionID.MatchString(id) {
+		return "", errGPTCredentialTarget
+	}
+	return id, nil
+}
+
+func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, checkExtension func(id string) (bool, error), apply func(page gptSessionCall, objectID, extensionRoot string) error) error {
+	version, err := waitBrowserDebugVersion(ctx, port)
+	if err != nil {
 		return errGPTCredentialTarget
 	}
 	// Never follow a remote debugger URL supplied by the process on this port.
@@ -157,6 +193,13 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		if allowUnloaded {
 			return nil
 		}
+		if pagePath == gptRequestPage {
+			if id, err := loadUnpackedGPTExtension(browser, extensionDir); err == nil {
+				extID = id
+			}
+		}
+	}
+	if extID == "" {
 		return errGPTCredentialTarget
 	}
 	extensionRoot := "chrome-extension://" + extID + "/"

@@ -100,6 +100,24 @@ func (d *Device) Post(ctx context.Context, path string, input, output any) error
 	return d.request(ctx, path, input, output, true)
 }
 
+// ClaimGPTLoginAttempt exchanges a one-time binding for a receipt token. The
+// Chromium instance may not reach KeyPouch through its proxy or host grants.
+func (d *Device) ClaimGPTLoginAttempt(ctx context.Context, binding string) (string, error) {
+	if !loginBindingPattern.MatchString(binding) {
+		return "", errors.New("GPT 登录回执绑定无效")
+	}
+	var reply struct {
+		Attempt string `json:"attempt"`
+	}
+	if err := d.request(ctx, "/api/gpt-plugin/local-login-attempt", map[string]string{"binding": binding}, &reply, false); err != nil {
+		return "", err
+	}
+	if !gptReceiptTokenPattern.MatchString(reply.Attempt) {
+		return "", errors.New("KeyPouch 未确认本次 GPT 登录请求")
+	}
+	return reply.Attempt, nil
+}
+
 func (d *Device) request(ctx context.Context, path string, input, output any, signed bool) error {
 	body, err := json.Marshal(input)
 	if err != nil {

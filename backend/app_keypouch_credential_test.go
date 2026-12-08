@@ -103,13 +103,14 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
 	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
-		name, mismatch       string
-		launch, rejectLaunch bool
+		name, mismatch                  string
+		launch, rejectLaunch, loadLater bool
 	}{
 		{name: "credential delivery"},
 		{name: "credential delivery/wrong profile", mismatch: "profile"},
 		{name: "credential delivery/wrong extension", mismatch: "extension"},
 		{name: "login launch", launch: true},
+		{name: "login launch/load unpacked", launch: true, loadLater: true},
 		{name: "login launch/wrong profile", launch: true, mismatch: "profile"},
 		{name: "login launch/wrong extension", launch: true, mismatch: "extension"},
 		{name: "login launch/extension refused", launch: true, rejectLaunch: true},
@@ -120,7 +121,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			if tc.launch {
 				page = "chrome-extension://" + extID + "/" + gptRequestPage
 			}
-			sample := localGPTCredential{RecordID: 17, Site: "https://vault.example.test", Email: "a@example.test", Password: "synthetic", TOTPSecret: "seed"}
+			sample := localGPTCredential{RecordID: 17, Site: "https://vault.example.test", Email: "a@example.test", Password: "synthetic", TOTPSecret: "seed", LoginAttempt: "d" + strings.Repeat("e", 31)}
 			var applied, closed, activated atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/json/version" {
@@ -163,7 +164,20 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 						if tc.mismatch == "extension" {
 							path = filepath.Join(ext, "different")
 						}
-						result["extensions"] = []map[string]string{{"id": extID, "path": path}}
+						if tc.loadLater {
+							result["extensions"] = []any{}
+						} else {
+							result["extensions"] = []map[string]string{{"id": extID, "path": path}}
+						}
+					case "Extensions.loadUnpacked":
+						if tc.loadLater && command.Params["path"] == ext && tc.mismatch == "" {
+							result["id"] = extID
+							break
+						}
+						if tc.mismatch != "extension" {
+							t.Error("unexpected unpacked extension load")
+							return
+						}
 					case "Page.navigate":
 						if command.Params["url"] != page || tc.mismatch != "" {
 							t.Error("navigated to an unverified extension handoff")
@@ -208,7 +222,8 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 						}
 						arg, _ := args[len(args)-1].(map[string]any)
 						fields, _ := arg["value"].(map[string]any)
-						if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret {
+						if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret ||
+							tc.launch && fields["loginAttempt"] != sample.LoginAttempt {
 							t.Error("unexpected extension snapshot")
 							return
 						}
