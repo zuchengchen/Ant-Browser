@@ -8,7 +8,7 @@ import {
   clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
-import { isDisposableRebindURL, steps } from './builtinassets/chatgpt-rebind/run.js'
+import { isDisposableRebindURL, loginEmailsForRebind, steps } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
@@ -17,8 +17,42 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.4.js')
-  assert.equal(manifest.version, '1.0.17')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.5.js')
+  assert.equal(manifest.version, '1.0.19')
+})
+
+test('logged-out rebind tries the original GPT email then Outlook if OpenAI treats it as signup', async () => {
+  const source = await readFile(new URL('run.js', assets), 'utf8')
+  assert.match(source, /loginEmailsForRebind/)
+  assert.match(source, /SignupLoginError/)
+  assert.match(source, /当成新注册，改用/)
+  assert.match(source, /signupTabForEmail/)
+  assert.match(source, /closeSignupAndLoginTabs/)
+  assert.deepEqual(loginEmailsForRebind({
+    gptEmail: 'old@icloud.example.test',
+    outlookEmail: 'new@outlook.example.test',
+  }), ['old@icloud.example.test', 'new@outlook.example.test'])
+  assert.deepEqual(loginEmailsForRebind({
+    gptEmail: 'same@outlook.example.test',
+    outlookEmail: 'Same@outlook.example.test',
+  }), ['same@outlook.example.test'])
+})
+
+test('OpenAI create-your-account copy is a signup page, not a change-email code form', () => {
+  globalThis.location = { pathname: '/email-verification', href: 'https://auth.openai.com/email-verification' }
+  globalThis.document = {
+    body: { innerText: 'Enter the verification code we just sent to old@icloud.example.test to create your account' },
+    documentElement: { innerText: '' },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }
+  assert.equal(pageCall('authSignupState'), 'signup')
+  assert.equal(pageCall('pageMentionsEmail', 'old@icloud.example.test'), true)
+  assert.equal(pageCall('pageMentionsEmail', 'new@outlook.example.test'), false)
+  globalThis.document.body.innerText = 'Verify email\nEnter the 6-digit code we just sent to new@outlook.example.test'
+  assert.equal(pageCall('authSignupState'), '')
+  delete globalThis.document
+  delete globalThis.location
 })
 
 test('rebind checks login first, syncs KeyPouch after verification, then signs in with Outlook', () => {

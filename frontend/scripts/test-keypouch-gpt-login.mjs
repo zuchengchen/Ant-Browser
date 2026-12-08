@@ -860,6 +860,24 @@ test('a registration password link starts one fresh ordinary login after a reren
   assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
 })
 
+test('create-your-account inbox copy restarts login once then reports signup', async t => {
+  const verificationURL = auth + '/email-verification?auth_page=fixture'
+  const copy = 'Enter the verification code we just sent to sample@example.test to create your account'
+  let restarts = 0
+  const b = browser(t, {
+    kind: 'totp', url: verificationURL, text: copy,
+    restartLogin() {
+      restarts++
+      b.navigate({ kind: 'totp', url: verificationURL, text: copy })
+    },
+  })
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'manual')
+  assert.match(outcome.message, /注册页面/)
+  assert.equal(restarts, 1)
+  assert.equal(b.page.url, verificationURL)
+})
+
 test('a repeated registration password link keeps the verification page and prompts for manual login', async t => {
   const verificationURL = auth + '/email-verification?auth_page=fixture'
   let signupClicks = 0, restarts = 0

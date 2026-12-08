@@ -88,17 +88,26 @@ export function pageCall(action, arg) {
       const box = dialog() || document
       if (digits.length !== 6) return 'invalid-code'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
+      const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
       if (slots.length >= 6) {
         for (let i = 0; i < 6; i++) fillInput(slots[i], digits[i])
       } else {
-        const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
         if (!input) return 'missing-form'
         fillInput(input, digits)
       }
-      const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(labelOf(el).split('\n')[0]))
-      await waitEnabled(confirm)
-      submitControl((slots[0] || box.querySelector('input'))?.form || confirm?.form, confirm)
-      return 'submitted'
+      const confirm = [...box.querySelectorAll('button')].find(el => {
+        const line = labelOf(el).split('\n')[0].trim()
+        return /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(line)
+      })
+      if (!confirm) return 'missing-form'
+      await waitEnabled(confirm, 2500)
+      if (confirm.disabled) return 'disabled'
+      const form = (slots[0] || input)?.form || confirm.form
+      submitControl(form, confirm)
+      confirm.click()
+      const filled = (input && String(input.value || '').replace(/\D/g, '') === digits)
+        || (slots.length >= 6 && slots.slice(0, 6).every((el, i) => el.value === digits[i]))
+      return filled ? 'submitted' : 'not-filled'
     },
     dismissUnrelatedDialogs: () => {
       const box = dialog()
@@ -216,6 +225,17 @@ export function pageCall(action, arg) {
     accountPageReady: () => accountEmailState('').canChange
       || /The email address linked to your account|关联的电子邮件|关联的邮箱/i.test(document.querySelector('main')?.innerText || ''),
     loginRequired: () => loginRequired(),
+    authSignupState: () => {
+      const text = document.body?.innerText || document.documentElement?.innerText || ''
+      if (/^\/create-account(?:\/|$)/.test(location.pathname)) return 'signup'
+      if (/create your account|创建你的账户|创建您的账号|创建你的账号/i.test(text)) return 'signup'
+      return ''
+    },
+    pageMentionsEmail: () => {
+      const want = String(arg || '').trim().toLowerCase()
+      if (!want) return false
+      return (document.body?.innerText || '').toLowerCase().includes(want)
+    },
     authPageKind: () => {
       const text = document.body?.innerText || ''
       if (/oops|unknown error/i.test(text) && /try again/i.test(text)) return 'error'

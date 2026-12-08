@@ -408,6 +408,9 @@ function loginPage(request) {
   const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
   if (stage) {
     if (button && !enabled(button)) return 'waiting'
+  } else if (emailVerification && /create your account|创建你的账户|创建您的账号|创建你的账号/i.test(text)) {
+    if (request.restartedLogin) return 'signup'
+    stage = 'restartLogin'
   } else if (!chat && password) {
     const purposes = password.autocomplete.split(/\s+/)
     const sharedEntry = /^\/log-in-or-create-account\/?$/.test(here.pathname) && purposes.includes('current-password')
@@ -620,6 +623,11 @@ function loginPage(request) {
     }
     fill.complete = true
     if (!button) return 'submitted'
+  }
+  if (stage === 'restartLogin') {
+    chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage, retry: request.retry }).catch(() => {})
+    location.assign(request.loginEntry)
+    return 'submitted'
   }
   if (!enabled(button)) return 'waiting'
   if (form) {

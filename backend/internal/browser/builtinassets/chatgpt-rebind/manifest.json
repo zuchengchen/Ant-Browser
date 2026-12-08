@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "换绑 Outlook",
   "description": "把当前 ChatGPT 账号邮箱、账单邮箱改为实例同步的 Outlook 邮箱，完成接码验证，退出其他登录会话，并把账号名写回 KeyPouch。",
-  "version": "1.0.17",
+  "version": "1.0.19",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAshajGJgLy9JnaYInnS2fLYF9q0cAcxYbHThK0bwi2r8CGDvoEQDHSYSdKfmJSbI0+p2eKRP5EZcLDmGQi5/V9AX3lgbE5M0t1XwY4VkpgnZ5+7l0Zs7nhgwz6Z+yVJSSBq4Pz2vDc8TPgb4eDZtU0kHsrgH9petw4YpBxFj0ygJQzkal+wFgqXFvSDKFqIYZ0T9Wouv6q+09f+43K7ojXMpcDN+cbIMltZWv7VE9xk3aunop/GVPv8OLcKKDOKl7vLuIeez4sxskrzuI0wFNVRVnyra1A2YWohtNJ0KVdHggPlgdj3M03IGEonr8hy61ufSdIMTLCC97bXI5+BpE6wIDAQAB",
   "icons": {
     "16": "icon-16.png",
@@ -17,7 +17,7 @@
     }
   },
   "background": {
-    "service_worker": "worker-1.0.4.js",
+    "service_worker": "worker-1.0.5.js",
     "type": "module"
   },
   "permissions": ["scripting", "storage"],
