@@ -8,7 +8,7 @@ import {
   clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
-import { isDisposableRebindURL, loginEmailsForRebind, steps } from './builtinassets/chatgpt-rebind/run.js'
+import { isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, steps } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
@@ -17,8 +17,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.5.js')
-  assert.equal(manifest.version, '1.0.19')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.6.js')
+  assert.equal(manifest.version, '1.0.20')
 })
 
 test('logged-out rebind tries the original GPT email then Outlook if OpenAI treats it as signup', async () => {
@@ -28,6 +28,9 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
   assert.match(source, /当成新注册，改用/)
   assert.match(source, /signupTabForEmail/)
   assert.match(source, /closeSignupAndLoginTabs/)
+  assert.match(source, /closeLoginGPTPickerTabs/)
+  assert.match(source, /step !== 'relogin' && await signupTabForEmail/)
+  assert.match(source, /登录尚未完成，正在再次通过「登录 GPT」登录/)
   assert.deepEqual(loginEmailsForRebind({
     gptEmail: 'old@icloud.example.test',
     outlookEmail: 'new@outlook.example.test',
@@ -36,6 +39,13 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
     gptEmail: 'same@outlook.example.test',
     outlookEmail: 'Same@outlook.example.test',
   }), ['same@outlook.example.test'])
+})
+
+test('login GPT picker pages are the accounts tab, not ChatGPT itself', () => {
+  assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html'), true)
+  assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html#keypouch-login'), true)
+  assert.equal(isLoginGPTPickerURL('https://chatgpt.com/'), false)
+  assert.equal(isLoginGPTPickerURL('https://chatgpt.com/settings/account'), false)
 })
 
 test('OpenAI create-your-account copy is a signup page, not a change-email code form', () => {

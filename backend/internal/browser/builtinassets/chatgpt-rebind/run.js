@@ -162,11 +162,16 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
 
   await closeLeftoverLoginTabs(windowId)
   say('relogin', `正在用 ${mailbox.outlookEmail} 登录 GPT。`)
-  chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin')
-  chatTab = await openOrReuse(windowId, accountURL, chatTab)
-  await waitLoaded(chatTab)
-  await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
-  account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
+  account = null
+  for (let attempt = 0; attempt < 2 && !account?.matches; attempt++) {
+    if (attempt) say('relogin', '登录尚未完成，正在再次通过「登录 GPT」登录。')
+    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin')
+    chatTab = await openOrReuse(windowId, accountURL, chatTab)
+    await waitLoaded(chatTab)
+    if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true) continue
+    await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
+    account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
+  }
   if (!account?.matches) throw new Error('登录后账号邮箱尚未变为 Outlook 邮箱。')
 
   say('billing', '正在修改 Email future receipts 和账单邮箱。')
@@ -338,12 +343,42 @@ async function confirmLoggedInEmail(tabId, email) {
   }
 }
 
+export function isLoginGPTPickerURL(url) {
+  try {
+    const href = new URL(url)
+    return href.protocol === 'chrome-extension:' && /\/accounts\.html$/i.test(href.pathname)
+  } catch {
+    return false
+  }
+}
+
+async function closeLoginGPTPickerTabs(windowId) {
+  const query = Number.isInteger(windowId) ? { windowId } : {}
+  for (const tab of await chrome.tabs.query(query)) {
+    const href = tab.url || tab.pendingUrl || ''
+    if (!tab.id) continue
+    if (tab.title === '登录 GPT · Ant Browser' || isLoginGPTPickerURL(href)) {
+      await chrome.tabs.remove(tab.id).catch(() => {})
+    }
+  }
+}
+
+async function loginGPTPickerOpen(windowId) {
+  const query = Number.isInteger(windowId) ? { windowId } : {}
+  return (await chrome.tabs.query(query)).some(tab => {
+    const href = tab.url || tab.pendingUrl || ''
+    return tab.title === '登录 GPT · Ant Browser' || isLoginGPTPickerURL(href)
+  })
+}
+
 async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
   const existing = await findLoggedInTab(email)
   if (existing) return existing
   const session = await findLoggedInTab()
   if (session && await confirmLoggedInEmail(session, email)) return session
   await closeSignupAndLoginTabs(windowId)
+  await closeLoginGPTPickerTabs(windowId)
+  await sleep(400)
   say(step, email ? `正在通过「登录 GPT」登录 ${email}。` : '正在通过「登录 GPT」登录账号。')
   let target
   try {
@@ -357,19 +392,29 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
   const deadline = Date.now() + 8 * 60_000
   let inspected = 0
   let signupSince = 0
+  let requestedAt = Date.now()
+  let lastNotice = Date.now()
   while (Date.now() < deadline) {
     const logged = await findLoggedInTab(email)
     if (logged) return logged
-    if (Date.now() - inspected > 5000) {
+    if (Date.now() - inspected > 3000) {
       inspected = Date.now()
       const any = await findLoggedInTab()
       if (any && await confirmLoggedInEmail(any, email)) return any
     }
-    if (await signupTabForEmail(email)) {
+    if (step !== 'relogin' && await signupTabForEmail(email)) {
       signupSince ||= Date.now()
-      if (Date.now() - signupSince >= 20_000) throw new SignupLoginError(email)
+      if (Date.now() - signupSince >= 45_000) throw new SignupLoginError(email)
     } else {
       signupSince = 0
+    }
+    if (Date.now() - requestedAt > 15000 && !await loginGPTPickerOpen(windowId)) {
+      await requestKeyPouchLogin(target, email)
+      requestedAt = Date.now()
+    }
+    if (Date.now() - lastNotice > 30000) {
+      lastNotice = Date.now()
+      say(step, `仍在等待「登录 GPT」完成 ${email || '账号'}。`)
     }
     await sleep(800)
   }

@@ -22,9 +22,9 @@ function render(view, current = {}, items = []) {
     const item = document.createElement('li')
     item.textContent = label
     const order = items.map(step => step[0])
-    const currentIndex = current.step === 'done' ? order.length : order.indexOf(current.step)
+    const currentIndex = current.step === 'done' ? order.length : Math.max(0, order.indexOf(current.step))
     const index = order.indexOf(id)
-    item.dataset.state = current.step === 'error' && id === current.step ? 'active' : index < currentIndex ? 'done' : index === currentIndex ? 'active' : ''
+    item.dataset.state = index < currentIndex ? 'done' : index === currentIndex ? 'active' : ''
     return item
   }))
   if (!view.outlookEmail) {
@@ -35,7 +35,7 @@ function render(view, current = {}, items = []) {
     status.textContent = current.message || '请点击「开始换绑」，或使用工具栏中的「换绑 Outlook」图标。'
   }
   const activeStep = ['login', 'account', 'verify', 'sync', 'relogin', 'billing', 'sessions', 'apps'].includes(current.step)
-  start.hidden = !view.mailbox || running || activeStep
+  start.hidden = !view.mailbox || running || (activeStep && !current.failed)
   start.disabled = !view.mailbox || running
   accountSettings.hidden = !view.outlookEmail || Boolean(view.mailbox)
   showChatGPT.hidden = !view.mailbox || (!activeStep && current.step !== 'error')
@@ -102,22 +102,31 @@ async function begin(expectedEmail) {
     if (!mailbox || !sameEmailAddress(expectedEmail, mailbox.outlookEmail)) return
     const windowId = (await chrome.windows.getCurrent()).id
     let lastError
+    let lastStatus = { step: 'account' }
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
-        await publish(mailbox, { step: 'account', message: attempt ? '正在继续换绑。' : '正在开始换绑。' })
+        lastStatus = { step: 'account', message: attempt ? '正在继续换绑。' : '正在开始换绑。' }
+        await publish(mailbox, lastStatus)
         await runChatGPTRebind({
           api: chrome, windowId, mailbox,
-          onStatus: current => publish(mailbox, current),
+          onStatus: current => {
+            lastStatus = current
+            return publish(mailbox, current)
+          },
         })
         lastError = null
         break
       } catch (error) {
         lastError = error
-        await publish(mailbox, { step: 'error', message: error.message || String(error) })
+        lastStatus = { step: lastStatus.step || 'relogin', message: error.message || String(error), failed: true }
+        await publish(mailbox, lastStatus)
         if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 1200))
       }
     }
-    if (lastError) await publish(mailbox, { step: 'error', message: lastError.message || String(lastError) })
+    if (lastError) {
+      lastStatus = { step: lastStatus.step || 'relogin', message: lastError.message || String(lastError), failed: true }
+      await publish(mailbox, lastStatus)
+    }
   } finally {
     running = false
     await loadMailboxView()
