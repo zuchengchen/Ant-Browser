@@ -89,7 +89,7 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	pin := sha256.Sum256(tlsSite.Certificate().RawSubjectPublicKeyInfo)
 	profileDir := m.ResolveUserDataDir(profile)
 	extension := app.resolveAppPath(filepath.Join("data", "extensions", browser.OutlookLoginExtensionID))
-	if err := app.prepareBuiltinToolbarPin(profileDir, nil, []string{extension}, filepath.Join("extensions", browser.OutlookLoginExtensionID), "ant_outlook_toolbar_pin_default"); err != nil {
+	if err := app.prepareBuiltinToolbarPin(profileDir, nil, []string{extension}, filepath.Join("extensions", browser.OutlookLoginExtensionID), "ant_outlook_toolbar_pin_default", false); err != nil {
 		t.Fatal(err)
 	}
 	launch := func(ui *coldOutlookNativeUI) (int, func()) {

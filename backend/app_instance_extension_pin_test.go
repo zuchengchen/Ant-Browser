@@ -198,6 +198,69 @@ func TestGPTToolbarSurvivesChromiumFirstRun(t *testing.T) {
 	}
 }
 
+func TestChatGPTRebindToolbarPinStaysFirstUnlessUnpinned(t *testing.T) {
+	originalFinder := findBrowserUserDataProcesses
+	findBrowserUserDataProcesses = func(string) ([]browserUserDataProcess, error) { return nil, nil }
+	t.Cleanup(func() { findBrowserUserDataProcesses = originalFinder })
+	app := NewApp(t.TempDir())
+	gpt := app.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory))
+	rebind := app.resolveAppPath(filepath.Join("data", "extensions", browser.ChatGPTRebindExtensionID))
+	writePasswordTestPreferences(t, filepath.Join(gpt, "manifest.json"), `{"manifest_version":3}`)
+	writePasswordTestPreferences(t, filepath.Join(rebind, "manifest.json"), `{"manifest_version":3}`)
+	gptID, err := browser.UnpackedExtensionID(gpt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rebindID, err := browser.UnpackedExtensionID(rebind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	prefs := filepath.Join(root, "Default", "Preferences")
+	paths := []string{gpt, rebind}
+	if err := app.prepareGPTToolbarPin(root, nil, paths); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.prepareChatGPTRebindToolbarPin(root, nil, paths); err != nil {
+		t.Fatal(err)
+	}
+	pins := func() []string {
+		t.Helper()
+		state := readPasswordTestPreferences(t, prefs)
+		var extensions struct {
+			IDs []string `json:"pinned_extensions"`
+		}
+		if json.Unmarshal(state["extensions"], &extensions) != nil {
+			t.Fatal("toolbar pins missing")
+		}
+		return extensions.IDs
+	}
+	if !slices.Equal(pins(), []string{rebindID, gptID}) {
+		t.Fatalf("new profile pins = %v, want rebind first", pins())
+	}
+	writePasswordTestPreferences(t, prefs, fmt.Sprintf(
+		`{"ant_chatgpt_rebind_toolbar_pin_default":%q,"ant_gpt_toolbar_pin_default":%q,"extensions":{"pinned_extensions":[%q,%q,"other"]}}`,
+		rebindID, gptID, gptID, rebindID,
+	))
+	if err := app.prepareChatGPTRebindToolbarPin(root, nil, paths); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pins(), []string{rebindID, gptID, "other"}) {
+		t.Fatalf("existing pin was not moved first: %v", pins())
+	}
+	manual := fmt.Sprintf(
+		`{"ant_chatgpt_rebind_toolbar_pin_default":%q,"ant_gpt_toolbar_pin_default":%q,"extensions":{"pinned_extensions":[%q,"other"]}}`,
+		rebindID, gptID, gptID,
+	)
+	writePasswordTestPreferences(t, prefs, manual)
+	if err := app.prepareChatGPTRebindToolbarPin(root, nil, paths); err != nil {
+		t.Fatal(err)
+	}
+	if actual, err := os.ReadFile(prefs); err != nil || string(actual) != manual {
+		t.Fatalf("manual unpin was not preserved: %s, %v", actual, err)
+	}
+}
+
 func TestMofaToolbarPreservesManualUnpinAlongsideGPT(t *testing.T) {
 	originalFinder := findBrowserUserDataProcesses
 	findBrowserUserDataProcesses = func(string) ([]browserUserDataProcess, error) { return nil, nil }
@@ -330,6 +393,9 @@ func TestBrowserStartPlanPinsBundledToolbarExtensionsWhenEnabled(t *testing.T) {
 		}
 		if slices.Contains(extensions.Pins, browser.ChatGPTRebindExtensionID) != wantInstalled {
 			t.Fatalf("unexpected ChatGPT rebind toolbar pin for %s: %v", id, extensions.Pins)
+		}
+		if wantInstalled && (len(extensions.Pins) == 0 || extensions.Pins[0] != browser.ChatGPTRebindExtensionID) {
+			t.Fatalf("ChatGPT rebind was not first on the toolbar for %s: %v", id, extensions.Pins)
 		}
 		if _, err := os.Stat(filepath.Join(plan.userDataDir, "First Run")); (err == nil) != initialized {
 			t.Fatal("start plan did not protect the selected extension from Chromium's first-run importer")

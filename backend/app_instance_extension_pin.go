@@ -13,26 +13,27 @@ import (
 
 // Apply the initial toolbar choice once per Chromium profile and extension
 // origin. Keeping the marker beside the list in the same Preferences write
-// means a later manual unpin or reorder remains the user's choice.
+// means a later manual unpin remains the user's choice. A front pin can be
+// moved first on later launches unless the user unpinned it.
 func (a *App) prepareGPTToolbarPin(userDataDir string, args, extensionPaths []string) error {
-	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, keyPouchExtensionDirectory, "ant_gpt_toolbar_pin_default")
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, keyPouchExtensionDirectory, "ant_gpt_toolbar_pin_default", false)
 }
 
 func (a *App) prepareMofaToolbarPin(userDataDir string, args, extensionPaths []string) error {
-	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, mofaExtensionDirectory, "ant_mofa_toolbar_pin_default")
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, mofaExtensionDirectory, "ant_mofa_toolbar_pin_default", false)
 }
 
 func (a *App) prepareOpenAIAPIKeysToolbarPin(userDataDir string, args, extensionPaths []string) error {
 	directory := filepath.Join("extensions", browser.OpenAIAPIKeysExtensionID)
-	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_openai_api_keys_toolbar_pin_default")
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_openai_api_keys_toolbar_pin_default", false)
 }
 
 func (a *App) prepareChatGPTRebindToolbarPin(userDataDir string, args, extensionPaths []string) error {
 	directory := filepath.Join("extensions", browser.ChatGPTRebindExtensionID)
-	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_chatgpt_rebind_toolbar_pin_default")
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_chatgpt_rebind_toolbar_pin_default", true)
 }
 
-func (a *App) prepareBuiltinToolbarPin(userDataDir string, args, extensionPaths []string, directory, marker string) error {
+func (a *App) prepareBuiltinToolbarPin(userDataDir string, args, extensionPaths []string, directory, marker string, front bool) error {
 	builtin := a.resolveAppPath(filepath.Join("data", directory))
 	for _, path := range extensionPaths {
 		if !sameGPTDirectory(path, builtin) {
@@ -47,7 +48,7 @@ func (a *App) prepareBuiltinToolbarPin(userDataDir string, args, extensionPaths 
 			return err
 		}
 		return updateBrowserPreferences(profile, func(prefs map[string]json.RawMessage) (bool, error) {
-			changed, err := setBuiltinToolbarPinDefault(prefs, id, marker)
+			changed, err := setBuiltinToolbarPinDefault(prefs, id, marker, front)
 			if err != nil {
 				return false, err
 			}
@@ -127,13 +128,13 @@ func browserToolbarProfileDir(userDataDir string, args []string) (string, error)
 	return filepath.Join(userDataDir, name), nil
 }
 
-func setBuiltinToolbarPinDefault(prefs map[string]json.RawMessage, id, marker string) (bool, error) {
+func setBuiltinToolbarPinDefault(prefs map[string]json.RawMessage, id, marker string, front bool) (bool, error) {
 	var previous string
 	if value, ok := prefs[marker]; ok {
 		if err := json.Unmarshal(value, &previous); err != nil {
 			return false, err
 		}
-		if previous == id {
+		if previous == id && !front {
 			return false, nil
 		}
 	}
@@ -149,16 +150,41 @@ func setBuiltinToolbarPinDefault(prefs map[string]json.RawMessage, id, marker st
 			return false, errors.New("Chromium 工具栏固定列表格式无效")
 		}
 	}
+	contained := slices.Contains(pins, id)
+	oldIndex := slices.Index(pins, previous)
+	if front {
+		if previous == id && !contained {
+			return false, nil
+		}
+		if previous != "" && previous != id && !contained && oldIndex < 0 {
+			prefs[marker], _ = json.Marshal(id)
+			return true, nil
+		}
+		next := make([]string, 0, len(pins)+1)
+		next = append(next, id)
+		for _, pin := range pins {
+			if pin == id || pin == previous {
+				continue
+			}
+			next = append(next, pin)
+		}
+		if previous == id && slices.Equal(next, pins) {
+			return false, nil
+		}
+		prefs[marker], _ = json.Marshal(id)
+		extensions["pinned_extensions"], _ = json.Marshal(next)
+		prefs["extensions"], _ = json.Marshal(extensions)
+		return true, nil
+	}
 	// A profile package can be opened from a different Ant installation.
 	// Move this extension's existing pin in place, or keep its prior unpin.
 	prefs[marker], _ = json.Marshal(id)
-	oldIndex := slices.Index(pins, previous)
 	switch {
-	case previous != "" && oldIndex >= 0 && slices.Contains(pins, id):
+	case previous != "" && oldIndex >= 0 && contained:
 		pins = slices.Delete(pins, oldIndex, oldIndex+1)
 	case previous != "" && oldIndex >= 0:
 		pins[oldIndex] = id
-	case previous == "" && !slices.Contains(pins, id):
+	case previous == "" && !contained:
 		pins = append(pins, id)
 	default:
 		return true, nil

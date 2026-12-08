@@ -184,9 +184,14 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 	extensionPaths := a.browserMgr.ProfileExtensionLoadPaths(profile)
 	instanceArgs := buildBrowserLaunchArgs(userDataDir, assignedDebugPort, effectiveProxy, fingerprintLaunchArgs, sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs, extensionPaths, launchTargets, restoreLastSession)
 	extensionWarning := ""
-	if err := a.prepareGPTToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
-		extensionWarning = "未能设置「登录 GPT」的默认工具栏位置，可在扩展菜单中手动固定"
+	if err := a.prepareChatGPTRebindToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
+		extensionWarning = "未能设置「换绑 Outlook」的默认工具栏位置，可在扩展菜单中手动固定"
 		logger.New("Extension").Warn(extensionWarning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
+	}
+	if err := a.prepareGPTToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
+		warning := "未能设置「登录 GPT」的默认工具栏位置，可在扩展菜单中手动固定"
+		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
+		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
 	}
 	if err := a.prepareMofaToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
 		warning := "未能设置「导入到 MOFA」的默认工具栏位置，可在扩展菜单中手动固定"
@@ -199,13 +204,8 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
 	}
 	outlookExtensionDir := filepath.Join("extensions", browser.OutlookLoginExtensionID)
-	if err := a.prepareBuiltinToolbarPin(userDataDir, instanceArgs, extensionPaths, outlookExtensionDir, "ant_outlook_toolbar_pin_default"); err != nil {
+	if err := a.prepareBuiltinToolbarPin(userDataDir, instanceArgs, extensionPaths, outlookExtensionDir, "ant_outlook_toolbar_pin_default", false); err != nil {
 		warning := "未能设置「Outlook 登录」的默认工具栏位置，可在扩展菜单中手动固定"
-		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
-		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
-	}
-	if err := a.prepareChatGPTRebindToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
-		warning := "未能设置「换绑 Outlook」的默认工具栏位置，可在扩展菜单中手动固定"
 		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
 		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
 	}
