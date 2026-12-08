@@ -103,6 +103,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
       if (formState !== 'email') throw new Error('未能打开更换邮箱表单。')
       const submitted = await exec(chatTab, 'submitNewEmail', mailbox.outlookEmail)
       if (submitted !== 'submitted') throw new Error('未能提交新的 Outlook 邮箱。')
+      await rememberOutlookLoginEmail(mailbox)
       say('verify', '已提交新邮箱，正在确认是否需要重新登录。')
       const auth = await waitForNewAuthTab(beforeAuth, 12000)
       if (auth) {
@@ -236,7 +237,6 @@ async function ensureChatGPTLogin(windowId, mailbox, say) {
 }
 
 async function rememberOutlookLoginEmail(mailbox) {
-  mailbox.gptEmail = mailbox.outlookEmail
   try {
     await chrome.storage.session.set({ [rebindKey]: mailbox })
   } catch { /* login GPT still receives the Outlook address in the start-login message */ }
@@ -245,7 +245,7 @@ async function rememberOutlookLoginEmail(mailbox) {
 async function syncMailboxToKeyPouch(mailbox, say) {
   say('sync', `正在把账号名改为 ${mailbox.outlookEmail}，并写入 KeyPouch。`)
   const applied = {
-    from: mailbox.gptEmail || extractEmailAddress(mailbox.accountName) || '',
+    from: extractEmailAddress(mailbox.accountName) || mailbox.gptEmail || '',
     to: mailbox.outlookEmail,
     site: mailbox.site || '',
     recordId: mailbox.recordId || 0,
@@ -285,10 +285,24 @@ async function findLoggedInTab(expectedEmail) {
   return null
 }
 
+async function confirmLoggedInEmail(tabId, email) {
+  try {
+    await chrome.tabs.update(tabId, { url: accountURL })
+    await waitLoaded(tabId)
+    if (await exec(tabId, 'loginRequired').catch(() => false)) return null
+    const state = await waitFor(tabId, 'accountEmailState', email, 8000, value => value?.matches || value?.current)
+    return state?.matches ? tabId : null
+  } catch {
+    return null
+  }
+}
+
 async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
   const existing = await findLoggedInTab(email)
   if (existing) return existing
-  say(step, '正在通过「登录 GPT」登录账号。')
+  const session = await findLoggedInTab()
+  if (session && await confirmLoggedInEmail(session, email)) return session
+  say(step, email ? `正在通过「登录 GPT」登录 ${email}。` : '正在通过「登录 GPT」登录账号。')
   let target = tabId
   try {
     const tab = await chrome.tabs.get(tabId)
@@ -300,9 +314,15 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
   }
   await requestKeyPouchLogin(target, email)
   const deadline = Date.now() + 8 * 60_000
+  let inspected = 0
   while (Date.now() < deadline) {
     const logged = await findLoggedInTab(email)
     if (logged) return logged
+    if (Date.now() - inspected > 5000) {
+      inspected = Date.now()
+      const any = await findLoggedInTab()
+      if (any && await confirmLoggedInEmail(any, email)) return any
+    }
     await sleep(800)
   }
   throw new Error('等待「登录 GPT」超时。请登录后再点一次「换绑 Outlook」。')
@@ -481,11 +501,13 @@ async function submitInboxVerification(chatTab, windowId, mailbox, say) {
   await waitFor(tabId, 'verificationState', undefined, 20000, value => value === 'code')
   const filled = await exec(tabId, 'submitVerificationCode', code)
   if (filled !== 'submitted') throw new Error('未能提交邮箱验证码。')
+  await rememberOutlookLoginEmail(mailbox)
   await closeDisposableTabs(windowId, [tabId], mailbox.emailCodeURL)
-  const signedOut = await waitFor(tabId, 'loginRequired', undefined, 8000, value => value === true) === true
-  if (signedOut) return { tabId, account: null, signedOut: true }
+  if (await waitFor(tabId, 'loggedInChatGPT', undefined, 6000, value => value === true) !== true) {
+    return { tabId, account: null, signedOut: true }
+  }
   const account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.matches || value?.canChange)
-  return { tabId, account, signedOut: false }
+  return { tabId, account, signedOut: !account?.matches }
 }
 
 async function pollInboxCode(tabId) {
