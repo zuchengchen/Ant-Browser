@@ -360,14 +360,7 @@ async function runBatch(continuing) {
         await rememberChannelSettings(batchSettings);
         readBatch();
       }
-      const tabId = await processBatch();
-      if (Number.isInteger(tabId)) {
-        const site = await chrome.tabs.get(tabId).catch(() => null);
-        const panel = await chrome.tabs.getCurrent();
-        if (site?.active && site.windowId === panel?.windowId) {
-          await chrome.tabs.update(panel.id, { active: true });
-        }
-      }
+      await processBatch();
     });
   } catch {
     const message = '请检查浏览器实例的临时存储和扩展状态。';

@@ -35,14 +35,14 @@ function useTab(t, url, execute, createdId = null) {
   return { tab, events };
 }
 
-test('activates the Semi UI channel form before handing it one key', async t => {
+test('hands the Semi UI channel form one key without focusing the window', async t => {
   const { tab, events } = useTab(t, channelUrl, (tab, args) => {
-    assert.equal(tab.active, true);
+    assert.equal(tab.active, false);
     assert.deepEqual(args, ['sample-one', '1', 'grow', 50]);
     return [{ result: { state: 'success' } }];
   }, 127);
   assert.deepEqual(await submitChannel(tab.id, 'sample-one'), { state: 'success', channelId: 127 });
-  assert.deepEqual(events, ['activate', 'arm', 'inject', 'take']);
+  assert.deepEqual(events, ['arm', 'inject', 'take']);
 });
 
 test('uses the batch name and grade while keeping the channel type fixed to OpenAI', async t => {
@@ -72,7 +72,7 @@ test('a redirect to login blocks the row before sending the key', async t => {
 test('losing the document during submission leaves the result uncertain', async t => {
   const { tab, events } = useTab(t, channelUrl, () => { throw new Error('Tab closed'); });
   assert.equal((await submitChannel(tab.id, 'sample-three')).state, 'uncertain');
-  assert.deepEqual(events, ['activate', 'arm', 'inject', 'take']);
+  assert.deepEqual(events, ['arm', 'inject', 'take']);
 });
 
 test('a success toast without a response ID cannot identify another channel for activation', async t => {

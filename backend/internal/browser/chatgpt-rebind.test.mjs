@@ -17,8 +17,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.3.js')
-  assert.equal(manifest.version, '1.0.12')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.4.js')
+  assert.equal(manifest.version, '1.0.13')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
@@ -199,7 +199,7 @@ test('display email keeps a matching executable mailbox and clears a different o
 test('toolbar click can be claimed once only when its mailbox was already prepared', async () => {
   const email = 'current@outlook.example'
   const stored = { [rebindOutlookEmailKey]: email }
-  let click, receive, openedURL
+  let click, receive, openedURL, opened
   const runtime = {
     id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page,
     onMessage: { addListener(callback) { receive = callback } },
@@ -208,11 +208,12 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
     runtime,
     action: { onClicked: { addListener(callback) { click = callback } } },
     storage: { session: { get: async () => ({ ...stored }) } },
-    tabs: { query: async () => [], create: async ({ url }) => { openedURL = new URL(url) } },
+    tabs: { query: async () => [], create: async (details) => { openedURL = new URL(details.url); opened = details } },
   })
   click({ windowId: 7, incognito: false })
   await flushEvents()
   assert.equal(openedURL.href, panelURL)
+  assert.equal(opened.active, false)
 
   // Older prepared profiles have only the original session key.
   delete stored[rebindOutlookEmailKey]

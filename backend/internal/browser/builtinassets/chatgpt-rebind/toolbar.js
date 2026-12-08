@@ -40,10 +40,10 @@ export function registerChatGPTRebindWorker(api) {
     const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
       || (await api.tabs.query({ windowId })).find(tab => (tab.url || '').startsWith(panelURL))
     if (existing?.id) {
-      await api.tabs.update(existing.id, { url, active: true })
+      await api.tabs.update(existing.id, { url })
       return
     }
-    await api.tabs.create({ windowId, url, active: true })
+    await api.tabs.create({ windowId, url, active: false })
   }
   api.action.onClicked.addListener(({ windowId, incognito }) => {
     if (incognito !== false) return

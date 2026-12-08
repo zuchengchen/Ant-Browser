@@ -281,8 +281,8 @@ test('the Outlook action opens the account selector in the clicked window withou
   browser.session.antOutlookLogin = { email, password: ' ' }
   await browser.click({ windowId: windowId + 1 })
   assert.deepEqual(browser.opened, [
-    { windowId, url: toolbarMailURL },
-    { windowId: windowId + 1, url: toolbarMailURL },
+    { windowId, url: toolbarMailURL, active: false },
+    { windowId: windowId + 1, url: toolbarMailURL, active: false },
   ])
   assert.deepEqual(browser.injections, [])
   assert.deepEqual(browser.tabMessages, [])
@@ -457,7 +457,7 @@ test('a staged account waits for a toolbar click and deduplicates concurrent cli
   await browser.loadWorker()
   await Promise.all([browser.click({ windowId }), browser.click({ windowId }), browser.click({ windowId: windowId + 1 })])
   assert.deepEqual(await browser.status, { title: '请在 Outlook 页面确认登录账号', text: '' })
-  assert.deepEqual(browser.opened, [{ windowId, url: toolbarMailURL }])
+  assert.deepEqual(browser.opened, [{ windowId, url: toolbarMailURL, active: false }])
   assert.deepEqual(usernamePage.submitted, [{ kind: 'email', value: email, events: ['input', 'change'] }])
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])
   assert.deepEqual(browser.injections.filter(job => job.args.includes(password)).map(job => job.target),
@@ -475,7 +475,7 @@ test('a staged mailbox also opens the inbox code page in the same window', { tim
   })
   await browser.click({ windowId })
   assert.deepEqual(browser.opened, [
-    { windowId, url: toolbarMailURL },
+    { windowId, url: toolbarMailURL, active: false },
     { windowId, url: emailCodeURL, active: false },
   ])
   assert.deepEqual(passwordPage.submitted, [{ kind: 'password', value: password, events: ['input', 'change'] }])

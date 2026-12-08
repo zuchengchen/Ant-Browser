@@ -114,10 +114,6 @@ const instructions = {
 };
 
 async function requestManualAction(tabId, state) {
-  const tab = await chrome.tabs.get(tabId).catch(() => null);
-  if (tab && sitePath(tab.pendingUrl || tab.url)) {
-    await chrome.tabs.update(tabId, { active: true }).catch(() => {});
-  }
   throw new Error(instructions[state]);
 }
 

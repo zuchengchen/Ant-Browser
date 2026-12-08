@@ -3,7 +3,7 @@ import {command, isPlatformPage, onBatchAlarm, wakeBatch} from './batch.js';
 const resultsURL = chrome.runtime.getURL('keys.html');
 
 chrome.action.onClicked.addListener(tab => {
-  chrome.tabs.create({windowId: tab.windowId, url: resultsURL});
+  chrome.tabs.create({windowId: tab.windowId, url: resultsURL, active: false});
 });
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {

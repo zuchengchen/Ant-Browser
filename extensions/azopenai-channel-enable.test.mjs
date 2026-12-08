@@ -191,18 +191,12 @@ async function runFixture(functionSource, pageUrl, mobile) {
 
 for (const mobile of [false, true]) test(`verifies exact ID after delayed updates in ${mobile ? 'English cards' : 'Chinese rows'}`, { skip: !chromium }, async t => {
   let functionSource;
-  let active = false;
   globalThis.chrome = {
     tabs: {
-      get: async () => ({ url: pageUrl, active }),
-      update: async (id, properties) => {
-        assert.equal(id, 5);
-        assert.deepEqual(properties, { active: true });
-        active = true;
-      },
+      get: async () => ({ url: pageUrl, active: false }),
+      update: async () => { assert.fail('enableChannel must not focus the window'); },
     },
     scripting: { executeScript: async ({ target, func, args, world }) => {
-      assert.equal(active, true);
       assert.equal(world, 'MAIN');
       assert.deepEqual(target, { tabId: 5, frameIds: [0] });
       assert.deepEqual(args, [['42'], false]);

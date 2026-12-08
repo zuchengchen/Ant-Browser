@@ -241,7 +241,12 @@ async function picker(t, options = {}) {
   }
   replaceGlobal(t, 'chrome', {
     runtime,
-    storage: { session: { get: async () => { state.storageReads++; return { [localKey]: state.entry } } }, onChanged: state.storageEvents },
+    storage: { session: { get: async keys => {
+      const names = Array.isArray(keys) ? keys : [keys]
+      if (names.length === 1 && names[0] === 'antRebindLoginEmail') return {}
+      state.storageReads++
+      return { [localKey]: state.entry }
+    } }, onChanged: state.storageEvents },
     permissions: { contains: async () => { state.permissionChecks++; return false } },
     tabs: { getCurrent: async () => ({ id: 23, windowId: 2, incognito: false, active: state.pickerActive }),
       get: async id => ({ id, windowId: state.targetWindowId, incognito: false, url: state.targetURL }),

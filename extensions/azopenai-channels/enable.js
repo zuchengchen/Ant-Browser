@@ -261,7 +261,6 @@ async function runOnTab(tabId, ids, audit) {
     const tab = await chrome.tabs.get(tabId);
     const url = new URL(tab.pendingUrl || tab.url);
     if (url.origin === 'https://llm.azopenai.com' && url.pathname.replace(/\/$/, '') === '/console/third-party-channel') {
-      if (!tab.active) await chrome.tabs.update(tabId, { active: true });
       const [execution] = await chrome.scripting.executeScript({
         target: { tabId, frameIds: [0] },
         world: 'MAIN',

@@ -218,11 +218,6 @@ export async function submitChannel(tabId, key, options) {
   if (!tab?.url || !/^https:\/\/llm\.azopenai\.com\/console\/third-party-channel\/?(?:[?#]|$)/.test(tab.url)) {
     return { state: 'blocked', message: '渠道页已关闭或跳转，请重新打开渠道页或完成登录。' };
   }
-  // Semi's animated menus can remain mounted without processing selections in
-  // a background tab. Run the site's form in its visible tab.
-  if (!tab.active && !await chrome.tabs.update(tabId, { active: true }).catch(() => null)) {
-    return { state: 'blocked', message: '请打开渠道页，再继续提交。' };
-  }
   const runId = crypto.randomUUID();
   const receipt = (action, ...args) => chrome.scripting.executeScript({
     target: { tabId, frameIds: [0] }, world: 'MAIN',

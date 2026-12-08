@@ -86,7 +86,7 @@ export function registerOutlookWorker(api) {
     attemptActive = true
     try {
       const credentials = await readOutlookCredentials(api)
-      const { id: tabId } = await api.tabs.create({ windowId, url: outlookSelectorURL })
+      const { id: tabId } = await api.tabs.create({ windowId, url: outlookSelectorURL, active: false })
       if (credentials?.emailCodeURL) {
         await api.tabs.create({ windowId, url: credentials.emailCodeURL, active: false }).catch(() => {})
       }

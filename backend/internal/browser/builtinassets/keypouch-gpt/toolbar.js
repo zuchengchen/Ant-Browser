@@ -42,7 +42,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const email = typeof message.email === 'string' ? message.email.trim() : ''
   void (async () => {
     if (email) await chrome.storage.session.set({ [rebindEmailKey]: { email, at: Date.now() } })
-    await showPicker(sender.tab, { skipPasswordPage: true, background: true })
+    await showPicker(sender.tab, { skipPasswordPage: true })
     reply(true)
   })().catch(() => reply(false))
   return true
@@ -87,13 +87,11 @@ async function showPicker(tab, options = {}) {
       windowId, deadline: Date.now() + 30_000, revision: recordRevision,
       passwordPage: options.skipPasswordPage ? null : await capturePasswordPage(tab),
     }
-    const activate = options.background !== true
     const contexts = await chrome.runtime.getContexts?.({ contextTypes: ['TAB'], windowIds: [windowId], documentUrls: [pickerURL] })
     if (contexts?.length) {
       const tabId = contexts[0].tabId
       try {
         clicks.set(tabId, permit)
-        if (activate) await chrome.tabs.update(tabId, { active: true })
         // An already open picker consumes the click immediately. A picker
         // still starting up will request it in its initial page load.
         await chrome.runtime.sendMessage({ type: 'toolbar-click', tabId }).catch(() => {})
@@ -106,7 +104,7 @@ async function showPicker(tab, options = {}) {
     const picker = await chrome.tabs.create({ windowId, url: 'about:blank', active: false })
     clicks.set(picker.id, permit)
     try {
-      await chrome.tabs.update(picker.id, activate ? { url: pickerURL, active: true } : { url: pickerURL })
+      await chrome.tabs.update(picker.id, { url: pickerURL })
       return true
     } catch {
       clicks.delete(picker.id)

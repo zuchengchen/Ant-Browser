@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Outlook 登录",
   "description": "点击图标登录当前实例的 Outlook 账号。遇到 Add email 时，按本机或实例设置填入备用邮箱并点击 Next。",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAv050HiDK3yHb39jzA/N7MZNfLs+PfsF2qJXtdTkLBiY3ATZFktgyczL7Y/iu8BZEnFhP/hKvO8CnG5ESp3LRRzi55MMEO7zc547ljpt9QyFP2VxTgf13XPmhcoadNFnyn3QImpJUx8eHDws0U7ugiLJw4q1nm47sX6+Y4r1pNGIZjhhXhAOKYBQK7Gf6ag3dAiNazbbfC2kgBx5k0D8AwlGQwn5vTEHC8dj1RYv9LRAn+5XA0YtRuBouSMxnrZFpq+fTUdyorc3DOVye58NB8mpumQYiu63gHw9gHkOyilisZHJwgOMID5S2Z6lgpesgGAEwPCCKcYvIHaEtkpXhtwIDAQAB",
   "icons": {
     "16": "icon-16.png",
@@ -18,7 +18,7 @@
   },
   "options_page": "options.html",
   "background": {
-    "service_worker": "outlook-worker-1.6.0.js",
+    "service_worker": "outlook-worker-1.6.1.js",
     "type": "module"
   },
   "content_scripts": [
