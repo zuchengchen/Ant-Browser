@@ -1,6 +1,6 @@
 import { pageCall } from './pages.js'
 import { authenticatorCode } from './totp.js'
-import { extractEmailAddress } from './stage.js'
+import { extractEmailAddress, rebindKey } from './stage.js'
 import { notifyAntRebindApplied } from './keypouch-sync.js'
 
 export const steps = [
@@ -134,9 +134,10 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
     }
   }
 
+  await rememberOutlookLoginEmail(mailbox)
   const vaultNote = await syncMailboxToKeyPouch(mailbox, say)
 
-  say('relogin', '正在通过「登录 GPT」登录 Outlook 账号。')
+  say('relogin', `正在用 ${mailbox.outlookEmail} 登录 GPT。`)
   chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin')
   chatTab = await openOrReuse(windowId, accountURL, chatTab)
   await waitLoaded(chatTab)
@@ -234,6 +235,13 @@ async function ensureChatGPTLogin(windowId, mailbox, say) {
   return chatTab
 }
 
+async function rememberOutlookLoginEmail(mailbox) {
+  mailbox.gptEmail = mailbox.outlookEmail
+  try {
+    await chrome.storage.session.set({ [rebindKey]: mailbox })
+  } catch { /* login GPT still receives the Outlook address in the start-login message */ }
+}
+
 async function syncMailboxToKeyPouch(mailbox, say) {
   say('sync', `正在把账号名改为 ${mailbox.outlookEmail}，并写入 KeyPouch。`)
   const applied = {
@@ -264,7 +272,6 @@ async function pageText(tabId) {
 }
 
 async function findLoggedInTab(expectedEmail) {
-  let candidate = null
   for (const tab of await chrome.tabs.query({})) {
     if (!(tab.url || '').startsWith('https://chatgpt.com/')) continue
     if (/^https:\/\/chatgpt\.com\/auth\//i.test(tab.url || '')) continue
@@ -273,11 +280,9 @@ async function findLoggedInTab(expectedEmail) {
       if (!expectedEmail) return tab.id
       const state = await exec(tab.id, 'accountEmailState', expectedEmail).catch(() => null)
       if (state?.matches) return tab.id
-      if (state?.current && !state.matches) continue
-      if (!candidate) candidate = tab.id
     } catch { /* keep looking */ }
   }
-  return candidate
+  return null
 }
 
 async function loginWithGPT(tabId, email, windowId, say, step = 'login') {

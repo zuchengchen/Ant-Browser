@@ -219,16 +219,25 @@ function waitForRedirectRetry(signal) {
   })
 }
 
+function chatgptLoginURL(email) {
+  const address = typeof email === 'string' ? email.trim() : ''
+  if (!address || !/^[^\s@]+@[^\s@]+$/.test(address)) return 'https://chatgpt.com/auth/login'
+  return 'https://chatgpt.com/auth/login?login_hint=' + encodeURIComponent(address)
+}
+
 async function loginEmailOverride() {
   try {
     const stored = (await chrome.storage.session.get('antRebindLoginEmail')).antRebindLoginEmail
     const email = typeof stored?.email === 'string' ? stored.email.trim() : ''
     if (!email || !/^[^\s@]+@[^\s@]+$/.test(email) || Date.now() - stored.at > 120_000) return ''
-    await chrome.storage.session.remove('antRebindLoginEmail')
     return email
   } catch {
     return ''
   }
+}
+
+async function clearLoginEmailOverride() {
+  try { await chrome.storage.session.remove('antRebindLoginEmail') } catch { /* already used or unavailable */ }
 }
 
 async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
@@ -238,7 +247,8 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
   login = new AbortController()
   const signal = login.signal
   targetTabId = undefined
-  el('login-email').textContent = record.email
+  const overrideEmail = await loginEmailOverride()
+  el('login-email').textContent = overrideEmail || record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
   el('choose-again').textContent = local ? '返回实例账号' : (vault ? '返回已授权账号' : '返回账号列表')
@@ -257,15 +267,14 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         return
       }
       const account = vault ? await vault.login(record, signal, true) : await getVaultAccount(site, record.id, record.email, signal, true)
-      const override = await loginEmailOverride()
-      if (override) account.email = override
+      if (overrideEmail) account.email = overrideEmail
       if (!local && await configuredSite(signal) !== site) {
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
         return
       }
       const tab = await chrome.tabs.getCurrent()
       if (signal.aborted) return
-      const target = await chrome.tabs.create({ windowId: tab.windowId, url: 'https://chatgpt.com/', active: false })
+      const target = await chrome.tabs.create({ windowId: tab.windowId, url: chatgptLoginURL(account.email), active: false })
       targetTabId = target.id
       if (signal.aborted) return
       el('show-gpt').hidden = false
@@ -297,6 +306,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         if (signal.aborted) return
         message += reported ? ' 已回填到 KeyPouch。' : ' 本次结果未能回填到 KeyPouch。'
       }
+      if (verdict === 'success' || result.status === 'success') await clearLoginEmailOverride()
       showSection('login', message, needsAttention)
     })
   } catch (error) {
