@@ -93,7 +93,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   await waitLoaded(chatTab)
   if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true
     || await waitFor(chatTab, 'accountPageReady', undefined, 8000, value => value === true) !== true) {
-    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail || mailbox.gptEmail, windowId, say)
+    chatTab = await loginWithGPT(chatTab, mailbox.gptEmail || mailbox.outlookEmail, windowId, say)
     chatTab = await openOrReuse(windowId, accountURL, chatTab)
     await waitLoaded(chatTab)
   }
@@ -142,8 +142,16 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
     if (!account?.matches) throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
   }
 
-  say('login', '账号邮箱已是 Outlook。正在通过「登录 GPT」登录。')
-  chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say)
+  if (await exec(chatTab, 'loginRequired').catch(() => false)) {
+    say('login', '账号邮箱已是 Outlook。正在通过「登录 GPT」登录。')
+    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say)
+    chatTab = await openOrReuse(windowId, accountURL, chatTab)
+    await waitLoaded(chatTab)
+    account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
+    if (!account?.matches) throw new Error('登录后账号邮箱尚未变为 Outlook 邮箱。')
+  } else {
+    say('login', '账号邮箱已是 Outlook。')
+  }
 
   say('billing', '正在修改 Email future receipts 和账单邮箱。')
   await chrome.tabs.update(chatTab, { url: billingURL, active: true })
@@ -244,17 +252,22 @@ async function pageText(tabId) {
   }
 }
 
-async function findLoggedInTab() {
+async function findLoggedInTab(expectedEmail) {
   for (const tab of await chrome.tabs.query({})) {
     if (!(tab.url || '').startsWith('https://chatgpt.com/')) continue
     try {
-      if (await exec(tab.id, 'loggedInChatGPT')) return tab.id
+      if (!await exec(tab.id, 'loggedInChatGPT')) continue
+      if (!expectedEmail) return tab.id
+      const state = await exec(tab.id, 'accountEmailState', expectedEmail).catch(() => null)
+      if (state?.matches) return tab.id
     } catch { /* keep looking */ }
   }
   return null
 }
 
 async function loginWithGPT(tabId, email, windowId, say) {
+  const existing = await findLoggedInTab(email)
+  if (existing) return existing
   say('login', '正在通过「登录 GPT」登录账号。')
   let target = tabId
   try {
@@ -269,7 +282,7 @@ async function loginWithGPT(tabId, email, windowId, say) {
   await requestKeyPouchLogin(target, email)
   const deadline = Date.now() + 8 * 60_000
   while (Date.now() < deadline) {
-    const logged = await findLoggedInTab()
+    const logged = await findLoggedInTab(email)
     if (logged) return logged
     await sleep(800)
   }

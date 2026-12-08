@@ -82,21 +82,42 @@ async function publish(mailbox, current) {
   }).catch(() => {})
 }
 
+async function waitForMailbox(expectedEmail, timeout = 8000) {
+  const deadline = Date.now() + timeout
+  while (Date.now() <= deadline) {
+    const mailbox = await readChatGPTRebind()
+    if (mailbox && sameEmailAddress(expectedEmail, mailbox.outlookEmail)) return mailbox
+    await new Promise(resolve => setTimeout(resolve, 250))
+  }
+  return readChatGPTRebind()
+}
+
 async function begin(expectedEmail) {
   if (running || !expectedEmail) return
   running = true
+  start.hidden = true
   start.disabled = true
-  const mailbox = await readChatGPTRebind()
+  let mailbox = await waitForMailbox(expectedEmail)
   try {
     if (!mailbox || !sameEmailAddress(expectedEmail, mailbox.outlookEmail)) return
-    await publish(mailbox, { step: 'account', message: '正在开始换绑。' })
     const windowId = (await chrome.windows.getCurrent()).id
-    await runChatGPTRebind({
-      api: chrome, windowId, mailbox,
-      onStatus: current => publish(mailbox, current),
-    })
-  } catch (error) {
-    await publish(mailbox, { step: 'error', message: error.message || String(error) })
+    let lastError
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        await publish(mailbox, { step: 'account', message: attempt ? '正在继续换绑。' : '正在开始换绑。' })
+        await runChatGPTRebind({
+          api: chrome, windowId, mailbox,
+          onStatus: current => publish(mailbox, current),
+        })
+        lastError = null
+        break
+      } catch (error) {
+        lastError = error
+        await publish(mailbox, { step: 'error', message: error.message || String(error) })
+        if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 1200))
+      }
+    }
+    if (lastError) await publish(mailbox, { step: 'error', message: lastError.message || String(lastError) })
   } finally {
     running = false
     await loadMailboxView()

@@ -17,7 +17,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.3.js')
-  assert.equal(manifest.version, '1.0.8')
+  assert.equal(manifest.version, '1.0.9')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
