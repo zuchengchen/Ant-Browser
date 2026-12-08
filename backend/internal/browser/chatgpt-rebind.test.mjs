@@ -8,6 +8,7 @@ import {
   clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
+import { isDisposableRebindURL } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
@@ -17,7 +18,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.3.js')
-  assert.equal(manifest.version, '1.0.9')
+  assert.equal(manifest.version, '1.0.11')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
@@ -331,6 +332,16 @@ test('billing dialog is ready when the email field and Save submit button exist'
   assert.equal(pageCall('billingDialogReady'), true)
   delete globalThis.document
   delete globalThis.getComputedStyle
+})
+
+test('disposable rebind tabs include inbox, auth, and leftover login pages', () => {
+  const inbox = 'http://acg-mail-tool.example.test/detail?email=a@outlook.example'
+  assert.equal(isDisposableRebindURL('https://auth.openai.com/log-in/password', inbox), true)
+  assert.equal(isDisposableRebindURL('https://chatgpt.com/auth/login?next=%2Fsettings%2Faccount', inbox), true)
+  assert.equal(isDisposableRebindURL('http://acg-mail-tool.example.test/detail?email=a@outlook.example', inbox), true)
+  assert.equal(isDisposableRebindURL('ant-browser://chatgpt-rebind/applied/abc', inbox), true)
+  assert.equal(isDisposableRebindURL('https://chatgpt.com/settings/account', inbox), false)
+  assert.equal(isDisposableRebindURL('https://chatgpt.com/settings/security?view=sessions', inbox), false)
 })
 
 test('sign-in app count reads the trailing number on the long ChatGPT row', () => {
