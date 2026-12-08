@@ -220,9 +220,7 @@ function waitForRedirectRetry(signal) {
 }
 
 function chatgptLoginURL(email) {
-  const address = typeof email === 'string' ? email.trim() : ''
-  if (!address || !/^[^\s@]+@[^\s@]+$/.test(address)) return 'https://chatgpt.com/auth/login'
-  return 'https://chatgpt.com/auth/login?login_hint=' + encodeURIComponent(address)
+  return 'https://chatgpt.com/'
 }
 
 async function loginEmailOverride() {

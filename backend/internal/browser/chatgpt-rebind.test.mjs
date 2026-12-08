@@ -18,7 +18,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.4.js')
-  assert.equal(manifest.version, '1.0.16')
+  assert.equal(manifest.version, '1.0.17')
 })
 
 test('rebind checks login first, syncs KeyPouch after verification, then signs in with Outlook', () => {

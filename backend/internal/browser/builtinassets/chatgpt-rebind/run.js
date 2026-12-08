@@ -103,10 +103,9 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
       if (formState !== 'email') throw new Error('未能打开更换邮箱表单。')
       const submitted = await exec(chatTab, 'submitNewEmail', mailbox.outlookEmail)
       if (submitted !== 'submitted') throw new Error('未能提交新的 Outlook 邮箱。')
-      await rememberOutlookLoginEmail(mailbox)
       say('verify', '已提交新邮箱，正在确认是否需要重新登录。')
-      const auth = await waitForNewAuthTab(beforeAuth, 12000)
-      if (auth) {
+      const auth = await waitForNewAuthTab(beforeAuth, 15000)
+      if (auth && !isEmailVerificationURL(auth.url || '')) {
         say('account', '改邮箱需要验证身份，正在原密码页提交登录。')
         if (!await submitEmailChangeAuth(auth.id, mailbox)) {
           throw new Error('未能在 OpenAI 密码页提交实例密码。')
@@ -129,8 +128,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
       chatTab = verified.tabId
       account = verified.account
       if (!account?.matches && !verified.signedOut) {
-        const signedOut = await exec(chatTab, 'loginRequired').catch(() => false)
-        if (!signedOut) throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
+        throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
       }
     }
   }
@@ -138,6 +136,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   await rememberOutlookLoginEmail(mailbox)
   const vaultNote = await syncMailboxToKeyPouch(mailbox, say)
 
+  await closeLeftoverLoginTabs(windowId)
   say('relogin', `正在用 ${mailbox.outlookEmail} 登录 GPT。`)
   chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin')
   chatTab = await openOrReuse(windowId, accountURL, chatTab)
@@ -434,6 +433,12 @@ async function submitEmailChangeAuth(tabId, mailbox) {
 async function waitForSettingsResume(timeout) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
+    const verify = await emailVerificationTab()
+    if (verify?.id) {
+      try {
+        if (await exec(verify.id, 'verificationState') === 'code') return { tabId: verify.id, state: 'code' }
+      } catch { /* keep looking */ }
+    }
     const tabs = await chrome.tabs.query({})
     for (const tab of tabs) {
       if (!(tab.url || '').startsWith('https://chatgpt.com/')) continue
@@ -449,9 +454,28 @@ async function waitForSettingsResume(timeout) {
   return null
 }
 
+function isEmailVerificationURL(url) {
+  return /https:\/\/auth\.openai\.com\/email-verification(?:\/|\?|$)/i.test(String(url || ''))
+}
+
+async function emailVerificationTab() {
+  return (await chrome.tabs.query({})).find(tab => isEmailVerificationURL(tab.url || tab.pendingUrl || ''))
+}
+
+async function closeLeftoverLoginTabs(windowId) {
+  const query = Number.isInteger(windowId) ? { windowId } : {}
+  for (const tab of await chrome.tabs.query(query)) {
+    const href = tab.url || tab.pendingUrl || ''
+    if (!tab.id) continue
+    if (/^https:\/\/chatgpt\.com\/auth\//i.test(href) || isEmailVerificationURL(href)) {
+      await chrome.tabs.remove(tab.id).catch(() => {})
+    }
+  }
+}
+
 async function authTabs() {
   const tabs = await chrome.tabs.query({})
-  return tabs.filter(tab => /^https:\/\/auth\.openai\.com\//.test(tab.url || ''))
+  return tabs.filter(tab => /^https:\/\/auth\.openai\.com\//.test(tab.url || '') && !isEmailVerificationURL(tab.url || ''))
 }
 
 async function authLoginOpen() {
@@ -491,23 +515,20 @@ async function submitInboxVerification(chatTab, windowId, mailbox, say) {
   const code = await pollInboxCode(inboxTab)
   if (!code) throw new Error('接码页在时限内没有出现 6 位验证码。')
   say('verify', `已取得验证码 ${code}，正在提交。`)
-  let tabId = chatTab
+  let tabId = (await emailVerificationTab())?.id || chatTab
   const settings = await waitForSettingsResume(20000)
   if (settings?.tabId) tabId = settings.tabId
-  else {
-    await chrome.tabs.update(tabId, { url: accountURL })
-    await waitLoaded(tabId)
-  }
+  await waitLoaded(tabId)
   await waitFor(tabId, 'verificationState', undefined, 20000, value => value === 'code')
   const filled = await exec(tabId, 'submitVerificationCode', code)
   if (filled !== 'submitted') throw new Error('未能提交邮箱验证码。')
-  await rememberOutlookLoginEmail(mailbox)
   await closeDisposableTabs(windowId, [tabId], mailbox.emailCodeURL)
-  if (await waitFor(tabId, 'loggedInChatGPT', undefined, 6000, value => value === true) !== true) {
-    return { tabId, account: null, signedOut: true }
+  if (await waitFor(tabId, 'loggedInChatGPT', undefined, 8000, value => value === true) === true) {
+    const account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 12000, value => value?.matches)
+    if (account?.matches) return { tabId, account, signedOut: false }
+    throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
   }
-  const account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.matches || value?.canChange)
-  return { tabId, account, signedOut: !account?.matches }
+  return { tabId, account: null, signedOut: true }
 }
 
 async function pollInboxCode(tabId) {
@@ -520,7 +541,7 @@ async function pollInboxCode(tabId) {
       if (code) return code
     } catch { /* keep polling */ }
     await sleep(4000)
-    try { await chrome.tabs.reload(tabId) } catch { return '' }
+    try { await chrome.tabs.reload(tabId) } catch { /* keep polling */ }
   }
   return ''
 }
