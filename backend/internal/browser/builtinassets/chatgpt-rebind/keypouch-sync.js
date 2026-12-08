@@ -72,8 +72,8 @@ async function waitForKeyPouchSession(site, onStatus) {
   if (session) return session
   onStatus?.('请在打开的 KeyPouch 标签页登录，登录后会把账号名改为 Outlook 邮箱。')
   const existing = (await chrome.tabs.query({})).find(tab => (tab.url || '').startsWith(site + '/'))
-  const tab = existing?.id ? await chrome.tabs.update(existing.id, { url: site + '/', active: true })
-    : await chrome.tabs.create({ url: site + '/', active: true })
+  const tab = existing?.id ? await chrome.tabs.update(existing.id, { url: site + '/' })
+    : await chrome.tabs.create({ url: site + '/', active: false })
   const deadline = Date.now() + 180000
   while (Date.now() < deadline) {
     await sleep(2000)

@@ -58,17 +58,16 @@ async function openOrReuse(windowId, url, existing) {
   const prefix = String(url || '').split('?')[0]
   if (Number.isInteger(existing)) {
     try {
-      await chrome.tabs.update(existing, { url, active: true })
+      await chrome.tabs.update(existing, { url })
       return existing
     } catch { /* recreate */ }
   }
   const found = (await chrome.tabs.query({ windowId })).find(tab => (tab.url || '').startsWith(prefix))
   if (found?.id) {
-    if (found.url !== url) await chrome.tabs.update(found.id, { url, active: true })
-    else await chrome.tabs.update(found.id, { active: true })
+    if (found.url !== url) await chrome.tabs.update(found.id, { url })
     return found.id
   }
-  const tab = await chrome.tabs.create({ windowId, url, active: true })
+  const tab = await chrome.tabs.create({ windowId, url, active: false })
   return tab.id
 }
 
@@ -155,7 +154,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   }
 
   say('billing', '正在修改 Email future receipts 和账单邮箱。')
-  await chrome.tabs.update(chatTab, { url: billingURL, active: true })
+  await chrome.tabs.update(chatTab, { url: billingURL })
   await waitLoaded(chatTab)
   await waitFor(chatTab, 'settingsReady', undefined, 20000, value => value === true)
   await exec(chatTab, 'dismissUnrelatedDialogs')
@@ -187,7 +186,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   }
 
   say('sessions', '正在退出其他登录会话。')
-  await chrome.tabs.update(chatTab, { url: `${securityURL}?view=sessions`, active: true })
+  await chrome.tabs.update(chatTab, { url: `${securityURL}?view=sessions` })
   await waitLoaded(chatTab)
   await waitFor(chatTab, 'settingsReady', undefined, 20000, value => value === true)
   if (!/Active sessions|活动会话|活跃会话/i.test(await pageText(chatTab))) {
@@ -206,7 +205,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   if (!sessionResult) throw new Error('未能打开活动会话列表。')
 
   say('apps', '正在核对 Sign in with ChatGPT。')
-  await chrome.tabs.update(chatTab, { url: securityURL, active: true })
+  await chrome.tabs.update(chatTab, { url: securityURL })
   await waitLoaded(chatTab)
   await waitFor(chatTab, 'settingsReady', undefined, 20000, value => value === true)
   let apps = await waitFor(chatTab, 'signInAppCount', undefined, 8000, value => value >= 0)
@@ -215,7 +214,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
     await sleep(800)
     await waitFor(chatTab, 'revokeSignInApps', undefined, 8000, value => value > 0)
     await exec(chatTab, 'confirmSessionLogout')
-    await chrome.tabs.update(chatTab, { url: securityURL, active: true })
+    await chrome.tabs.update(chatTab, { url: securityURL })
     await waitLoaded(chatTab)
     apps = await waitFor(chatTab, 'signInAppCount', undefined, 8000, value => value === 0)
   }
@@ -284,7 +283,6 @@ async function loginWithGPT(tabId, email, windowId, say) {
   } catch {
     target = await openOrReuse(windowId, chatURL)
   }
-  await chrome.tabs.update(target, { active: true })
   await requestKeyPouchLogin(target, email)
   const deadline = Date.now() + 8 * 60_000
   while (Date.now() < deadline) {
@@ -339,7 +337,6 @@ async function waitForNewAuthTab(beforeAuth, timeout) {
 }
 
 async function submitEmailChangeAuth(tabId, mailbox) {
-  await chrome.tabs.update(tabId, { active: true })
   await waitLoaded(tabId)
   if (!mailbox.gptPassword) {
     await requestKeyPouchLogin(tabId, mailbox.gptEmail || mailbox.outlookEmail)
@@ -444,7 +441,6 @@ async function requestKeyPouchLoginOnAuth(email, beforeAuth = new Set()) {
   const now = await authTabs()
   const auth = now.find(tab => !beforeAuth.has(tab.id)) || now[0]
   if (auth) {
-    await chrome.tabs.update(auth.id, { active: true })
     await requestKeyPouchLogin(auth.id, email)
     return
   }
@@ -464,7 +460,7 @@ async function submitInboxVerification(chatTab, windowId, mailbox, say) {
   const settings = await waitForSettingsResume(20000)
   if (settings?.tabId) tabId = settings.tabId
   else {
-    await chrome.tabs.update(tabId, { url: accountURL, active: true })
+    await chrome.tabs.update(tabId, { url: accountURL })
     await waitLoaded(tabId)
   }
   await waitFor(tabId, 'verificationState', undefined, 20000, value => value === 'code')

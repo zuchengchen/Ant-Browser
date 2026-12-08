@@ -18,7 +18,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.3.js')
-  assert.equal(manifest.version, '1.0.11')
+  assert.equal(manifest.version, '1.0.12')
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
@@ -332,6 +332,12 @@ test('billing dialog is ready when the email field and Save submit button exist'
   assert.equal(pageCall('billingDialogReady'), true)
   delete globalThis.document
   delete globalThis.getComputedStyle
+})
+
+test('rebind automation does not activate tabs or focus the window', async () => {
+  const source = await readFile(new URL('run.js', assets), 'utf8')
+  assert.doesNotMatch(source, /active:\s*true/)
+  assert.doesNotMatch(source, /windows\.update/)
 })
 
 test('disposable rebind tabs include inbox, auth, and leftover login pages', () => {
