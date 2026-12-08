@@ -4,13 +4,14 @@ import { extractEmailAddress } from './stage.js'
 import { notifyAntRebindApplied } from './keypouch-sync.js'
 
 export const steps = [
+  ['login', '检查并登录 GPT 账号'],
   ['account', '修改 ChatGPT 账号邮箱'],
   ['verify', '到接码地址读取验证码'],
-  ['login', '登录 GPT 账号'],
+  ['sync', '同步 KeyPouch 账号名和实例名'],
+  ['relogin', '登录 GPT 账号'],
   ['billing', '修改收据邮箱和账单邮箱'],
   ['sessions', '退出其他登录会话'],
   ['apps', '清空 Sign in with ChatGPT'],
-  ['sync', '同步 KeyPouch 账号名和实例名'],
 ]
 
 const accountURL = 'https://chatgpt.com/settings/account'
@@ -86,19 +87,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   if (!mailbox?.outlookEmail) throw new Error('实例尚未同步 Outlook 邮箱，请先从 KeyPouch 创建并打开。')
 
   await closeAuthTabs()
-  say('account', '正在打开 ChatGPT 账号设置。')
-  let chatTab = await openOrReuse(windowId, accountURL)
-  say('account', '已打开账号设置标签页，正在等待页面就绪。')
-  await waitLoaded(chatTab)
-  if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true
-    || await waitFor(chatTab, 'accountPageReady', undefined, 8000, value => value === true) !== true) {
-    chatTab = await loginWithGPT(chatTab, mailbox.gptEmail || mailbox.outlookEmail, windowId, say)
-    chatTab = await openOrReuse(windowId, accountURL, chatTab)
-    await waitLoaded(chatTab)
-  }
-  const ready = await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
-  if (ready !== true) throw new Error('账号设置页未就绪。')
-  say('account', '账号设置页已就绪。')
+  let chatTab = await ensureChatGPTLogin(windowId, mailbox, say)
 
   let account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.canChange || value?.current)
   if (!account?.matches) {
@@ -117,7 +106,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
       say('verify', '已提交新邮箱，正在确认是否需要重新登录。')
       const auth = await waitForNewAuthTab(beforeAuth, 12000)
       if (auth) {
-        say('login', '改邮箱需要验证身份，正在原密码页提交登录。')
+        say('account', '改邮箱需要验证身份，正在原密码页提交登录。')
         if (!await submitEmailChangeAuth(auth.id, mailbox)) {
           throw new Error('未能在 OpenAI 密码页提交实例密码。')
         }
@@ -138,20 +127,22 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
       const verified = await submitInboxVerification(chatTab, windowId, mailbox, say)
       chatTab = verified.tabId
       account = verified.account
+      if (!account?.matches && !verified.signedOut) {
+        const signedOut = await exec(chatTab, 'loginRequired').catch(() => false)
+        if (!signedOut) throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
+      }
     }
-    if (!account?.matches) throw new Error('提交验证码后，账号邮箱尚未变为 Outlook 邮箱。')
   }
 
-  if (await exec(chatTab, 'loginRequired').catch(() => false)) {
-    say('login', '账号邮箱已是 Outlook。正在通过「登录 GPT」登录。')
-    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say)
-    chatTab = await openOrReuse(windowId, accountURL, chatTab)
-    await waitLoaded(chatTab)
-    account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
-    if (!account?.matches) throw new Error('登录后账号邮箱尚未变为 Outlook 邮箱。')
-  } else {
-    say('login', '账号邮箱已是 Outlook。')
-  }
+  const vaultNote = await syncMailboxToKeyPouch(mailbox, say)
+
+  say('relogin', '正在通过「登录 GPT」登录 Outlook 账号。')
+  chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin')
+  chatTab = await openOrReuse(windowId, accountURL, chatTab)
+  await waitLoaded(chatTab)
+  await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
+  account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
+  if (!account?.matches) throw new Error('登录后账号邮箱尚未变为 Outlook 邮箱。')
 
   say('billing', '正在修改 Email future receipts 和账单邮箱。')
   await chrome.tabs.update(chatTab, { url: billingURL })
@@ -220,6 +211,30 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   }
   if (apps > 0) throw new Error('Sign in with ChatGPT 仍有已授权应用。')
 
+  await closeDisposableTabs(windowId, [chatTab], mailbox.emailCodeURL, true)
+  say('done', `已完成。账号和账单邮箱为 ${mailbox.outlookEmail}，其他会话已退出，Sign in with ChatGPT 为 0。${vaultNote ? ` ${vaultNote}` : ''}`)
+  return true
+}
+
+async function ensureChatGPTLogin(windowId, mailbox, say) {
+  say('login', '正在检查 ChatGPT 是否已登录。')
+  let chatTab = await openOrReuse(windowId, accountURL)
+  say('login', '已打开账号设置标签页，正在等待页面就绪。')
+  await waitLoaded(chatTab)
+  if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true
+    || await waitFor(chatTab, 'accountPageReady', undefined, 8000, value => value === true) !== true) {
+    say('login', '尚未登录，正在通过「登录 GPT」登录。')
+    chatTab = await loginWithGPT(chatTab, mailbox.gptEmail || mailbox.outlookEmail, windowId, say, 'login')
+    chatTab = await openOrReuse(windowId, accountURL, chatTab)
+    await waitLoaded(chatTab)
+  }
+  const ready = await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
+  if (ready !== true) throw new Error('账号设置页未就绪。')
+  say('login', '已登录 ChatGPT。')
+  return chatTab
+}
+
+async function syncMailboxToKeyPouch(mailbox, say) {
   say('sync', `正在把账号名改为 ${mailbox.outlookEmail}，并写入 KeyPouch。`)
   const applied = {
     from: mailbox.gptEmail || extractEmailAddress(mailbox.accountName) || '',
@@ -227,22 +242,17 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
     site: mailbox.site || '',
     recordId: mailbox.recordId || 0,
   }
-  let vaultNote = ''
   try {
     const ant = await notifyAntRebindApplied(applied)
-    if (ant?.usernameUpdated) vaultNote = 'KeyPouch 账号名已更新。'
-    else if (ant?.usernameSkipped === 'current') vaultNote = 'KeyPouch 账号名已是 Outlook 邮箱。'
-    else if (ant?.usernameError && ant.usernameError !== 'local-protocol') vaultNote = ant.usernameError
-    else if (!applied.site || !applied.recordId) vaultNote = '本机没有 KeyPouch 记录编号，已跳过站点改名。'
-    else if (ant?.ok) vaultNote = '已通知 Ant 写入 KeyPouch 账号名。'
-    else vaultNote = 'KeyPouch 账号名未更新。'
+    if (ant?.usernameUpdated) return 'KeyPouch 账号名已更新。'
+    if (ant?.usernameSkipped === 'current') return 'KeyPouch 账号名已是 Outlook 邮箱。'
+    if (ant?.usernameError && ant.usernameError !== 'local-protocol') return ant.usernameError
+    if (!applied.site || !applied.recordId) return '本机没有 KeyPouch 记录编号，已跳过站点改名。'
+    if (ant?.ok) return '已通知 Ant 写入 KeyPouch 账号名。'
+    return 'KeyPouch 账号名未更新。'
   } catch (error) {
-    vaultNote = error.message || 'KeyPouch 账号名未更新。'
+    return error.message || 'KeyPouch 账号名未更新。'
   }
-
-  await closeDisposableTabs(windowId, [chatTab], mailbox.emailCodeURL, true)
-  say('done', `已完成。账号和账单邮箱为 ${mailbox.outlookEmail}，其他会话已退出，Sign in with ChatGPT 为 0。${vaultNote ? ` ${vaultNote}` : ''}`)
-  return true
 }
 
 async function pageText(tabId) {
@@ -270,10 +280,10 @@ async function findLoggedInTab(expectedEmail) {
   return candidate
 }
 
-async function loginWithGPT(tabId, email, windowId, say) {
+async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
   const existing = await findLoggedInTab(email)
   if (existing) return existing
-  say('login', '正在通过「登录 GPT」登录账号。')
+  say(step, '正在通过「登录 GPT」登录账号。')
   let target = tabId
   try {
     const tab = await chrome.tabs.get(tabId)
@@ -467,16 +477,10 @@ async function submitInboxVerification(chatTab, windowId, mailbox, say) {
   const filled = await exec(tabId, 'submitVerificationCode', code)
   if (filled !== 'submitted') throw new Error('未能提交邮箱验证码。')
   await closeDisposableTabs(windowId, [tabId], mailbox.emailCodeURL)
-  let account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.matches)
-  if (account?.matches) return { tabId, account }
-  say('login', '验证邮箱后需要重新登录，正在通过「登录 GPT」登录。')
-  tabId = await loginWithGPT(tabId, mailbox.outlookEmail, windowId, say)
-  tabId = await openOrReuse(windowId, accountURL, tabId)
-  await waitLoaded(tabId)
-  await waitFor(tabId, 'accountPageReady', undefined, 20000, value => value === true)
-  account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 20000, value => value?.matches)
-  await closeDisposableTabs(windowId, [tabId], mailbox.emailCodeURL)
-  return { tabId, account }
+  const signedOut = await waitFor(tabId, 'loginRequired', undefined, 8000, value => value === true) === true
+  if (signedOut) return { tabId, account: null, signedOut: true }
+  const account = await waitFor(tabId, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.matches || value?.canChange)
+  return { tabId, account, signedOut: false }
 }
 
 async function pollInboxCode(tabId) {

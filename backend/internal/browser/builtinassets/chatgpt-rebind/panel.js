@@ -34,7 +34,7 @@ function render(view, current = {}, items = []) {
   } else {
     status.textContent = current.message || '请点击「开始换绑」，或使用工具栏中的「换绑 Outlook」图标。'
   }
-  const activeStep = ['account', 'verify', 'login', 'billing', 'sessions', 'apps', 'sync'].includes(current.step)
+  const activeStep = ['login', 'account', 'verify', 'sync', 'relogin', 'billing', 'sessions', 'apps'].includes(current.step)
   start.hidden = !view.mailbox || running || activeStep
   start.disabled = !view.mailbox || running
   accountSettings.hidden = !view.outlookEmail || Boolean(view.mailbox)

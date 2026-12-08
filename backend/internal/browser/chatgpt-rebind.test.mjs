@@ -8,7 +8,7 @@ import {
   clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
-import { isDisposableRebindURL } from './builtinassets/chatgpt-rebind/run.js'
+import { isDisposableRebindURL, steps } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
@@ -18,7 +18,20 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.4.js')
-  assert.equal(manifest.version, '1.0.13')
+  assert.equal(manifest.version, '1.0.14')
+})
+
+test('rebind checks login first, syncs KeyPouch after verification, then signs in with Outlook', () => {
+  assert.deepEqual(steps.map(([id, label]) => [id, label]), [
+    ['login', '检查并登录 GPT 账号'],
+    ['account', '修改 ChatGPT 账号邮箱'],
+    ['verify', '到接码地址读取验证码'],
+    ['sync', '同步 KeyPouch 账号名和实例名'],
+    ['relogin', '登录 GPT 账号'],
+    ['billing', '修改收据邮箱和账单邮箱'],
+    ['sessions', '退出其他登录会话'],
+    ['apps', '清空 Sign in with ChatGPT'],
+  ])
 })
 
 test('rebind mailbox requires an Outlook address and keeps the inbox URL', () => {
