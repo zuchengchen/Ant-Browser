@@ -126,6 +126,15 @@ func mofaWriteAccountFixture(status, name, email, workspace string, proxyID any,
 	return account
 }
 
+func mofaWriteCloseSchedulingStep(t *testing.T, after map[string]any) mofaWriteStep {
+	t.Helper()
+	return mofaWriteStep{method: http.MethodPost, path: mofaWriteAccountURL + "/schedulable", data: after, check: func(_ *http.Request, body map[string]any) {
+		if len(body) != 1 || body["schedulable"] != false {
+			t.Error("did not close MOFA scheduling through the native endpoint")
+		}
+	}}
+}
+
 func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 	email := mofaStockFixtureEmail
 	saved := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
@@ -181,7 +190,7 @@ func TestMofaStockOAuthRenewsOriginalAccountAndAddsGroup(t *testing.T) {
 		}},
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: renewed},
 		mofaWriteStep{method: http.MethodPut, path: mofaWriteAccountURL, data: saved, check: func(_ *http.Request, body map[string]any) {
-			if body["schedulable"] != false || !reflect.DeepEqual(body["group_ids"], []any{float64(34), float64(52), float64(mofaWriteGroupID)}) {
+			if body["schedulable"] != nil || !reflect.DeepEqual(body["group_ids"], []any{float64(34), float64(52), float64(mofaWriteGroupID)}) {
 				t.Error("group update did not preserve the latest group membership")
 			}
 		}},
@@ -266,11 +275,7 @@ func TestMofaStockOAuthRenewalClosesScheduling(t *testing.T) {
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: before},
 		mofaWriteStep{method: http.MethodPost, path: mofaWriteAccountURL + "/apply-oauth-credentials", data: map[string]int64{"id": mofaWriteAccountID}},
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: enabled},
-		mofaWriteStep{method: http.MethodPut, path: mofaWriteAccountURL, data: disabled, check: func(_ *http.Request, body map[string]any) {
-			if len(body) != 1 || body["schedulable"] != false {
-				t.Error("renewal did not close MOFA scheduling")
-			}
-		}},
+		mofaWriteCloseSchedulingStep(t, disabled),
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: disabled},
 	)
 	target := mofaStockResult{AccountID: mofaWriteAccountID, GroupID: mofaWriteGroupID, workspaceID: mofaWriteWorkspace}
@@ -298,11 +303,7 @@ func TestMofaStockCreateClosesDefaultScheduling(t *testing.T) {
 			}
 		}},
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: enabled},
-		mofaWriteStep{method: http.MethodPut, path: mofaWriteAccountURL, data: disabled, check: func(_ *http.Request, body map[string]any) {
-			if len(body) != 1 || body["schedulable"] != false {
-				t.Error("create confirmation did not close MOFA scheduling")
-			}
-		}},
+		mofaWriteCloseSchedulingStep(t, disabled),
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: disabled},
 	)
 	flow, err := client.startStockOAuth(context.Background(), nil)
@@ -416,11 +417,14 @@ func TestMofaStockGroupUpdateAndReadback(t *testing.T) {
 	email := mofaStockFixtureEmail
 	old := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34)
 	old["schedulable"] = true
+	disabled := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34)
 	saved := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
 	client := mofaWriteFixture(t, mofaWriteGroupStep(),
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: old},
+		mofaWriteCloseSchedulingStep(t, disabled),
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: disabled},
 		mofaWriteStep{method: http.MethodPut, path: mofaWriteAccountURL, data: saved, check: func(_ *http.Request, body map[string]any) {
-			if body["schedulable"] != false || !reflect.DeepEqual(body["group_ids"], []any{float64(34), float64(mofaWriteGroupID)}) {
+			if body["schedulable"] != nil || !reflect.DeepEqual(body["group_ids"], []any{float64(34), float64(mofaWriteGroupID)}) {
 				t.Error("group-only update did not send exactly the expected memberships")
 			}
 		}},

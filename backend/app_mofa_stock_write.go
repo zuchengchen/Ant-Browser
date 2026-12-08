@@ -340,8 +340,12 @@ func (c *mofaClient) addStockGroup(ctx context.Context, email string, groupID in
 	if slices.Contains(account.GroupIDs, groupID) {
 		return account.stockResult("skipped", groupID), nil
 	}
+	account, err = c.disableStockScheduling(ctx, email, account)
+	if err != nil {
+		return mofaStockResult{}, err
+	}
 	groups := append(slices.Clone(account.GroupIDs), groupID)
-	input := map[string]any{"group_ids": groups, "schedulable": false}
+	input := map[string]any{"group_ids": groups}
 	if _, err := mofaStockAdminRequest[struct{}](ctx, c, http.MethodPut, mofaStockAccountPath(account.ID), input, nil, errMofaStockGroupWrite); err != nil {
 		return mofaStockResult{}, err
 	}
@@ -364,7 +368,8 @@ func (c *mofaClient) disableStockScheduling(ctx context.Context, email string, a
 		return account, nil
 	}
 	input := map[string]any{"schedulable": false}
-	if _, err := mofaStockAdminRequest[struct{}](ctx, c, http.MethodPut, mofaStockAccountPath(account.ID), input, nil, errMofaStockScheduling); err != nil {
+	// MOFA's account create/update payloads ignore schedulable; only this endpoint persists it.
+	if _, err := mofaStockAdminRequest[struct{}](ctx, c, http.MethodPost, mofaStockAccountPath(account.ID)+"/schedulable", input, nil, errMofaStockScheduling); err != nil {
 		return mofaStockAccount{}, err
 	}
 	saved, err := c.stockWriteAccount(ctx, account.ID, email)
