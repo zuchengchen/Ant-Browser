@@ -16,7 +16,11 @@ import (
 	"unicode"
 )
 
-const mofaOAuthRedirectURI = "http://localhost:1455/auth/callback"
+const (
+	mofaOAuthRedirectURI        = "http://localhost:1455/auth/callback"
+	mofaStockConcurrency        = 50
+	mofaStockDefaultConcurrency = 10
+)
 
 var (
 	errMofaStockOAuthLink       = errors.New("MOFA 未能生成有效的 OpenAI 授权链接")
@@ -33,6 +37,7 @@ var (
 	errMofaStockRenewalSettings = errors.New("MOFA 已更新原账号授权。请在后台核对原有分组、代理和调度设置")
 	errMofaStockGroupWrite      = errors.New("MOFA 未确认账号已加入目标分组，请重新核对")
 	errMofaStockScheduling      = errors.New("MOFA 未确认账号调度已打开，请在后台打开调用后重试")
+	errMofaStockConcurrency     = errors.New("MOFA 未确认账号并发数已设为 50，请在后台核对后重试")
 )
 
 type mofaStockOAuth struct {
@@ -244,7 +249,7 @@ func (c *mofaClient) createStockOAuthAccount(ctx context.Context, groupID int64,
 	input := map[string]any{
 		"name": email, "platform": "openai", "type": "oauth", "group_ids": []int64{groupID},
 		"credentials": grant.credentials(), "extra": grant.extra(), "priority": 1, "auto_pause_on_expired": true,
-		"schedulable": true,
+		"schedulable": true, "concurrency": mofaStockConcurrency,
 	}
 	if flow.proxyID != nil {
 		input["proxy_id"] = *flow.proxyID
@@ -356,6 +361,10 @@ func (c *mofaClient) stockSchedulingResult(ctx context.Context, email string, ac
 	if err != nil {
 		return mofaStockResult{}, err
 	}
+	account, err = c.setStockConcurrency(ctx, email, account)
+	if err != nil {
+		return mofaStockResult{}, err
+	}
 	return account.stockResult(action, groupID), nil
 }
 
@@ -384,6 +393,27 @@ func (c *mofaClient) enableStockScheduling(ctx context.Context, email string, ac
 		saved.Status != account.Status || mofaStockEmail(saved.Credentials.Email) != mofaStockEmail(email) ||
 		!mofaStockIdentityFieldMatches(account.Credentials.ChatGPTAccountID, saved.Credentials.ChatGPTAccountID) {
 		return mofaStockAccount{}, errMofaStockScheduling
+	}
+	return saved, nil
+}
+
+func mofaStockConcurrencyReady(account mofaStockAccount) bool {
+	return account.Concurrency == mofaStockConcurrency
+}
+
+func (c *mofaClient) setStockConcurrency(ctx context.Context, email string, account mofaStockAccount) (mofaStockAccount, error) {
+	if mofaStockConcurrencyReady(account) {
+		return account, nil
+	}
+	input := map[string]any{"concurrency": mofaStockConcurrency}
+	if _, err := mofaStockAdminRequest[struct{}](ctx, c, http.MethodPut, mofaStockAccountPath(account.ID), input, nil, errMofaStockConcurrency); err != nil {
+		return mofaStockAccount{}, err
+	}
+	saved, err := c.stockWriteAccount(ctx, account.ID, email)
+	if err != nil || !mofaStockConcurrencyReady(saved) || !saved.preservesStockGroupsAndProxy(account) ||
+		saved.Status != account.Status || mofaStockEmail(saved.Credentials.Email) != mofaStockEmail(email) ||
+		!mofaStockIdentityFieldMatches(account.Credentials.ChatGPTAccountID, saved.Credentials.ChatGPTAccountID) {
+		return mofaStockAccount{}, errMofaStockConcurrency
 	}
 	return saved, nil
 }

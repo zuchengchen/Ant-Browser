@@ -51,6 +51,7 @@ type mofaStockAccount struct {
 	GroupIDs     []int64 `json:"group_ids"`
 	ProxyID      *int64  `json:"proxy_id"`
 	Schedulable  *bool   `json:"schedulable"`
+	Concurrency  int     `json:"concurrency"`
 	Credentials  struct {
 		Email            string          `json:"email"`
 		AuthMode         string          `json:"auth_mode"`
