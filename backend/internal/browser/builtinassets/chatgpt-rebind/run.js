@@ -33,6 +33,41 @@ export function loginEmailsForRebind(mailbox) {
   return emails
 }
 
+export function receiptEmailAction(state) {
+  if (!state) return 'wait'
+  if (state.canEdit) return state.matches && state.enabled ? 'keep' : 'edit'
+  if (state.pageReady) return 'skip'
+  return 'wait'
+}
+
+export async function waitForReceiptEmailAction(readState, options = {}) {
+  const timeout = options.timeout ?? 12000
+  const settle = options.settle ?? 2500
+  const pause = options.sleep ?? sleep
+  const now = options.now ?? Date.now
+  const deadline = now() + timeout
+  let last
+  let skipSince
+  while (now() < deadline) {
+    try {
+      last = await readState()
+      const action = receiptEmailAction(last)
+      if (action === 'keep' || action === 'edit') return { action, state: last }
+      if (action === 'skip') {
+        skipSince ??= now()
+        if (now() - skipSince >= settle) return { action: 'skip', state: last }
+      } else {
+        skipSince = undefined
+      }
+    } catch {
+      skipSince = undefined
+    }
+    await pause(400)
+  }
+  const action = receiptEmailAction(last)
+  return { action: action === 'keep' || action === 'edit' ? action : 'skip', state: last }
+}
+
 function isSignupLoginError(error) {
   return error instanceof SignupLoginError || error?.code === 'signup' || error?.name === 'SignupLoginError'
 }
@@ -174,25 +209,28 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   }
   if (!account?.matches) throw new Error('登录后账号邮箱尚未变为 Outlook 邮箱。')
 
-  say('billing', '正在修改 Email future receipts 和账单邮箱。')
+  say('billing', '正在检查收据邮箱和账单邮箱。')
   await chrome.tabs.update(chatTab, { url: billingURL })
   await waitLoaded(chatTab)
   await waitFor(chatTab, 'settingsReady', undefined, 20000, value => value === true)
   await exec(chatTab, 'dismissUnrelatedDialogs')
   await sleep(400)
-  let receipts = await waitFor(chatTab, 'receiptEmailState', mailbox.outlookEmail, 12000, value => value?.canEdit || value?.enabled)
-  if (!receipts?.matches || !receipts?.enabled) {
-    if (!receipts?.canEdit) throw new Error('账单页没有 Email future receipts 开关。')
+  const receiptsDecision = await waitForReceiptEmailAction(
+    () => exec(chatTab, 'receiptEmailState', mailbox.outlookEmail),
+  )
+  if (receiptsDecision.action === 'edit') {
     await exec(chatTab, 'openReceiptEditor')
     const opened = await waitFor(chatTab, 'receiptDialogReady', undefined, 8000, value => value === true)
     if (opened === true) {
       const savedReceipt = await exec(chatTab, 'submitReceiptEmail', mailbox.outlookEmail)
       if (savedReceipt !== 'submitted') throw new Error('未能保存 Email future receipts。')
-      receipts = await waitFor(chatTab, 'receiptEmailState', mailbox.outlookEmail, 20000, value => value?.enabled)
+      const receipts = await waitFor(chatTab, 'receiptEmailState', mailbox.outlookEmail, 20000, value => value?.enabled)
       if (!receipts?.enabled) throw new Error('保存后 Email future receipts 尚未开启。')
-    } else if (!receipts?.enabled) {
+    } else if (!receiptsDecision.state?.enabled) {
       throw new Error('未能打开 Email future receipts 表单。')
     }
+  } else if (receiptsDecision.action === 'skip') {
+    say('billing', '账单页没有收据邮箱修改入口，跳过收据邮箱。')
   }
 
   let billing = await waitFor(chatTab, 'billingEmailState', mailbox.outlookEmail, 12000, value => typeof value?.current === 'string')

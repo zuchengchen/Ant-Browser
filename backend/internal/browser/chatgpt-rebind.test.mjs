@@ -8,7 +8,9 @@ import {
   clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
-import { isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, steps } from './builtinassets/chatgpt-rebind/run.js'
+import {
+  isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, waitForReceiptEmailAction,
+} from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
@@ -17,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.6.js')
-  assert.equal(manifest.version, '1.0.20')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.7.js')
+  assert.equal(manifest.version, '1.0.21')
 })
 
 test('logged-out rebind tries the original GPT email then Outlook if OpenAI treats it as signup', async () => {
@@ -364,6 +366,115 @@ test('verify-email dialog is a code form even with a single 6-digit input', () =
   assert.equal(pageCall('verificationState'), 'code')
   delete globalThis.document
   delete globalThis.getComputedStyle
+})
+
+function visibleNode(extra = {}) {
+  return {
+    innerText: '',
+    getAttribute: () => '',
+    getBoundingClientRect: () => ({ width: 40, height: 16 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    closest: () => null,
+    click() {},
+    ...extra,
+  }
+}
+
+function installPageDocument(t, { mainText = '', dialog = null, buttons = [], getElementById = () => null, headings = [] } = {}) {
+  const main = { innerText: mainText }
+  globalThis.document = {
+    getElementById,
+    querySelector: sel => {
+      if (sel === 'main') return main
+      if (sel === '[role="dialog"]') return dialog
+      return null
+    },
+    querySelectorAll: sel => {
+      if (sel === '[role="dialog"]') return dialog ? [dialog] : []
+      if (sel === 'div,h2,h3') return headings
+      if (sel.includes('button') || sel.includes('[role="button"]')) return buttons
+      return []
+    },
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.getComputedStyle
+  })
+}
+
+test('receipt email state skips when billing page has no future-receipts control', t => {
+  installPageDocument(t, {
+    mainText: 'Billing\nBilling information\nName\nBilling email\nold@icloud.example.test\n',
+    headings: [visibleNode({ innerText: 'Billing information' })],
+    buttons: [visibleNode({ innerText: 'Edit' })],
+  })
+  const state = pageCall('receiptEmailState', 'gillicepodaras6440@outlook.com')
+  assert.equal(state.canEdit, false)
+  assert.equal(state.pageReady, true)
+  assert.equal(receiptEmailAction(state), 'skip')
+})
+
+test('receipt email state edits when the future-receipts switch is present', t => {
+  const toggle = visibleNode({
+    getAttribute: name => name === 'aria-checked' ? 'false' : name === 'role' ? 'switch' : '',
+  })
+  const row = visibleNode({
+    innerText: 'Email future receipts',
+    querySelector: sel => sel.includes('switch') ? toggle : null,
+  })
+  installPageDocument(t, {
+    mainText: 'Billing\nEmail future receipts\nGet receipts sent to a work email\n',
+    getElementById: id => id === 'billing-email-future-receipts' ? row : null,
+  })
+  const state = pageCall('receiptEmailState', 'gillicepodaras6440@outlook.com')
+  assert.equal(state.canEdit, true)
+  assert.equal(state.enabled, false)
+  assert.equal(receiptEmailAction(state), 'edit')
+})
+
+test('receipt email action keeps an already matching enabled work email', () => {
+  assert.equal(receiptEmailAction({ canEdit: true, matches: true, enabled: true, pageReady: true }), 'keep')
+  assert.equal(receiptEmailAction({ canEdit: false, pageReady: false }), 'wait')
+  assert.equal(receiptEmailAction(null), 'wait')
+})
+
+test('receipt email wait skips a ready billing page that never grows an editor', async () => {
+  let now = 0
+  const result = await waitForReceiptEmailAction(
+    async () => ({ canEdit: false, pageReady: true, matches: false, enabled: false }),
+    { now: () => now, sleep: async ms => { now += ms }, timeout: 12000, settle: 2500 },
+  )
+  assert.equal(result.action, 'skip')
+  assert.equal(now, 2800)
+})
+
+test('receipt email wait edits if the control appears during the skip settle', async () => {
+  let now = 0
+  const result = await waitForReceiptEmailAction(
+    async () => now < 800
+      ? { canEdit: false, pageReady: true, matches: false, enabled: false }
+      : { canEdit: true, pageReady: true, matches: false, enabled: false },
+    { now: () => now, sleep: async ms => { now += ms }, timeout: 12000, settle: 2500 },
+  )
+  assert.equal(result.action, 'edit')
+})
+
+test('receipt email wait skips after timeout when the billing panel never loads an editor', async () => {
+  let now = 0
+  const result = await waitForReceiptEmailAction(
+    async () => ({ canEdit: false, pageReady: false }),
+    { now: () => now, sleep: async ms => { now += ms }, timeout: 1200, settle: 2500 },
+  )
+  assert.equal(result.action, 'skip')
+})
+
+test('rebind skips Email future receipts when the billing page has no editor', async () => {
+  const source = await readFile(new URL('run.js', assets), 'utf8')
+  assert.match(source, /waitForReceiptEmailAction/)
+  assert.match(source, /账单页没有收据邮箱修改入口，跳过收据邮箱/)
+  assert.doesNotMatch(source, /账单页没有 Email future receipts 开关/)
 })
 
 test('billing dialog is ready when the email field and Save submit button exist', () => {

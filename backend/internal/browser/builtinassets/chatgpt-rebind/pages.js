@@ -54,6 +54,13 @@ export function pageCall(action, arg) {
     return [...(root?.querySelectorAll('button') || [])].find(el => visible(el) && /^(Edit|编辑)$/i.test(el.innerText.trim()))
       || buttons().find(el => el.innerText.trim() === 'Edit' || el.innerText.trim() === '编辑')
   }
+  const receiptEditorPattern = /email future receipts|未来收据|工作邮箱|收据邮箱/i
+  const receiptToggle = row => row?.querySelector('button[role="switch"], [role="switch"], input[type="checkbox"]')
+  const billingPageReady = () => {
+    const main = document.querySelector('main')?.innerText || ''
+    return /Billing information|账单信息|Billing email|账单邮箱|Payment method|付款方式|Invoice history|发票|Upgrade to Plus|升级到 Plus|Manage plan|管理套餐|Email future receipts|未来收据|收据邮箱/i.test(main)
+      || !!billingEditButton()
+  }
   const loginRequired = () => location.hostname === 'auth.openai.com'
     || /\/(?:auth|log-in|login)(?:\/|$)/i.test(location.pathname)
     || buttons().some(el => /^(Log in|Sign in|登录|登入)$/i.test(el.innerText.trim()))
@@ -120,27 +127,32 @@ export function pageCall(action, arg) {
     },
     receiptEmailState: () => {
       const row = document.getElementById('billing-email-future-receipts')
-      const toggle = row?.querySelector('button[role="switch"]')
+      const toggle = receiptToggle(row)
       const main = document.querySelector('main')?.innerText || ''
       const blob = `${row?.innerText || ''}\n${dialog()?.innerText || ''}\n${main}`
       const current = (main.match(/Work email\n(\S+@\S+)/i) || blob.match(/\b(\S+@\S+\.(?:outlook|hotmail|live)\.[^\s]+)\b/i) || blob.match(/\b(\S+@\S+)\b/) || [])[1] || ''
       const want = (arg || '').trim().toLowerCase()
-      const enabled = toggle?.getAttribute('aria-checked') === 'true' || toggle?.getAttribute('data-state') === 'checked'
+      const enabled = toggle?.getAttribute('aria-checked') === 'true' || toggle?.getAttribute('data-state') === 'checked' || toggle?.checked === true
+      const labeled = buttons().find(el => receiptEditorPattern.test(labelOf(el)))
       return {
         current, enabled, matches: !!want && current.toLowerCase() === want,
-        canEdit: !!toggle || /email future receipts|未来收据|工作邮箱/i.test(document.querySelector('main')?.innerText || ''),
+        canEdit: !!(toggle || labeled || (row && visible(row))),
+        pageReady: billingPageReady() || !!(toggle || labeled || row),
       }
     },
     openReceiptEditor: () => {
       const row = document.getElementById('billing-email-future-receipts')
-      const toggle = row?.querySelector('button[role="switch"]')
-      if (toggle && toggle.getAttribute('aria-checked') !== 'true') { toggle.click(); return true }
+      const toggle = receiptToggle(row)
+      if (toggle && toggle.getAttribute('aria-checked') !== 'true' && toggle.getAttribute('data-state') !== 'checked' && toggle.checked !== true) {
+        toggle.click()
+        return true
+      }
       if (row) { row.click(); return true }
-      return clickNamed(/email future receipts|未来收据|工作邮箱/i)
+      return clickNamed(receiptEditorPattern)
     },
     receiptDialogReady: () => {
       const box = dialog()
-      return !!box && /work email|工作邮箱|email future receipts|未来收据/i.test(box.innerText || '')
+      return !!box && /work email|工作邮箱|email future receipts|未来收据|收据邮箱/i.test(box.innerText || '')
     },
     billingDialogReady: () => {
       const box = [...document.querySelectorAll('[role="dialog"]')].find(el => visible(el) && /billing email|账单邮箱|edit billing information/i.test(el.innerText || ''))
@@ -150,7 +162,7 @@ export function pageCall(action, arg) {
       return !!(input && save && visible(input) && visible(save))
     },
     submitReceiptEmail: async () => {
-      const box = [...document.querySelectorAll('[role="dialog"]')].find(el => visible(el) && /work email|工作邮箱|email future receipts|未来收据/i.test(el.innerText || ''))
+      const box = [...document.querySelectorAll('[role="dialog"]')].find(el => visible(el) && /work email|工作邮箱|email future receipts|未来收据|收据邮箱/i.test(el.innerText || ''))
       if (!box) return 'missing-dialog'
       const input = box.querySelector('input[type="email"]')
       const save = namedButton(/^(Save|保存)$/i, box) || box.querySelector('button[type="submit"]')
