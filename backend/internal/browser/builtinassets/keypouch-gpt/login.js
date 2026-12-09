@@ -34,7 +34,7 @@ const redirectRetryWindow = 120_000
 const passwordRetryLimit = 2
 const passwordRetryDelay = 2000
 const passwordRetryStages = ['email', 'usePassword', 'password']
-const loginRestartStages = ['login', 'anotherAccount', ...passwordRetryStages]
+const loginRestartStages = ['login', 'selectAccount', 'anotherAccount', ...passwordRetryStages]
 
 function result(reason) {
   const [status, message] = messages[reason]
@@ -168,8 +168,24 @@ function loginPage(request) {
   const userContent = 'article,[data-message-author-role],[data-testid^="conversation-turn"],[contenteditable],textarea,[role="textbox"]'
   const exactEmail = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/
   const loginAccountEmail = el => {
-    const emails = new Set([el.innerText, el.getAttribute('aria-label')].flatMap(value => (value || '').split('\n'))
-      .map(line => line.trim().toLowerCase()).filter(line => exactEmail.test(line)))
+    const emails = new Set()
+    const add = value => {
+      for (const line of String(value || '').split(/[\n\r]+/).map(line => line.trim().toLowerCase())) {
+        if (exactEmail.test(line)) emails.add(line)
+      }
+    }
+    add(el.innerText)
+    add(el.getAttribute('aria-label'))
+    if (!emails.size) {
+      for (const value of [el.innerText, el.getAttribute('aria-label')]) {
+        for (const match of String(value || '').toLowerCase().match(/[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+/g) || []) {
+          if (exactEmail.test(match)) emails.add(match)
+        }
+      }
+      for (const node of el.querySelectorAll?.('span') || []) {
+        add(node.innerText || node.textContent)
+      }
+    }
     return emails.size === 1 ? emails.values().next().value : undefined
   }
   const unsafePath = path => !/^\/log-in-or-create-account\/?$/.test(path)
@@ -267,8 +283,14 @@ function loginPage(request) {
     || ['profile-button', 'accounts-profile-button'].includes(el.getAttribute('data-testid'))
   const profileMenu = chat && controls.find(el => enabled(el) && profileTrigger(el))
   if (request.receiptOnly) return profileMenu && authScope === document ? 'signedIn' : 'waiting'
-  const guestChooser = chat && !settings && !profileMenu && (here.pathname.startsWith('/auth/login') || authScope !== document
-    && (request.openedLogin || shown(authScope, 'h1,h2,h3,[role="heading"]').some(el => /^(?:Log in(?: or sign up)?|Sign in|登录|登入|登錄)$/i.test(label(el)))))
+  const chooserHeading = /^(?:Welcome back|Choose an account to continue\.?|Log in(?: or sign up)?|Sign in|欢迎回来|歡迎回來|选择(?:一个)?账户继续\.?|選擇(?:一個)?帳戶繼續\.?|登录(?:或注册)?|登入(?:或註冊)?|登錄(?:或註冊)?)$/i
+  const chooserCopy = /welcome back|choose an account to continue|选择(?:一个)?账户继续|選擇(?:一個)?帳戶繼續|欢迎回来|歡迎回來/i
+  const scopeCopy = (authScope === document ? document.querySelector('main') : authScope)?.innerText || ''
+  const hasChooserCopy = shown(authScope, 'h1,h2,h3,[role="heading"]').some(el => chooserHeading.test(label(el).replace(/\s+/g, ' ')))
+    || chooserCopy.test(scopeCopy.split('\n').slice(0, 8).join('\n'))
+  const guestChooser = chat && !settings && !profileMenu && (here.pathname.startsWith('/auth/login')
+    || (authScope !== document && (request.openedLogin || hasChooserCopy))
+    || (here.pathname === '/' && hasChooserCopy))
   const text = chat ? '' : (document.querySelector('main') || document.body).innerText
   if (!chat && humanPrompt.test(text)) return 'challenge'
   const alerts = shown(authScope, '[role="alert"],[aria-live="assertive"],[data-error],.error-message')
@@ -442,9 +464,23 @@ function loginPage(request) {
     field = emailField
   } else if (!chat && (button = findControl(/^(?:Authenticator app|Authentication app|身份验证器(?:应用)?|身份驗證器(?:應用)?)$/i))) {
     stage = 'chooseAuthenticator'
-  } else if ((guestChooser || !chat && /^\/(?:log-?in(?:-or-create-account)?|choose[-_]account|select[-_]account|u\/login)(?:\/|$)/i.test(here.pathname))
-    && (button = findControl(/^(?:(?:Log in (?:to|with)|Use) another account|使用其他(?:账户|账号|帳戶|帳號)(?:登录|登入)?|登录其他账号)$/i))) {
-    stage = 'anotherAccount'
+  } else if ((guestChooser || !chat && /^\/(?:log-?in(?:-or-create-account)?|choose[-_](?:an[-_])?account|select[-_](?:an[-_])?account|u\/login)(?:\/|$)/i.test(here.pathname))) {
+    const anotherAccountPattern = /^(?:(?:Log in (?:to|with)|Use) another account|使用其他(?:账户|账号|帳戶|帳號)(?:登录|登入)?|登录其他账号)$/i
+    const createAccountPattern = /^(?:Create (?:an )?account|Sign up|创建账号|创建账户|建立帳戶|注册|註冊)$/i
+    const accountChoices = [...controls, ...shown(authScope, 'button[name="session_id"],[role="option"]')]
+      .filter((el, index, all) => all.indexOf(el) === index && enabled(el) && !el.closest(userContent)
+        && !anotherAccountPattern.test(label(el).replace(/\s+/g, ' ')) && !createAccountPattern.test(label(el).replace(/\s+/g, ' ')))
+      .map(el => ({ el, email: loginAccountEmail(el) }))
+      .filter(choice => choice.email)
+    const matches = accountChoices.filter(choice => choice.email === email)
+    if (matches.length === 1) {
+      stage = 'selectAccount'
+      button = matches[0].el
+    } else if (matches.length > 1) {
+      return 'unknown'
+    } else if ((button = findControl(anotherAccountPattern))) {
+      stage = 'anotherAccount'
+    }
   } else if (chat && !profileMenu && (button = controls.find(el => enabled(el) && el.getAttribute('data-testid') === 'login-button')
     || findControl(/^(?:Log in|Login|Sign in|登录|登入|登錄)$/i))) {
     stage = 'login'
@@ -925,7 +961,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         && (stage === 'success' || !Object.hasOwn(messages, stage))) {
         // The original homepage may show an email dialog in place. Only a
         // different committed document can confirm the resulting session.
-        if (documentId === reauthEntryDocument && stage !== 'email' && stage !== 'anotherAccount') continue
+        if (documentId === reauthEntryDocument && stage !== 'email' && stage !== 'anotherAccount' && stage !== 'selectAccount') continue
         const current = await chrome.tabs.get(tabId)
         if (stopped()) return stoppedResult()
         if (current.pendingUrl || current.status === 'loading' || current.url !== tab.url) continue
@@ -1046,7 +1082,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       // A navigation can consume a submit and destroy the document before Chrome
       // replies. Treat that action as attempted without resending it.
       submitted.set(stage, Date.now())
-      if (reauthenticateSameAccount && ['login', 'addAccount', 'email'].includes(stage)) reauthEntryDocument ??= documentId
+      if (reauthenticateSameAccount && ['login', 'addAccount', 'email', 'selectAccount'].includes(stage)) reauthEntryDocument ??= documentId
       let outcome
       try { outcome = (await executeLoginScript(tabId, { documentIds: [documentId] }, action)).result }
       catch { continue }

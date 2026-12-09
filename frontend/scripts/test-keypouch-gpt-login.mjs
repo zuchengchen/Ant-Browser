@@ -965,6 +965,66 @@ test('a combined password form uses the selected email, while an existing other 
   assert.equal(b.urls.at(-1), settings)
 })
 
+test('the Welcome back chooser clicks the matching saved account and skips Create account', async t => {
+  const selectedEmail = 'jacobyestill564@outlook.com'
+  const b = browser(t, {
+    url: 'https://chatgpt.com/',
+    accountSettings: () => ({ kind: 'settings', text: 'Email\n' + selectedEmail }),
+  })
+  const dialog = b.page.main.append('div', { role: 'dialog' })
+  dialog.append('h1', { innerText: 'Welcome back' })
+  dialog.append('h2', { innerText: 'Choose an account to continue.' })
+  let selected = 0
+  dialog.append('button', { innerText: 'Sjfs Pqoedin\nJacobyEstill564@outlook.com' }).onClick = () => {
+    selected++
+    const home = b.navigate({ url: 'https://chatgpt.com/' })
+    home.main.append('button', { 'data-testid': 'profile-button', innerText: 'S' })
+  }
+  dialog.append('p', { innerText: 'OR' })
+  dialog.append('button', { innerText: 'Log in to another account' }).onClick = () => {
+    assert.fail('used another account while the saved mailbox was listed')
+  }
+  dialog.append('a', { innerText: 'Create account', href: 'https://auth.openai.com/create-account' }).onClick = () => {
+    assert.fail('opened create account')
+  }
+  assert.equal((await b.run({ email: selectedEmail, password })).status, 'success')
+  assert.equal(selected, 1)
+  assert.deepEqual(b.urls, ['https://chatgpt.com/', 'https://chatgpt.com/', settings, 'https://chatgpt.com/'])
+  assert.deepEqual(b.edits, [])
+})
+
+test('OpenAI choose-an-account clicks the matching session card', async t => {
+  const selectedEmail = 'jacobyestill564@outlook.com'
+  const b = browser(t, {
+    url: auth + '/choose-an-account',
+    accountSettings: () => ({ kind: 'settings', text: 'Email\n' + selectedEmail }),
+  })
+  const card = b.page.main.append('li').append('button', { name: 'session_id' })
+  card.append('span', { innerText: 'Sjfs Pqoedin' })
+  card.append('span', { innerText: 'JacobyEstill564@outlook.com' })
+  card.onClick = () => {
+    const home = b.navigate({ url: 'https://chatgpt.com/' })
+    home.main.append('button', { 'data-testid': 'profile-button', innerText: 'S' })
+  }
+  b.page.main.append('button', { innerText: 'Log in to another account' }).onClick = () => {
+    assert.fail('used another account while the saved mailbox was listed')
+  }
+  assert.equal((await b.run({ email: selectedEmail, password })).status, 'success')
+  assert.deepEqual(b.urls, [auth + '/choose-an-account', 'https://chatgpt.com/', settings, 'https://chatgpt.com/'])
+})
+
+test('two identical saved accounts on the Welcome back chooser stay manual', async t => {
+  const b = browser(t, { url: 'https://chatgpt.com/' })
+  const dialog = b.page.main.append('div', { role: 'dialog', innerText: 'Welcome back\nChoose an account to continue.' })
+  dialog.append('button', { innerText: 'First\n' + email }).onClick = () => assert.fail('picked an ambiguous account')
+  dialog.append('button', { innerText: 'Second\n' + email }).onClick = () => assert.fail('picked an ambiguous account')
+  dialog.append('button', { innerText: 'Log in to another account' }).onClick = () => assert.fail('used another account for an ambiguous chooser')
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'manual')
+  assert.match(outcome.message, /未能确认登录表单或当前账号/)
+  assert.deepEqual(b.clicks, [])
+})
+
 test('the guest homepage waits for a visible sign-in control, then the returning-account chooser and email form', async t => {
   const b = browser(t, { url: 'https://chatgpt.com/' })
   let waits = 0, homeClicks = 0, chooserClicks = 0
