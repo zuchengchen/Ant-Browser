@@ -2,14 +2,14 @@
   "manifest_version": 3,
   "minimum_chrome_version": "106",
   "name": "登录 GPT",
-  "version": "1.4.24",
+  "version": "1.4.25",
   "description": "使用 KeyPouch 指定或当前 Ant 实例授权的账号登录 ChatGPT。",
   "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png" },
   "action": {
     "default_title": "登录 GPT",
     "default_icon": { "16": "icon-16.png", "32": "icon-32.png" }
   },
-  "background": { "service_worker": "toolbar-v1-4-24.js", "type": "module" },
+  "background": { "service_worker": "toolbar-v1-4-25.js", "type": "module" },
   "content_scripts": [
     {
       "matches": ["https://chatgpt.com/*", "https://auth.openai.com/*"],

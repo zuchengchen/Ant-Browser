@@ -169,7 +169,17 @@ function browser(t, spec) {
       if (dst === settings) navigate(spec.accountSettings?.() || { kind: 'settings', text: 'Email\n' + email })
       else if (dst === loginEntry) spec.restartLogin()
       else if (dst === 'https://chatgpt.com/' && spec.returnHome) spec.returnHome()
-      else urls.push(dst)
+      else {
+        try {
+          const target = new URL(String(dst), auth)
+          if (target.origin === auth && /^\/log-in\/password\/?$/.test(target.pathname)) {
+            if (spec.openPasswordLogin) spec.openPasswordLogin(target.href)
+            else navigate({ kind: 'password', url: target.href, text: email, next: spec.passwordNext || verified })
+            return
+          }
+        } catch { /* record the unresolved address */ }
+        urls.push(dst)
+      }
     } }
     page = {
       url, id: 'doc-' + (++serial), main, callbacks, ...options,
@@ -749,8 +759,9 @@ test('a paired account requests a fresh code only for its authenticator challeng
   assert.equal(requests, 1)
   assert.equal(b.clicks[1].value, '046128')
   b.navigate({ kind: 'totp', url: auth + '/email-verification', text: 'Check your inbox for the code' })
-  assert.equal((await b.run(selected, getCurrentCode)).status, 'manual')
+  assert.equal((await b.run(selected, getCurrentCode)).status, 'success')
   assert.equal(requests, 1)
+  assert.equal(b.clicks.at(-1).kind, 'password')
 })
 
 test('email verification waits beyond six seconds for the password link, then continues through password and TOTP', async t => {
@@ -777,6 +788,18 @@ test('email verification waits beyond six seconds for the password link, then co
   assert.equal(selections, 1)
   assert.deepEqual(b.clicks.map(click => click.value), [password, '046128'])
   assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
+})
+
+test('an inbox code page without a password control switches to password login after waiting', async t => {
+  const b = browser(t, {
+    kind: 'totp',
+    url: auth + '/email-verification?auth_page=fixture',
+    text: 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nCode\nOR',
+  })
+  assert.equal((await b.run()).status, 'success')
+  assert.ok(b.urls.some(url => url.startsWith(auth + '/log-in/password')))
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
+  assert.ok(!b.calls.some(call => call.url.includes('/email-verification') && call.value !== undefined))
 })
 
 test('the password option can bypass an empty email-code form through its own native control', async t => {
@@ -1357,7 +1380,6 @@ test('a different current email, unsafe actions, other verifications and disable
     [{ url: auth + '/password-reset' }, 'manual'],
     [{ text: '' }, 'manual'],
     [{ iframe: 'https://challenges.cloudflare.com/turnstile/example' }, 'manual'],
-    [{ kind: 'totp', url: auth + '/email-verification', text: 'Check your inbox for the code' }, 'manual'],
     [{ kind: 'totp', text: 'Enter the SMS code' }, 'manual'],
     [{ kind: 'totp', text: 'Enter the code' }, 'manual'],
   ]) {

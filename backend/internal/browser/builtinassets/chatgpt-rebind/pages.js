@@ -252,6 +252,9 @@ export function pageCall(action, arg) {
       const text = document.body?.innerText || ''
       if (/oops|unknown error/i.test(text) && /try again/i.test(text)) return 'error'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
+      const inbox = /^\/email-verification(?:\/|$)/.test(location.pathname)
+        || /check your (?:email|inbox)|enter the verification code we just sent/i.test(text)
+      if (inbox && !/authenticator (?:app|code)|authentication app|身份验证器|身份驗證器/i.test(text)) return 'email-code'
       if (document.querySelector('input[name="code"], input[name="verification_code"], input[autocomplete="one-time-code"]')) return 'totp'
       if (/mfa-challenge|authenticator app/i.test(location.href + '\n' + text)) return 'totp-wait'
       return 'other'
@@ -260,11 +263,30 @@ export function pageCall(action, arg) {
     authPasswordField: () => [...document.querySelectorAll('input[type="password"]')].some(visible),
     continueAuthPassword: () => {
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
-      clickNamed(/^Password$|^密码$/i)
-      const cont = namedButton(/^(Continue|Log in|Continue with password|继续|登录)$/i)
-      if (!cont) return 'missing'
-      cont.click()
-      return 'continued'
+      const resetPassword = /reset password|forgot(?: your)? password|忘记密码|忘記密碼|重设密码|重設密碼/i
+      const passwordChoice = /^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|Password|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+      const choice = buttons().find(el => {
+        const caption = labelOf(el).replace(/\s+/g, ' ')
+        if (resetPassword.test(caption)) return false
+        if ((el.name === 'intent' || el.name === '__intent__') && String(el.value || '').toLowerCase() === 'password') return true
+        return passwordChoice.test(caption) || passwordChoice.test((el.getAttribute('aria-label') || '').replace(/\s+/g, ' '))
+      })
+      if (choice) {
+        choice.click()
+        return 'continued'
+      }
+      return 'missing'
+    },
+    openPasswordLogin: () => {
+      if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
+      const switched = actions.continueAuthPassword()
+      if (switched !== 'missing') return switched
+      if (location.origin !== 'https://auth.openai.com') return 'missing'
+      const next = new URL('/log-in/password', location.origin)
+      const authPage = new URL(location.href).searchParams.get('auth_page')
+      if (authPage && /^[\w.-]{1,200}$/.test(authPage)) next.searchParams.set('auth_page', authPage)
+      location.assign(next.href)
+      return 'navigated'
     },
     submitAuthPassword: async () => {
       const input = [...document.querySelectorAll('input[type="password"]')].find(visible)

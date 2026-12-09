@@ -33,7 +33,7 @@ const redirectTimeout = 15_000
 const redirectRetryWindow = 120_000
 const passwordRetryLimit = 2
 const passwordRetryDelay = 2000
-const passwordRetryStages = ['email', 'usePassword', 'password']
+const passwordRetryStages = ['email', 'usePassword', 'openPasswordLogin', 'password']
 const loginRestartStages = ['login', 'selectAccount', 'anotherAccount', ...passwordRetryStages]
 
 function result(reason) {
@@ -420,17 +420,26 @@ function loginPage(request) {
   const digitSlot = el => el.maxLength === 1 && ['text', 'tel', 'number'].includes(el.type)
   const code = fields.find(codeField) || fields.find(digitSlot)
   const emailVerification = !chat && /^\/email-verification\/?$/.test(here.pathname)
-  const passwordOptionLabel = /^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+  const signupCopy = /create your account|创建你的账户|创建您的账号|创建你的账号/i.test(text)
+  const inboxChallenge = /check your (?:email|inbox)|enter the verification code we just sent|验证码[已就]?发送|请查收(?:邮件|邮箱)/i.test(text)
+  const passwordOptionLabel = /^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|Password|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+  const resetPassword = /reset password|forgot(?: your)? password|忘记密码|忘記密碼|重设密码|重設密碼/i
   const passwordOptions = !chat && request.offerPassword ? controls.filter(el => {
     if (!enabled(el) || el.type === 'reset') return false
-    const visibleText = el.matches('input[type="submit"]') ? el.value : el.innerText
-    const caption = visibleText?.trim() || el.getAttribute('aria-label') || el.value || ''
-    return passwordOptionLabel.test(caption.trim().replace(/\s+/g, ' '))
+    const captions = [
+      el.getAttribute('aria-label'),
+      el.matches('input[type="submit"]') ? el.value : el.innerText,
+      el.value,
+      label(el),
+    ].map(value => String(value || '').trim().replace(/\s+/g, ' ')).filter(Boolean)
+    if (captions.some(caption => resetPassword.test(caption))) return false
+    if ((el.name === 'intent' || el.name === '__intent__') && String(el.value || '').toLowerCase() === 'password') return true
+    return captions.some(caption => passwordOptionLabel.test(caption))
   }) : []
   const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
   if (stage) {
     if (button && !enabled(button)) return 'waiting'
-  } else if (emailVerification && /create your account|创建你的账户|创建您的账号|创建你的账号/i.test(text)) {
+  } else if (emailVerification && signupCopy) {
     if (request.restartedLogin) return 'signup'
     stage = 'restartLogin'
   } else if (!chat && password) {
@@ -443,13 +452,19 @@ function loginPage(request) {
   } else if (passwordOptions.length === 1) {
     stage = 'usePassword'
     button = passwordOptions[0]
-  } else if (emailVerification || !chat && (/email[-_/]?(?:verification|otp)|verify[-_]?email|sms/.test(here.pathname) || /check your (?:email|inbox)|(?:code|message).{0,40}(?:sent|emailed)|(?:send|sent|emailed).{0,45}code|text message|SMS code|邮箱验证码|邮件.{0,20}验证码|短信验证码/i.test(text))) {
+  } else if (emailVerification || inboxChallenge || !chat && (/email[-_/]?(?:verification|otp)|verify[-_]?email|sms/.test(here.pathname) || /check your (?:email|inbox)|(?:code|message).{0,40}(?:sent|emailed)|(?:send|sent|emailed).{0,45}code|text message|SMS code|邮箱验证码|邮件.{0,20}验证码|短信验证码/i.test(text))) {
     // The email code form can render before Continue with password is ready.
-    if (request.offerPassword && emailVerification) {
-      guard.passwordOptionDeadline ??= Date.now() + 20_000
-      if (Date.now() < guard.passwordOptionDeadline) return 'waiting'
+    if (request.offerPassword && !signupCopy) {
+      if (passwordOptions.length > 1) return 'emailCode'
+      if (emailVerification || inboxChallenge) {
+        guard.passwordOptionDeadline ??= Date.now() + 20_000
+        if (Date.now() < guard.passwordOptionDeadline) return 'waiting'
+      }
+      if (inboxChallenge && here.origin === 'https://auth.openai.com') stage = 'openPasswordLogin'
+      else return 'emailCode'
+    } else {
+      return 'emailCode'
     }
-    return 'emailCode'
   } else if (!chat && code) {
     if (!authenticator.test(text) && !/\/mfa\/totp(?:\/|$)/i.test(here.pathname)) return 'external'
     if (code.maxLength === 1) {
@@ -663,6 +678,15 @@ function loginPage(request) {
   if (stage === 'restartLogin') {
     chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage, retry: request.retry }).catch(() => {})
     location.assign(request.loginEntry)
+    return 'submitted'
+  }
+  if (stage === 'openPasswordLogin') {
+    const next = new URL('/log-in/password', here.origin === 'https://auth.openai.com' ? here.origin : 'https://auth.openai.com')
+    const authPage = here.searchParams.get('auth_page')
+    if (authPage && /^[\w.-]{1,200}$/.test(authPage)) next.searchParams.set('auth_page', authPage)
+    guard.submitted.add(stage)
+    chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id: guard.id, stage, retry: request.retry }).catch(() => {})
+    location.assign(next.href)
     return 'submitted'
   }
   if (!enabled(button)) return 'waiting'

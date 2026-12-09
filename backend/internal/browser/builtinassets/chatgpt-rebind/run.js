@@ -33,6 +33,18 @@ export function loginEmailsForRebind(mailbox) {
   return emails
 }
 
+export function verificationEmailTarget(text, mailbox) {
+  const blob = String(text || '').toLowerCase()
+  const outlook = String(mailbox?.outlookEmail || '').trim().toLowerCase()
+  const gpt = String(mailbox?.gptEmail || '').trim().toLowerCase()
+  const hasOutlook = !!outlook && blob.includes(outlook)
+  const hasGpt = !!gpt && gpt !== outlook && blob.includes(gpt)
+  if (hasOutlook && !hasGpt) return 'outlook'
+  if (hasGpt && !hasOutlook) return 'gpt'
+  if (hasOutlook) return 'outlook'
+  return ''
+}
+
 export function receiptEmailAction(state) {
   if (!state) return 'wait'
   if (state.canEdit) return state.matches && state.enabled ? 'keep' : 'edit'
@@ -154,19 +166,10 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
     for (let attempt = 0; attempt < 2 && !account?.matches; attempt++) {
       say('account', `正在把账号邮箱改为 ${mailbox.outlookEmail}。`)
       const existingForm = await exec(chatTab, 'verificationState').catch(() => '')
-      if (existingForm === 'code') break
-      const beforeAuth = new Set((await authTabs()).map(tab => tab.id))
-      await exec(chatTab, 'openChangeEmail')
-      const formState = await waitFor(chatTab, 'verificationState', undefined, 12000, value => value === 'email' || value === 'code')
-      if (formState === 'code') break
-      if (formState !== 'email') throw new Error('未能打开更换邮箱表单。')
-      const submitted = await exec(chatTab, 'submitNewEmail', mailbox.outlookEmail)
-      if (submitted !== 'submitted') throw new Error('未能提交新的 Outlook 邮箱。')
-      say('verify', '已提交新邮箱，正在确认是否需要重新登录。')
-      const auth = await waitForNewAuthTab(beforeAuth, 15000)
-      if (auth && !isEmailVerificationURL(auth.url || '')) {
-        say('account', '改邮箱需要验证身份，正在原密码页提交登录。')
-        if (!await submitEmailChangeAuth(auth.id, mailbox)) {
+      if (existingForm === 'code') {
+        if (verificationEmailTarget(await pageText(chatTab), mailbox) === 'outlook') break
+        say('account', '登录验证码发到原邮箱，正在改用密码登录。')
+        if (!await submitEmailChangeAuth(chatTab, mailbox)) {
           throw new Error('未能在 OpenAI 密码页提交实例密码。')
         }
         const resumed = await waitForSettingsResume(180000)
@@ -179,6 +182,51 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
         account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.canChange || value?.current)
         await closeDisposableTabs(windowId, [chatTab], mailbox.emailCodeURL)
         continue
+      }
+      const beforeAuth = new Set((await authTabs(true)).map(tab => tab.id))
+      await exec(chatTab, 'openChangeEmail')
+      const formState = await waitFor(chatTab, 'verificationState', undefined, 12000, value => value === 'email' || value === 'code')
+      if (formState === 'code') {
+        if (verificationEmailTarget(await pageText(chatTab), mailbox) === 'outlook') break
+        say('account', '登录验证码发到原邮箱，正在改用密码登录。')
+        if (!await submitEmailChangeAuth(chatTab, mailbox)) {
+          throw new Error('未能在 OpenAI 密码页提交实例密码。')
+        }
+        const resumed = await waitForSettingsResume(180000)
+        if (resumed?.tabId) chatTab = resumed.tabId
+        else {
+          chatTab = await openOrReuse(windowId, accountURL)
+          await waitLoaded(chatTab)
+          await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
+        }
+        account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.canChange || value?.current)
+        await closeDisposableTabs(windowId, [chatTab], mailbox.emailCodeURL)
+        continue
+      }
+      if (formState !== 'email') throw new Error('未能打开更换邮箱表单。')
+      const submitted = await exec(chatTab, 'submitNewEmail', mailbox.outlookEmail)
+      if (submitted !== 'submitted') throw new Error('未能提交新的 Outlook 邮箱。')
+      say('verify', '已提交新邮箱，正在确认是否需要重新登录。')
+      const auth = await waitForNewAuthTab(beforeAuth, 15000, true)
+      if (auth) {
+        const identityInbox = isEmailVerificationURL(auth.url || '')
+        const target = identityInbox ? verificationEmailTarget(await pageText(auth.id), mailbox) : 'gpt'
+        if (!identityInbox || target === 'gpt' || target === '') {
+          say('account', identityInbox ? '登录验证码发到原邮箱，正在改用密码登录。' : '改邮箱需要验证身份，正在原密码页提交登录。')
+          if (!await submitEmailChangeAuth(auth.id, mailbox)) {
+            throw new Error('未能在 OpenAI 密码页提交实例密码。')
+          }
+          const resumed = await waitForSettingsResume(180000)
+          if (resumed?.tabId) chatTab = resumed.tabId
+          else {
+            chatTab = await openOrReuse(windowId, accountURL)
+            await waitLoaded(chatTab)
+            await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
+          }
+          account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.canChange || value?.current)
+          await closeDisposableTabs(windowId, [chatTab], mailbox.emailCodeURL)
+          continue
+        }
       }
       break
     }
@@ -491,10 +539,10 @@ async function closeDisposableTabs(windowId, keep, inboxURL, unusedHomes = false
   }
 }
 
-async function waitForNewAuthTab(beforeAuth, timeout) {
+async function waitForNewAuthTab(beforeAuth, timeout, includeEmailVerification = false) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    const nowAuth = await authTabs()
+    const nowAuth = await authTabs(includeEmailVerification)
     const fresh = nowAuth.find(tab => !beforeAuth.has(tab.id))
     if (fresh) return fresh
     await sleep(400)
@@ -514,16 +562,23 @@ async function submitEmailChangeAuth(tabId, mailbox) {
     let tab
     try { tab = await chrome.tabs.get(tabId) } catch { return true }
     const url = tab.url || ''
-    if (url.startsWith('https://chatgpt.com/')) return true
-    if (!url.startsWith('https://auth.openai.com/')) {
+    if (!url.startsWith('https://auth.openai.com/') && !url.startsWith('https://chatgpt.com/')) {
       await sleep(400)
       continue
     }
     const kind = await exec(tabId, 'authPageKind').catch(() => 'other')
+    if (url.startsWith('https://chatgpt.com/') && kind !== 'email-code' && kind !== 'password') return true
     if (kind === 'error') {
       passwordSent = false
       await exec(tabId, 'clickTryAgain').catch(() => {})
       await sleep(1000)
+      continue
+    }
+    if (kind === 'email-code') {
+      const switched = await exec(tabId, 'openPasswordLogin').catch(() => 'missing')
+      if (switched === 'missing') return false
+      passwordSent = false
+      await sleep(400)
       continue
     }
     if (kind === 'password' && !passwordSent) {
@@ -633,9 +688,10 @@ async function signupTabForEmail(email) {
   return false
 }
 
-async function authTabs() {
+async function authTabs(includeEmailVerification = false) {
   const tabs = await chrome.tabs.query({})
-  return tabs.filter(tab => /^https:\/\/auth\.openai\.com\//.test(tab.url || '') && !isEmailVerificationURL(tab.url || ''))
+  return tabs.filter(tab => /^https:\/\/auth\.openai\.com\//.test(tab.url || '')
+    && (includeEmailVerification || !isEmailVerificationURL(tab.url || '')))
 }
 
 async function authLoginOpen() {

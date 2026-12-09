@@ -9,7 +9,7 @@ import {
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, waitForReceiptEmailAction,
+  isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.7.js')
-  assert.equal(manifest.version, '1.0.21')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.8.js')
+  assert.equal(manifest.version, '1.0.22')
 })
 
 test('logged-out rebind tries the original GPT email then Outlook if OpenAI treats it as signup', async () => {
@@ -33,6 +33,8 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
   assert.match(source, /closeLoginGPTPickerTabs/)
   assert.match(source, /step !== 'relogin' && await signupTabForEmail/)
   assert.match(source, /登录尚未完成，正在再次通过「登录 GPT」登录/)
+  assert.match(source, /登录验证码发到原邮箱，正在改用密码登录/)
+  assert.match(source, /openPasswordLogin/)
   assert.deepEqual(loginEmailsForRebind({
     gptEmail: 'old@icloud.example.test',
     outlookEmail: 'new@outlook.example.test',
@@ -48,6 +50,56 @@ test('login GPT picker pages are the accounts tab, not ChatGPT itself', () => {
   assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html#keypouch-login'), true)
   assert.equal(isLoginGPTPickerURL('https://chatgpt.com/'), false)
   assert.equal(isLoginGPTPickerURL('https://chatgpt.com/settings/account'), false)
+})
+
+test('verification email target prefers Outlook inbox codes and original-account password login', () => {
+  const mailbox = {
+    gptEmail: 'postal50.showman+a@icloud.com',
+    outlookEmail: 'postal50.showman+a@outlook.com',
+  }
+  assert.equal(verificationEmailTarget(
+    'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nOR',
+    mailbox,
+  ), 'gpt')
+  assert.equal(verificationEmailTarget(
+    'Enter the 6-digit code we just sent to postal50.showman+a@outlook.com',
+    mailbox,
+  ), 'outlook')
+  assert.equal(verificationEmailTarget('Check your inbox', mailbox), '')
+})
+
+test('identity inbox pages switch to password login instead of the email-code Continue', () => {
+  globalThis.location = {
+    pathname: '/email-verification',
+    href: 'https://auth.openai.com/email-verification?auth_page=fixture',
+    origin: 'https://auth.openai.com',
+  }
+  const clicks = []
+  const box = {
+    getBoundingClientRect: () => ({ width: 80, height: 32 }),
+    getAttribute: () => '',
+  }
+  const codeContinue = {
+    ...box, innerText: 'Continue', name: 'intent', value: 'verify',
+    click() { clicks.push('code') },
+  }
+  const password = {
+    ...box, innerText: 'Continue\nwith password', name: 'intent', value: 'password',
+    getAttribute: name => name === 'aria-label' ? 'Continue with password' : '',
+    click() { clicks.push('password') },
+  }
+  globalThis.document = {
+    body: { innerText: 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nOR' },
+    querySelector: sel => sel.includes('input[type="password"]') ? null : sel.includes('code') ? {} : null,
+    querySelectorAll: sel => sel.includes('input[type="password"]') ? [] : sel.includes('button') ? [codeContinue, password] : [],
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  assert.equal(pageCall('authPageKind'), 'email-code')
+  assert.equal(pageCall('continueAuthPassword'), 'continued')
+  assert.deepEqual(clicks, ['password'])
+  delete globalThis.document
+  delete globalThis.location
+  delete globalThis.getComputedStyle
 })
 
 test('OpenAI create-your-account copy is a signup page, not a change-email code form', () => {
