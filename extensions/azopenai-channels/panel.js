@@ -31,6 +31,17 @@ let loginTouched = false;
 let settingsReady = false;
 let batchSettings;
 
+function showPluginVersion() {
+  const node = byId('plugin-version');
+  if (!node) return;
+  try {
+    const version = chrome.runtime.getManifest()?.version;
+    if (version) node.textContent = version;
+  } catch {
+    // The offline fixture may omit chrome.runtime.
+  }
+}
+
 function showChannelSettings(settings) {
   channelName.value = settings.name;
   channelTier.value = settings.tier;
@@ -482,4 +493,5 @@ window.addEventListener('pagehide', () => {
 });
 window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
 updateInputCount();
+showPluginVersion();
 void restoreChannelSettings();

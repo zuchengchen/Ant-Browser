@@ -23,6 +23,7 @@ async function exercisePanel(keys, slots, reason) {
   }
   const session = storage({ [slots[0]]: { state: 'created', channelId: 11 }, [slots[1]]: { state: 'enabled', channelId: 12 } });
   window.chrome.storage = { session, local: storage(), onChanged: { addListener() {} } };
+  window.chrome.runtime = { getManifest() { return { version: '9.9.9-fixture' }; } };
   window.chrome.tabs = { async get() { return { active: false }; }, async getCurrent() { return { id: 1 }; } };
   // This fixture runs one panel. Make its browser-process callbacks deterministic under --dump-dom.
   Object.defineProperty(navigator, 'locks', { value: { async request(name, options, callback) { return callback({ name }); } } });
@@ -68,6 +69,7 @@ async function exercisePanel(keys, slots, reason) {
     return clickAndRead(el('start-batch'));
   }
   const refreshInitiallyHidden = el('refresh-status').hidden;
+  const version = el('plugin-version').textContent;
   const first = await submit(keys);
   const saved = await Promise.all(slots.map(async slot => (await session.get(slot))[slot]));
   window.readMode = 'later';
@@ -78,7 +80,7 @@ async function exercisePanel(keys, slots, reason) {
   // Starting a new batch with the same keys may check their activation, but cannot create them again.
   window.readMode = 'initial';
   const second = await submit([keys[2], keys[4]]);
-  return { refreshInitiallyHidden, first, later, unavailable, unreadReceipt, second, saved };
+  return { refreshInitiallyHidden, version, first, later, unavailable, unreadReceipt, second, saved };
 }
 
 test('batch rechecks known IDs, records site auto-disable and continues to the next channel', { skip: !chromium }, t => {
@@ -126,9 +128,10 @@ test('batch rechecks known IDs, records site auto-disable and continues to the n
   assert.equal(run.status, 0, run.error?.message || run.stderr);
   const output = run.stdout.match(/<pre id="fixture-output">([^<]+)<\/pre>/);
   assert.ok(output, 'The offline panel fixture did not finish');
-  const { error, refreshInitiallyHidden, first, later, unavailable, unreadReceipt, second, saved } = JSON.parse(output[1]);
+  const { error, refreshInitiallyHidden, version, first, later, unavailable, unreadReceipt, second, saved } = JSON.parse(output[1]);
   assert.ifError(error);
   assert.equal(refreshInitiallyHidden, true);
+  assert.equal(version, '9.9.9-fixture');
   const fullRead = ['read', 11, 12, 13, 14];
   assert.deepEqual(first.calls, [['enable', 11], ['enable', 12], ['lookup', keys[2]], ['create', keys[2]], ['enable', 13], ['lookup', keys[4]], ['enable', 14], fullRead]);
   assert.deepEqual(first.states, ['success', 'auto_disabled', 'auto_disabled', 'skipped', 'success']);
