@@ -282,6 +282,18 @@ func mofaOpenAIAuthURL(address string) *url.URL {
 	return u
 }
 
+func mofaPlatformLoginURL(address string) *url.URL {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host != "platform.openai.com" || u.User != nil {
+		return nil
+	}
+	path := u.EscapedPath()
+	if path != "/login" && path != "/login/" {
+		return nil
+	}
+	return u
+}
+
 func mofaAuthPagePhase(address string) string {
 	u := mofaOpenAIAuthURL(address)
 	if u == nil {

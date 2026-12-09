@@ -599,6 +599,41 @@ func TestMofaOAuthPasswordPageWithoutSecretStaysManualAfterEmailHandoff(t *testi
 	}
 }
 
+func TestMofaOAuthAccountPagesClickPlatformLoginWithoutPassword(t *testing.T) {
+	pages := mofaOAuthAccountPages{
+		frameID: "root", email: "laberhuard8332@outlook.com", password: "stored-pass",
+		totpSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", observing: true,
+	}
+	var methods []string
+	var expression string
+	send := func(method string, params map[string]any) (int, error) {
+		methods = append(methods, method)
+		if method == "Runtime.evaluate" {
+			expression, _ = params["expression"].(string)
+		}
+		return len(methods), nil
+	}
+	navigation := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	navigation.Params.Frame.ID = "root"
+	navigation.Params.Frame.LoaderID = "platform-login"
+	navigation.Params.Frame.URL = "https://platform.openai.com/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview"
+	phase, err := pages.handle(navigation, false, send)
+	if err != nil || phase != mofaOAuthLoggingInPhase {
+		t.Fatalf("platform login phase = %q, err = %v", phase, err)
+	}
+	world := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 1, Result: map[string]any{"executionContextId": float64(15)}}}
+	if _, err := pages.handle(world, false, send); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(methods, []string{"Page.createIsolatedWorld", "Runtime.evaluate"}) {
+		t.Fatalf("platform login commands = %v", methods)
+	}
+	if !strings.Contains(expression, `"laberhuard8332@outlook.com"`) || strings.Contains(expression, `"stored-pass"`) ||
+		strings.Contains(expression, "GEZDGNBVGY3TQOJQ") {
+		t.Fatalf("platform login script received a password or TOTP secret: %s", expression)
+	}
+}
+
 func TestMofaOAuthAccountPagesAcceptPlatformLoginState(t *testing.T) {
 	pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", password: "stored-pass", observing: true}
 	called := false

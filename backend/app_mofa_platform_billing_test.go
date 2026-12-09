@@ -24,10 +24,111 @@ func TestMofaPlatformBillingPage(t *testing.T) {
 		{"http://platform.openai.com/settings/organization/billing/overview", false},
 		{"https://user@platform.openai.com/settings/organization/billing/overview", false},
 		{"https://auth.openai.com/log-in", false},
+		{"https://platform.openai.com/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview", false},
 	} {
 		if got := mofaPlatformBillingPage(tc.address); got != tc.want {
 			t.Errorf("mofaPlatformBillingPage(%q) = %t, want %t", tc.address, got, tc.want)
 		}
+	}
+}
+
+func TestMofaPlatformLoginURL(t *testing.T) {
+	for _, tc := range []struct {
+		address string
+		want    bool
+	}{
+		{"https://platform.openai.com/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview", true},
+		{"https://platform.openai.com/login/", true},
+		{"https://platform.openai.com/login", true},
+		{mofaPlatformBillingURL, false},
+		{"https://auth.openai.com/login", false},
+		{"https://platform.openai.com/log-in", false},
+		{"https://user@platform.openai.com/login", false},
+	} {
+		if got := mofaPlatformLoginURL(tc.address) != nil; got != tc.want {
+			t.Errorf("mofaPlatformLoginURL(%q) = %t, want %t", tc.address, got, tc.want)
+		}
+	}
+}
+
+func TestMofaPlatformBillingClicksExistingSession(t *testing.T) {
+	const targetID = "00112233445566778899aabbccddeeff"
+	const email = "laberhuard8332@outlook.com"
+	loginURL := "https://platform.openai.com/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview"
+	evaluated := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(3 * time.Second))
+		respond := func(call cdpMessage, result map[string]any) {
+			if err := conn.WriteJSON(cdpResponse{Id: call.Id, Result: result}); err != nil {
+				t.Error(err)
+			}
+		}
+		navigateFrame := func(loader, address string) {
+			if err := conn.WriteJSON(map[string]any{"method": "Page.frameNavigated", "params": map[string]any{
+				"frame": map[string]any{"id": "root", "parentId": "", "loaderId": loader, "url": address},
+			}}); err != nil {
+				t.Error(err)
+			}
+		}
+		for {
+			var call cdpMessage
+			if conn.ReadJSON(&call) != nil {
+				return
+			}
+			switch call.Method {
+			case "Target.createTarget":
+				respond(call, map[string]any{"targetId": targetID})
+			case "Target.getTargetInfo":
+				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
+			case "Target.activateTarget":
+				respond(call, nil)
+			case "Page.getFrameTree":
+				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
+			case "Page.enable", "Network.enable":
+				respond(call, nil)
+			case "Page.navigate":
+				respond(call, nil)
+				navigateFrame("login", loginURL)
+			case "Page.createIsolatedWorld":
+				if call.Params["worldName"] != "ant-mofa-platform-login" {
+					t.Errorf("world = %v, want the platform session login script", call.Params["worldName"])
+				}
+				respond(call, map[string]any{"executionContextId": 42})
+			case "Runtime.evaluate":
+				expression, _ := call.Params["expression"].(string)
+				if strings.Contains(expression, `"stored-pass"`) || !strings.Contains(expression, `"`+email+`"`) {
+					t.Errorf("platform session script arguments = %s", expression)
+				}
+				evaluated <- expression
+				respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
+				navigateFrame("billing", mofaPlatformBillingURL)
+			case "Target.closeTarget":
+				t.Error("billing tab was closed after clicking the signed-in account")
+				respond(call, nil)
+			default:
+				t.Errorf("unexpected CDP method %s", call.Method)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	addr := strings.TrimPrefix(server.URL, "http://")
+	browser := mofaBrowser{address: addr, socket: "ws://" + addr + "/devtools/browser/test"}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	status, err := browser.openMofaPlatformBilling(ctx, email, "stored-pass", "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", nil, nil)
+	if err != nil || status != mofaPlatformBillingOpened {
+		t.Fatalf("billing status = %q, err = %v", status, err)
+	}
+	if len(evaluated) != 1 {
+		t.Fatal("the signed-in platform account was not clicked")
 	}
 }
 

@@ -17,6 +17,9 @@ var mofaOAuthLoginScript string
 //go:embed mofa_oauth_totp.js
 var mofaOAuthTotpScript string
 
+//go:embed mofa_platform_login.js
+var mofaPlatformLoginScript string
+
 type mofaOAuthAccountPages struct {
 	frameID, email, password, totpSecret, state string
 	observing                                   bool
@@ -45,7 +48,7 @@ func mofaOAuthMainNavigation(msg mofaOAuthCDPEvent, frameID string) (address, lo
 }
 
 func (p *mofaOAuthAccountPages) startedLogin() bool {
-	return p.attempted["/log-in"] || p.attempted["/log-in/password"]
+	return p.attempted["/log-in"] || p.attempted["/log-in/password"] || p.attempted["/login"]
 }
 
 func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(string, map[string]any) (int, error)) (string, error) {
@@ -58,6 +61,10 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	// A late isolated-world or evaluate reply belongs to the previous document.
 	p.world, p.evaluation = 0, 0
 	p.address, p.loaderID, p.phase = address, loaderID, ""
+	if mofaPlatformLoginURL(address) != nil {
+		p.committedAuth = true
+		return p.startIsolatedLogin("/login", "ant-mofa-platform-login", send)
+	}
 	u := mofaOpenAIAuthURL(address)
 	if u == nil {
 		if p.state != "" {
@@ -88,8 +95,12 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	default:
 		return "", nil
 	}
-	if p.attempted[p.path] {
-		// A new document returning to the same form can be an authentication error.
+	return p.startIsolatedLogin(p.path, worldName, send)
+}
+
+func (p *mofaOAuthAccountPages) startIsolatedLogin(path, worldName string, send func(string, map[string]any) (int, error)) (string, error) {
+	p.path = path
+	if p.attempted[path] {
 		if worldName == "ant-mofa-oauth-totp" {
 			p.phase = mofaOAuthVerificationRequiredPhase
 		}
@@ -98,8 +109,8 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	if p.attempted == nil {
 		p.attempted = make(map[string]bool)
 	}
-	p.attempted[p.path] = true
-	if p.path != "/choose-an-account" {
+	p.attempted[path] = true
+	if worldName != "ant-mofa-oauth-chooser" {
 		p.phase = mofaOAuthLoggingInPhase
 	}
 	world, err := send("Page.createIsolatedWorld", map[string]any{"frameId": p.frameID, "worldName": worldName})
@@ -126,7 +137,10 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		}
 		args := []string{p.address, p.email, p.password}
 		script := mofaOAuthLoginScript
-		if p.path == "/choose-an-account" {
+		if mofaPlatformLoginURL(p.address) != nil {
+			script = mofaPlatformLoginScript
+			args = []string{p.address, p.email}
+		} else if p.path == "/choose-an-account" {
 			script = mofaOAuthAccountChooserScript
 			args = []string{p.address, p.email}
 		} else if strings.HasPrefix(p.path, "/mfa-challenge") {
@@ -158,6 +172,9 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		result, _ := msg.Result["result"].(map[string]any)
 		if result["value"] == "submitted" {
 			return "", nil
+		}
+		if mofaPlatformLoginURL(p.address) != nil {
+			return p.handOffLogin(), nil
 		}
 		if p.path == "/log-in" && result["value"] == "email_ready" {
 			p.manualLogin = true

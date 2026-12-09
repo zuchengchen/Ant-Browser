@@ -19,7 +19,7 @@ Ant 通过 MOFA 现有的管理员和 OpenAI OAuth 接口，将当前实例登�
 3. 需要新建或重新授权时，Ant 会在同一实例打开后台授权标签页。遇到账号选择页时，Ant 会选择唯一匹配当前 ChatGPT 邮箱的账号。遇到 OpenAI 登录页时，Ant 会填写当前邮箱。当导入进度显示「授权页已显示本实例邮箱」时，在原页核对邮箱后点 **Continue（继续）**。浏览器已为该邮箱自动填好密码时，Ant 会提交登录。
 4. OpenAI 要求输入密码时，若本实例已同步该账号的密码，Ant 会在授权页自动填写并提交。网站要求验证器动态码时，也会用本机种子生成并提交。没有同步密码时，可将原授权页切到前台，在密码页点击工具栏的「登录 GPT」，或自行输入。
 5. 如需安全验证、选择工作空间或确认授权，请在原授权页继续。可以从导入进度点击「切到授权页」。授权完成后，Ant 会核对邮箱并保存到 MOFA。
-6. 导入完成后，Ant 会在同一实例打开 [OpenAI 平台账单页](https://platform.openai.com/settings/organization/billing/overview)。若该页需要登录，Ant 会用本机同步的账号、密码和验证器动态码自动填写并提交。人机验证仍需在打开的标签页中完成。
+6. 导入完成后，Ant 会在同一实例打开 [OpenAI 平台账单页](https://platform.openai.com/settings/organization/billing/overview)。若跳到 `platform.openai.com/login` 且页面已显示本实例登录的 ChatGPT 账号，Ant 会直接点击该账号进入，不填写密码或验证码。只有仍出现 OpenAI 密码或验证器页时，才用本机同步的凭据自动填写。人机验证仍需在打开的标签页中完成。
 
 通过 Google 登录的实例也可以导入。如果需要通过 Google 验证身份，请在授权页选择「使用 Google 继续」，登录同一账号。
 
