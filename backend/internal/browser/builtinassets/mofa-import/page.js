@@ -2,11 +2,18 @@ import { focusMofaAuthorization, requestMofaImport } from './account.js'
 import { takeToolbarPermit } from './permit.js'
 import { configuredMofa } from './site.js'
 
+const versionLabel = document.getElementById('version')
 const siteLabel = document.getElementById('site')
 const status = document.getElementById('status')
 const showAuthorization = document.getElementById('show-authorization')
 const authorizationStatus = document.getElementById('authorization-status')
 const pageURL = chrome.runtime.getURL('import.html')
+
+function pluginVersion() {
+  return chrome.runtime.getManifest?.()?.version || ''
+}
+
+if (versionLabel) versionLabel.textContent = pluginVersion()
 const fromToolbar = '请点击浏览器工具栏中的「导入到 MOFA」图标发起导入。'
 const permitUnavailable = '无法确认本次 MOFA 导入的启动许可，请重新点击浏览器工具栏中的「导入到 MOFA」。'
 const notConfigured = '请先在 Ant 的「系统设置 → 基础设置」配置 MOFA 后台地址、管理员用户名和密码。'

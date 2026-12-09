@@ -1,6 +1,8 @@
 import { permitKey, withToolbarPermit } from './permit.js'
 
 const pageURL = chrome.runtime.getURL('import.html')
+const version = chrome.runtime.getManifest?.()?.version
+if (version) chrome.action.setTitle?.({ title: `导入到 MOFA ${version}` })
 let opening = false
 
 function discardTabPermit(tabId) {

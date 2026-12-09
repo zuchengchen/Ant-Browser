@@ -15,6 +15,8 @@ const healthy = {status: 'skipped', accountId: 42, groupId: 7, inTargetGroup: tr
 const permitKey = 'mofa-toolbar-permit'
 const importTab = {id: 50, windowId: 4, incognito: false}
 const importURL = `http://127.0.0.1:${bridgePort}/mofa/import`
+const extensionDir = new URL('./builtinassets/mofa-import/', import.meta.url)
+const pluginManifest = JSON.parse(await readFile(new URL('manifest.json', extensionDir), 'utf8'))
 
 function mockGlobals(t, values) {
   for (const [key, value] of Object.entries(values)) {
@@ -52,6 +54,13 @@ function mockPermitStorage(t, permit) {
   }}}})
   return {session, stored}
 }
+
+test('the import page and toolbar show the plugin version', async () => {
+  const html = await readFile(new URL('import.html', extensionDir), 'utf8')
+  assert.match(html, /<h1>导入到 MOFA <span id="version"><\/span><\/h1>/)
+  assert.equal(pluginManifest.version, '1.0.15')
+  assert.equal(pluginManifest.action.default_title, '导入到 MOFA')
+})
 
 test('the MOFA site and ephemeral port come from installation config', async t => {
   let config = {site: ''}
@@ -159,10 +168,17 @@ test('only the authorized background tab can claim its permit after the worker r
   let clock = 100
   let failNavigation = false
   t.mock.method(Date, 'now', () => clock)
+  let title = ''
   mockGlobals(t, {window: view, location: {href: importPage}, chrome: {
-    action: {onClicked: listen('action')},
+    action: {
+      onClicked: listen('action'),
+      setTitle: details => { title = details.title },
+    },
     extension: {inIncognitoContext: false},
-    runtime: {getURL: path => base + path},
+    runtime: {
+      getURL: path => base + path,
+      getManifest: () => ({ version: pluginManifest.version }),
+    },
     storage: {session},
     tabs: {
       onRemoved: listen('remove'),
@@ -183,11 +199,10 @@ test('only the authorized background tab can claim its permit after the worker r
       async remove(id) { removed.push(id) },
     },
   }})
-  const extensionDir = new URL('./builtinassets/mofa-import/', import.meta.url)
-  const manifest = JSON.parse(await readFile(new URL('manifest.json', extensionDir), 'utf8'))
-  const worker = manifest.background.service_worker
-  assert.equal(worker, `toolbar-v${manifest.version.replaceAll('.', '-')}.js`)
+  const worker = pluginManifest.background.service_worker
+  assert.equal(worker, `toolbar-v${pluginManifest.version.replaceAll('.', '-')}.js`)
   await import(new URL(worker, extensionDir).href)
+  assert.equal(title, `导入到 MOFA ${pluginManifest.version}`)
   await events.action({...launch, incognito: true})
   assert.equal(created.length, 0)
   await Promise.all([events.action(launch), events.action(launch)])
@@ -218,7 +233,7 @@ test('only the authorized background tab can claim its permit after the worker r
 function mockImportPage(t, {href = importPage, incognito = false, child = false, permit = false} = {}) {
   const button = Object.assign(new EventTarget(), {hidden: true, disabled: false})
   const labels = {
-    site: {textContent: ''}, status: {textContent: ''},
+    version: {textContent: ''}, site: {textContent: ''}, status: {textContent: ''},
     'show-authorization': button, 'authorization-status': {textContent: ''},
   }
   const view = {}
@@ -231,7 +246,11 @@ function mockImportPage(t, {href = importPage, incognito = false, child = false,
     window: view, document: {visibilityState: 'hidden', getElementById: id => labels[id]}, location,
     performance: {now: () => clock.now},
     history: {replaceState: (_, __, value) => { location.href = value }},
-    chrome: {extension: {inIncognitoContext: incognito}, runtime: {getURL: path => base + path}, storage: {session}, tabs: {getCurrent}},
+    chrome: {
+      extension: {inIncognitoContext: incognito},
+      runtime: {getURL: path => base + path, getManifest: () => ({ version: pluginManifest.version })},
+      storage: {session}, tabs: {getCurrent},
+    },
   })
   return {view, labels, button, location, getCurrent, session, clock}
 }
@@ -247,6 +266,7 @@ for (const [name, options, tabReads] of [
     const fetch = t.mock.method(globalThis, 'fetch', () => { assert.fail('unapproved page sent a fetch') })
     await import('./builtinassets/mofa-import/page.js?' + name)
     await setImmediate()
+    assert.equal(page.labels.version.textContent, pluginManifest.version)
     assert.equal(page.getCurrent.mock.callCount(), tabReads)
     assert.equal(fetch.mock.callCount(), 0)
     assert.equal(page.view.antMofaClaimBridge, undefined)
