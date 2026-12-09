@@ -269,7 +269,7 @@ func (a *App) runMofaOAuth(job *mofaImportJob, client *mofaClient, instance mofa
 		a.mofaImportMu.Unlock()
 	}
 	password, totpSecret := "", ""
-	if cred, credErr := a.readLocalGPTCredential(profileID); credErr == nil && cred != nil && strings.EqualFold(cred.Email, email) {
+	if cred, credErr := a.readLocalGPTCredential(profileID); credErr == nil && cred != nil {
 		password, totpSecret = cred.Password, cred.TOTPSecret
 	}
 	code, state, err := instance.waitMofaOAuth(ctx, flow, email, password, totpSecret, setShowAuthorization, progress)

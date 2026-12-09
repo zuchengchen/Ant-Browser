@@ -545,3 +545,85 @@ func TestMofaOAuthEmailReadyOnPasswordPageCannotReportEmailEntered(t *testing.T)
 		t.Fatalf("unexpected email result on password form: phase=%q, manual=%v, err=%v", phase, pages.manualLogin, err)
 	}
 }
+
+func TestMofaOAuthPasswordPageInjectsStoredSecretAfterEmailHandoff(t *testing.T) {
+	pages := mofaOAuthAccountPages{
+		frameID: "root", email: "chatgpt@example.test", password: "stored-pass",
+		state: "fixture-state", observing: true, manualLogin: true,
+	}
+	var methods []string
+	var expression string
+	send := func(method string, params map[string]any) (int, error) {
+		methods = append(methods, method)
+		if method == "Runtime.evaluate" {
+			expression, _ = params["expression"].(string)
+		}
+		return len(methods), nil
+	}
+	navigation := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	navigation.Params.Frame.ID = "root"
+	navigation.Params.Frame.LoaderID = "password"
+	navigation.Params.Frame.URL = "https://auth.openai.com/log-in/password?state=fixture-state"
+	phase, err := pages.handle(navigation, false, send)
+	if err != nil || phase != mofaOAuthLoggingInPhase {
+		t.Fatalf("password page phase = %q, err = %v", phase, err)
+	}
+	world := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 1, Result: map[string]any{"executionContextId": float64(11)}}}
+	if _, err := pages.handle(world, false, send); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(methods, []string{"Page.createIsolatedWorld", "Runtime.evaluate"}) {
+		t.Fatalf("password page commands = %v", methods)
+	}
+	if !strings.Contains(expression, `"chatgpt@example.test"`) || !strings.Contains(expression, `"stored-pass"`) {
+		t.Fatalf("login script arguments = %s", expression)
+	}
+}
+
+func TestMofaOAuthPasswordPageWithoutSecretStaysManualAfterEmailHandoff(t *testing.T) {
+	pages := mofaOAuthAccountPages{
+		frameID: "root", email: "chatgpt@example.test", state: "fixture-state",
+		observing: true, manualLogin: true,
+	}
+	called := false
+	navigation := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	navigation.Params.Frame.ID = "root"
+	navigation.Params.Frame.LoaderID = "password"
+	navigation.Params.Frame.URL = "https://auth.openai.com/log-in/password?state=fixture-state"
+	phase, err := pages.handle(navigation, false, func(string, map[string]any) (int, error) {
+		called = true
+		return 1, nil
+	})
+	if err != nil || phase != mofaOAuthLoginRequiredPhase || called {
+		t.Fatalf("password page without a stored secret: phase=%q, injected=%v, err=%v", phase, called, err)
+	}
+}
+
+func TestMofaOAuthMFAChallengeEvaluatesStoredSecret(t *testing.T) {
+	pages := mofaOAuthAccountPages{
+		frameID: "root", email: "chatgpt@example.test", totpSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",
+		state: "fixture-state", observing: true,
+	}
+	var expression string
+	send := func(method string, params map[string]any) (int, error) {
+		if method == "Runtime.evaluate" {
+			expression, _ = params["expression"].(string)
+		}
+		return 1, nil
+	}
+	navigation := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	navigation.Params.Frame.ID = "root"
+	navigation.Params.Frame.LoaderID = "mfa"
+	navigation.Params.Frame.URL = "https://auth.openai.com/mfa-challenge/6b031a194e6481918028856726f7ce48?state=fixture-state"
+	phase, err := pages.handle(navigation, false, send)
+	if err != nil || phase != mofaOAuthLoggingInPhase {
+		t.Fatalf("MFA page phase = %q, err = %v", phase, err)
+	}
+	world := mofaOAuthCDPEvent{cdpResponse: cdpResponse{Id: 1, Result: map[string]any{"executionContextId": float64(12)}}}
+	if _, err := pages.handle(world, false, send); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(expression, `"GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"`) {
+		t.Fatalf("TOTP script arguments = %s", expression)
+	}
+}

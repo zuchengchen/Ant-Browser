@@ -40,12 +40,15 @@ async ([address, email, password]) => {
     shown('iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"],input[autocomplete~="one-time-code"],input[name="otp"],input[name="code"],[aria-invalid="true"]').length > 0 ||
     shown('[role="alert"],[role="alertdialog"],[aria-live="assertive"],[data-error]:not([data-error="false"]),.error-message').some(node => node.innerText.trim())
   const loginDestination = (address, method, target) => {
-    const action = new URL(address, document.baseURI)
-    return action.origin === origin && !action.username && !action.password && action.pathname === here.pathname &&
-      method.toLowerCase() === 'post' && (!target || target.toLowerCase() === '_self')
+    const action = new URL(address || here.href, document.baseURI)
+    return action.origin === origin && !action.username && !action.password &&
+      method.toLowerCase() === 'post' && (!target || target.toLowerCase() === '_self') &&
+      (action.pathname === here.pathname || /^\/(?:u\/)?(?:log-in|sign-in|password)(?:\/|$)/.test(action.pathname))
   }
   const loginButton = button => {
-    if (!['BUTTON', 'INPUT'].includes(button.tagName) || button.type !== 'submit' || !visible(button)) return false
+    if (!['BUTTON', 'INPUT'].includes(button.tagName) || !visible(button)) return false
+    const kind = (button.type || (button.tagName === 'BUTTON' ? 'submit' : '')).toLowerCase()
+    if (kind !== 'submit' && !(passwordPage && button.tagName === 'BUTTON' && kind === 'button')) return false
     const label = (button.tagName === 'INPUT' ? button.value : button.innerText || button.getAttribute('aria-label') || '').trim().split('\n')[0].trim()
     if (!/^(?:Continue|Log in|Sign in|继续|繼續|登录|登入|登錄)$/i.test(label)) return false
     // Provider sign-in and sending an email code are separate submit intents in these forms.
@@ -74,9 +77,10 @@ async ([address, email, password]) => {
     const [field] = matches, form = field.form
     if (matches.length !== 1 || !form || !form.contains(field) || field.readOnly || !enabled(field)) return 'manual'
     if (inputs.some(input => input !== field && input.form === form && !input.readOnly &&
-        !['button', 'submit', 'checkbox'].includes(input.type))) return 'manual'
+        !['button', 'submit', 'checkbox', 'hidden'].includes(input.type) &&
+        !(passwordPage && (input.type === 'email' || (input.autocomplete || '').includes('username'))))) return 'manual'
     if (passwordPage) {
-      if (field.autocomplete.split(/\s+/).includes('new-password')) return 'manual'
+      if ((field.autocomplete || '').split(/\s+/).includes('new-password')) return 'manual'
       if (!passwordIdentity(form, inputs)) return null
       if (!storedPassword && !field.matches(':autofill')) return null
     } else if (field.name !== 'email' || (field.value && field.value.trim().toLowerCase() !== expected)) return 'manual'
@@ -114,7 +118,8 @@ async ([address, email, password]) => {
       if (submitted) return await afterSubmit()
       if (manual || !onPage() || needsUser()) return 'manual'
       const plan = document.readyState === 'loading' ? null : inspect()
-      if (plan === 'manual' || (written && plan?.field !== written)) return 'manual'
+      if (plan === 'manual') return 'manual'
+      if (written && plan && plan.field !== written) return 'manual'
       if (plan && plan.field === previous?.field && plan.form === previous.form && plan.button === previous.button) {
         const {field, form, button} = plan
         const hit = centerElement(field)
@@ -146,7 +151,9 @@ async ([address, email, password]) => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, storedPassword)
           field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertReplacementText'}))
           if (submitted || !onPage()) return await afterSubmit()
-          if (!manual && !needsUser() && inspect()?.field === field) field.dispatchEvent(new Event('change', {bubbles: true}))
+          // Continue often stays disabled until change. Keep going even if the
+          // button is briefly gone from inspect() after the value is written.
+          if (!manual && !needsUser()) field.dispatchEvent(new Event('change', {bubbles: true}))
         } else if (passwordPage && storedPassword) {
           const until = Date.now() + 2500
           while (Date.now() < until && (!enabled(button) || (centerElement(button) && !button.contains(centerElement(button))))) await pause()

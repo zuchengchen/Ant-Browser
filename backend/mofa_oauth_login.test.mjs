@@ -269,6 +269,61 @@ test('submits a stored password without reading the field', async () => {
   assert.equal(p.sendCode.clicks, 0)
 })
 
+test('keeps submitting after the password form is briefly not ready', async () => {
+  const p = fixture('/log-in/password')
+  p.scope.innerText = 'Enter your password\n' + email
+  p.button.value = 'password'
+  p.sendCode.innerText = 'Continue'
+  p.button.disabled = true
+  let hidden = 0
+  const original = p.button.hidden
+  p.field.onEvent = event => {
+    if (event.type === 'change') p.button.disabled = false
+    if (hidden) return
+    hidden = 1
+    p.button.hidden = true
+  }
+  p.onPause = () => {
+    if (hidden === 1) {
+      hidden = 2
+      p.button.hidden = original
+    }
+  }
+  assert.equal(await p.run(undefined, ' stored-pass '), 'submitted')
+  assert.equal(p.button.clicks, 1)
+  assert.ok(p.field.events.includes('change'))
+})
+
+test('a password page with a username field and footer email still submits a stored password', async () => {
+  const p = fixture('/log-in/password')
+  p.scope.innerText = 'Enter your password\n' + email + '\nprivacy@openai.com'
+  p.button.value = 'password'
+  p.sendCode.innerText = 'Continue'
+  p.input({type: 'email', name: 'username', autocomplete: 'username', readOnly: true, value: email})
+  p.form.action = origin + '/log-in/password?state=fixture'
+  assert.equal(await p.run(undefined, ' stored-pass '), 'submitted')
+  assert.equal(p.button.clicks, 1)
+  assert.equal(p.passwordReads, 0)
+})
+
+test('empty action, hidden fields and a Continue button still submit a stored password', async () => {
+  for (const setup of [
+    p => { p.form.action = '' },
+    p => { p.form.action = origin + '/u/log-in/password' },
+    p => { p.input({type: 'hidden', name: 'state', value: 'oauth-state'}) },
+    p => { p.button.type = 'button' },
+  ]) {
+    const p = fixture('/log-in/password')
+    p.scope.innerText = 'Enter your password\n' + email
+    p.button.value = 'password'
+    p.sendCode.innerText = 'Continue'
+    setup(p)
+    assert.equal(await p.run(undefined, ' stored-pass '), 'submitted')
+    assert.equal(p.button.clicks, 1)
+    assert.equal(p.passwordReads, 0)
+  }
+})
+
 test('a password visibility control over the field still submits a stored password', async () => {
   const p = fixture('/log-in/password')
   p.scope.innerText = 'Enter your password\n' + email + '\nprivacy@openai.com'
