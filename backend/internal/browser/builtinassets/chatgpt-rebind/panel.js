@@ -3,6 +3,7 @@ import {
 } from './stage.js'
 import { runChatGPTRebind, steps } from './run.js'
 
+const versionLabel = document.getElementById('version')
 const mailboxLabel = document.getElementById('mailbox')
 const stepsList = document.getElementById('steps')
 const status = document.getElementById('status')
@@ -13,8 +14,13 @@ let running = false
 let displayed = { outlookEmail: '', mailbox: null }
 let readNumber = 0
 
+function pluginVersion() {
+  return chrome.runtime.getManifest?.()?.version || ''
+}
+
 function render(view, current = {}, items = []) {
   displayed = view
+  if (versionLabel) versionLabel.textContent = pluginVersion()
   mailboxLabel.textContent = view.outlookEmail
     ? `Outlook 邮箱 ${view.outlookEmail}${view.mailbox && !view.mailbox.emailCodeURL ? '（无接码地址）' : ''}`
     : '未同步 Outlook 邮箱'

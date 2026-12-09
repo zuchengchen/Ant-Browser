@@ -136,10 +136,32 @@ export function isChatGPTRebindTab(url) {
   }
 }
 
+export function isBlankRebindTab(url) {
+  const raw = String(url || '').trim()
+  if (!raw || raw === 'about:blank' || raw === 'about:newtab') return true
+  try {
+    const href = new URL(raw)
+    if (href.protocol === 'about:') return href.pathname === 'blank' || href.pathname === 'newtab' || href.href === 'about:blank'
+    if (href.protocol === 'chrome:') {
+      const host = href.hostname || href.host
+      return host === 'newtab' || host === 'new-tab-page' || host === 'newtab-host'
+    }
+  } catch {
+    return false
+  }
+  return false
+}
+
+export function canAdoptTabForRebind(tab) {
+  if (!tab?.id) return false
+  const href = tab.url || tab.pendingUrl || ''
+  return isChatGPTRebindTab(href) || isBlankRebindTab(href)
+}
+
 export function chatgptTabForRebind(tabs, url, existingId, preferredId) {
   const prefix = String(url || '').split('?')[0]
   const listed = id => tabs.find(tab => tab.id === id)
-  const usable = tab => tab?.id && isChatGPTRebindTab(tab.url || tab.pendingUrl || '')
+  const usable = tab => canAdoptTabForRebind(tab)
   if (Number.isInteger(existingId) && listed(existingId)) return existingId
   const preferred = listed(preferredId)
   if (usable(preferred)) return preferred.id
@@ -159,13 +181,28 @@ async function openOrReuse(windowId, url, existing, preferredTabId) {
     } catch { /* recreate */ }
   }
   const tabs = await chrome.tabs.query({ windowId })
-  const chosen = /^https:\/\/chatgpt\.com\//.test(prefix)
-    ? chatgptTabForRebind(tabs, url, existing, preferredTabId)
-    : tabs.find(tab => (tab.url || '').startsWith(prefix))?.id
-  if (chosen) {
-    const tab = tabs.find(item => item.id === chosen)
-    if (tab && (tab.url || '') !== url) await chrome.tabs.update(chosen, { url })
-    return chosen
+  if (/^https:\/\/chatgpt\.com\//.test(prefix)) {
+    const chosen = chatgptTabForRebind(tabs, url, existing, preferredTabId)
+    if (chosen) {
+      const tab = tabs.find(item => item.id === chosen)
+      if (tab && (tab.url || '') !== url) await chrome.tabs.update(chosen, { url })
+      return chosen
+    }
+    if (Number.isInteger(preferredTabId)) {
+      const preferred = tabs.find(item => item.id === preferredTabId)
+      if (!preferred || canAdoptTabForRebind(preferred)) {
+        try {
+          await chrome.tabs.update(preferredTabId, { url })
+          return preferredTabId
+        } catch { /* create a ChatGPT tab */ }
+      }
+    }
+  } else {
+    const found = tabs.find(tab => (tab.url || '').startsWith(prefix))
+    if (found?.id) {
+      if (found.url !== url) await chrome.tabs.update(found.id, { url })
+      return found.id
+    }
   }
   const tab = await chrome.tabs.create({ windowId, url, active: false })
   return tab.id

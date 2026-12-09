@@ -1,4 +1,4 @@
-import { steps } from './run.js'
+import { canAdoptTabForRebind, steps } from './run.js'
 import { readChatGPTRebind, rebindStatusKey } from './stage.js'
 
 const panelPage = 'panel.html'
@@ -85,8 +85,14 @@ export function registerChatGPTRebindWorker(api) {
       await api.tabs.update(existing.id, { url })
       return
     }
+    if (canAdoptTabForRebind(tab)) {
+      await api.tabs.update(tab.id, { url })
+      return
+    }
     await api.tabs.create({ windowId, url, active: false })
   }
+  const version = api.runtime.getManifest?.()?.version
+  if (version) api.action.setTitle?.({ title: `换绑 Outlook ${version}` })
   api.action.onClicked.addListener(tab => {
     if (tab?.incognito !== false) return
     void openPanel(tab)

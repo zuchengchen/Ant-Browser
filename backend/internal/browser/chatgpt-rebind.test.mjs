@@ -9,7 +9,7 @@ import {
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  chatgptTabForRebind, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
+  canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.10.js')
-  assert.equal(manifest.version, '1.0.24')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.11.js')
+  assert.equal(manifest.version, '1.0.25')
   assert.ok(manifest.permissions.includes('offscreen'))
 })
 
@@ -267,6 +267,7 @@ test('open panel follows the current address; session changes never start a stal
   assert.match(status.textContent, /手动换绑/)
   const panelHTML = await readFile(new URL('panel.html', assets), 'utf8')
   assert.match(panelHTML, /<a [^>]*href="https:\/\/chatgpt\.com\/settings\/account"[^>]*>打开 ChatGPT 账号设置<\/a>/)
+  assert.match(panelHTML, /id="version"/)
 
   for (const address of [oldEmail, email.toUpperCase()]) {
     stored[rebindKey] = { outlookEmail: address }
@@ -363,7 +364,11 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
     runtime,
     action: { onClicked: { addListener(callback) { click = callback } } },
     storage: { session: { get: async () => ({ ...stored }) } },
-    tabs: { query: async () => [], create: async (details) => { openedURL = new URL(details.url); opened = details } },
+    tabs: {
+      query: async () => [],
+      create: async details => { openedURL = new URL(details.url); opened = details },
+      update: async (id, details) => { openedURL = new URL(details.url); opened = { id, ...details } },
+    },
   })
   click({ windowId: 7, incognito: false })
   await flushEvents()
@@ -425,6 +430,71 @@ test('ChatGPT rebind prefers the current tab over opening another ChatGPT page',
   assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account', undefined, 1), 1)
   assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account'), 2)
   assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account', 1), 1)
+})
+
+test('a blank current tab is reused instead of opening another plugin or ChatGPT page', async () => {
+  assert.equal(isBlankRebindTab('about:blank'), true)
+  assert.equal(isBlankRebindTab('chrome://newtab/'), true)
+  assert.equal(isBlankRebindTab(''), true)
+  assert.equal(isBlankRebindTab('https://example.test/'), false)
+  assert.equal(canAdoptTabForRebind({ id: 9, url: 'about:blank' }), true)
+  assert.equal(chatgptTabForRebind(
+    [{ id: 9, url: 'about:blank', active: true }],
+    'https://chatgpt.com/settings/account',
+    undefined,
+    9,
+  ), 9)
+
+  const email = 'current@outlook.example'
+  const stored = { [rebindKey]: { outlookEmail: email } }
+  let click, started, createdTab, updated
+  const runtime = {
+    id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page,
+    getManifest: () => ({ version: '1.0.25' }),
+    onMessage: { addListener() {} },
+    sendMessage: async message => { started = message; return true },
+  }
+  let title
+  registerChatGPTRebindWorker({
+    runtime,
+    action: {
+      onClicked: { addListener(callback) { click = callback } },
+      setTitle: details => { title = details.title },
+    },
+    storage: { session: { get: async () => ({ ...stored }) } },
+    offscreen: { createDocument: async () => {} },
+    tabs: {
+      query: async () => [{ id: 9, url: 'about:blank', active: true }],
+      create: async details => { createdTab = details },
+      update: async (id, details) => { updated = { id, ...details } },
+    },
+  })
+  assert.equal(title, '换绑 Outlook 1.0.25')
+  click({ id: 9, windowId: 7, incognito: false, url: 'about:blank' })
+  await flushEvents()
+  assert.equal(createdTab, undefined)
+  assert.equal(updated, undefined)
+  assert.equal(started.sourceTabId, 9)
+  assert.equal(started.email, email)
+})
+
+test('an unsynced blank-tab click loads the panel in the current tab', async () => {
+  let click, createdTab, updated
+  registerChatGPTRebindWorker({
+    runtime: { id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page, onMessage: { addListener() {} } },
+    action: { onClicked: { addListener(callback) { click = callback } } },
+    storage: { session: { get: async () => ({}) } },
+    tabs: {
+      query: async () => [],
+      create: async details => { createdTab = details },
+      update: async (id, details) => { updated = { id, ...details } },
+    },
+  })
+  click({ id: 9, windowId: 7, incognito: false, url: 'about:blank' })
+  await flushEvents()
+  assert.equal(createdTab, undefined)
+  assert.equal(updated.id, 9)
+  assert.equal(updated.url, 'chrome-extension://fixture/panel.html')
 })
 
 test('authenticator codes are six digits', async () => {
