@@ -157,6 +157,8 @@ func TestMofaToolbarImportStreamsProgressBeforeResult(t *testing.T) {
 {"phase":"email_entered"}
 {"phase":"login_required"}
 {"phase":"verification_required"}
+{"phase":"opening_billing"}
+{"phase":"billing_ready"}
 `
 	serveMofaToolbarImport(w, true, func(progress func(string)) (map[string]interface{}, error) {
 		progress("checking")
@@ -165,14 +167,16 @@ func TestMofaToolbarImportStreamsProgressBeforeResult(t *testing.T) {
 		progress(mofaOAuthEmailEnteredPhase)
 		progress(mofaOAuthLoginRequiredPhase)
 		progress(mofaOAuthVerificationRequiredPhase)
+		progress(mofaPlatformBillingOpeningPhase)
+		progress(mofaPlatformBillingReadyPhase)
 		progress("unknown")
 		if !w.Flushed || w.Body.String() != wantProgress {
 			t.Fatal("the status page did not receive progress during the import")
 		}
-		return map[string]interface{}{"status": "created", "accountId": 1, "groupId": 2, "inTargetGroup": true, "extra": "omit me"}, nil
+		return map[string]interface{}{"status": "created", "accountId": 1, "groupId": 2, "inTargetGroup": true, "billing": mofaPlatformBillingOpened, "extra": "omit me"}, nil
 	})
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != mofaToolbarStream || strings.Contains(w.Body.String(), "omit me") ||
-		!strings.HasSuffix(w.Body.String(), "{\"result\":{\"accountId\":1,\"groupId\":2,\"inTargetGroup\":true,\"status\":\"created\"}}\n") {
+		!strings.HasSuffix(w.Body.String(), "{\"result\":{\"accountId\":1,\"billing\":\"opened\",\"groupId\":2,\"inTargetGroup\":true,\"status\":\"created\"}}\n") {
 		t.Fatalf("unexpected streamed reply: %s", w.Body.String())
 	}
 	for _, stream := range []bool{false, true} {

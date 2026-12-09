@@ -23,7 +23,7 @@ import (
 
 const (
 	mofaToolbarPath        = "/mofa/import"
-	mofaToolbarVersion     = "1.0.13"
+	mofaToolbarVersion     = "1.0.14"
 	mofaToolbarStream      = "application/x-ndjson"
 	mofaToolbarFocusAction = "focus_oauth"
 )
@@ -185,7 +185,7 @@ func serveMofaToolbarImport(w http.ResponseWriter, stream bool, run func(func(st
 		}
 		progress = func(phase string) {
 			switch phase {
-			case "checking", mofaOAuthWaitingPhase, mofaOAuthLoggingInPhase, mofaOAuthLoginRequiredPhase, mofaOAuthEmailEnteredPhase, mofaOAuthVerificationRequiredPhase, "saving":
+			case "checking", mofaOAuthWaitingPhase, mofaOAuthLoggingInPhase, mofaOAuthLoginRequiredPhase, mofaOAuthEmailEnteredPhase, mofaOAuthVerificationRequiredPhase, "saving", mofaPlatformBillingOpeningPhase, mofaPlatformBillingReadyPhase:
 				send(mofaToolbarReply{Phase: phase})
 			}
 		}
@@ -207,6 +207,9 @@ func serveMofaToolbarImport(w http.ResponseWriter, stream bool, run func(func(st
 	}
 	if schedulable, ok := result["schedulable"].(bool); ok {
 		response["schedulable"] = schedulable
+	}
+	if billing, ok := result["billing"].(string); ok && (billing == mofaPlatformBillingOpened || billing == mofaPlatformBillingLoginRequired) {
+		response["billing"] = billing
 	}
 	reply := mofaToolbarReply{Result: response}
 	if stream {

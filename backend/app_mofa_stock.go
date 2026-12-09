@@ -30,6 +30,7 @@ type mofaStockResult struct {
 	SearchHint    string
 	InTargetGroup bool
 	Schedulable   *bool
+	Billing       string
 	workspaceID   string
 }
 

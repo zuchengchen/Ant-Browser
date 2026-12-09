@@ -56,6 +56,9 @@ func (a *App) browserMofaImport(profileID string, source *mofaToolbarSource, not
 	if result.Schedulable != nil {
 		response["schedulable"] = *result.Schedulable
 	}
+	if result.Billing == mofaPlatformBillingOpened || result.Billing == mofaPlatformBillingLoginRequired {
+		response["billing"] = result.Billing
+	}
 	return response, nil
 }
 
@@ -239,15 +242,49 @@ func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress f
 	}
 	switch result.Action {
 	case "skipped":
-		return result, nil
+		return a.finishMofaImport(job, instance, profileID, email, result, progress)
 	case "group_required":
 		progress("saving")
-		return client.addStockTargetGroup(ctx, email, result)
+		result, err = client.addStockTargetGroup(ctx, email, result)
+		if err != nil {
+			return mofaStockResult{}, err
+		}
+		return a.finishMofaImport(job, instance, profileID, email, result, progress)
 	case "creation_required", "reauthorization_required":
-		return a.runMofaOAuth(job, &client, instance, profileID, email, result, checkOperation, progress)
+		result, err = a.runMofaOAuth(job, &client, instance, profileID, email, result, checkOperation, progress)
+		if err != nil {
+			return mofaStockResult{}, err
+		}
+		return a.finishMofaImport(job, instance, profileID, email, result, progress)
 	default:
 		return mofaStockResult{}, errors.New("MOFA 未返回可处理的账号状态")
 	}
+}
+
+func (a *App) finishMofaImport(job *mofaImportJob, instance mofaBrowser, profileID, email string, result mofaStockResult, progress func(string)) (mofaStockResult, error) {
+	if job.ctx.Err() != nil {
+		return result, nil
+	}
+	password, totpSecret := "", ""
+	if cred, credErr := a.readLocalGPTCredential(profileID); credErr == nil && cred != nil {
+		password, totpSecret = cred.Password, cred.TOTPSecret
+	}
+	setShowAuthorization := func(show func(context.Context) error) {
+		a.mofaImportMu.Lock()
+		job.showAuthorization = show
+		a.mofaImportMu.Unlock()
+	}
+	status, err := instance.openMofaPlatformBilling(job.ctx, email, password, totpSecret, setShowAuthorization, progress)
+	setShowAuthorization(nil)
+	if status == mofaPlatformBillingOpened {
+		result.Billing = mofaPlatformBillingOpened
+		progress("billing_ready")
+		return result, nil
+	}
+	if err == nil || status == mofaPlatformBillingLoginRequired {
+		result.Billing = mofaPlatformBillingLoginRequired
+	}
+	return result, nil
 }
 
 func (a *App) runMofaOAuth(job *mofaImportJob, client *mofaClient, instance mofaBrowser, profileID, email string, result mofaStockResult, checkOperation func() error, progress func(string)) (mofaStockResult, error) {

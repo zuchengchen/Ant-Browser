@@ -60,14 +60,18 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	p.address, p.loaderID, p.phase = address, loaderID, ""
 	u := mofaOpenAIAuthURL(address)
 	if u == nil {
-		p.observing = false
+		if p.state != "" {
+			p.observing = false
+		}
 		return "", nil
 	}
 	p.committedAuth = true
-	query, err := url.ParseQuery(u.RawQuery)
-	if states := query["state"]; err != nil || len(states) != 0 && (len(states) != 1 || states[0] != p.state) {
-		p.observing = false
-		return "", nil
+	if p.state != "" {
+		query, err := url.ParseQuery(u.RawQuery)
+		if states := query["state"]; err != nil || len(states) != 0 && (len(states) != 1 || states[0] != p.state) {
+			p.observing = false
+			return "", nil
+		}
 	}
 	p.path = u.EscapedPath()
 	worldName := "ant-mofa-oauth-login"
@@ -98,7 +102,8 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	if p.path != "/choose-an-account" {
 		p.phase = mofaOAuthLoggingInPhase
 	}
-	p.world, err = send("Page.createIsolatedWorld", map[string]any{"frameId": p.frameID, "worldName": worldName})
+	world, err := send("Page.createIsolatedWorld", map[string]any{"frameId": p.frameID, "worldName": worldName})
+	p.world = world
 	return p.phase, err
 }
 

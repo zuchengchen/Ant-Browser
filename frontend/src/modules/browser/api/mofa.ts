@@ -2,7 +2,8 @@ import { EventsOn } from '../../../wailsjs/runtime/runtime'
 import { getBindings, getGoApp } from './runtime'
 
 const importStatuses = ['skipped', 'imported', 'reauthorized', 'group_added'] as const
-const importPhases = ['checking', 'waiting_for_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required', 'saving'] as const
+const importPhases = ['checking', 'waiting_for_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required', 'saving', 'opening_billing', 'billing_ready'] as const
+const billingStatuses = ['opened', 'login_required'] as const
 
 export type MofaImportPhase = typeof importPhases[number]
 
@@ -11,6 +12,7 @@ export interface MofaImportResult {
   accountId: number
   groupId: number
   schedulable: boolean | null
+  billing: typeof billingStatuses[number] | null
 }
 
 function subscribeToImportProgress(profileId: string, onProgress: (phase: MofaImportPhase) => void) {
@@ -42,7 +44,8 @@ export async function importMofaAccount(profileId: string, onProgress: (phase: M
       throw new Error('无法识别 MOFA 导入结果，请重试。')
     }
     const schedulable = typeof result.schedulable === 'boolean' ? result.schedulable : null
-    return { status, accountId, groupId, schedulable }
+    const billing = billingStatuses.find(candidate => candidate === result?.billing) ?? null
+    return { status, accountId, groupId, schedulable, billing }
   } finally {
     unsubscribe?.()
   }

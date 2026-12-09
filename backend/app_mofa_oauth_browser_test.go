@@ -599,6 +599,43 @@ func TestMofaOAuthPasswordPageWithoutSecretStaysManualAfterEmailHandoff(t *testi
 	}
 }
 
+func TestMofaOAuthAccountPagesAcceptPlatformLoginState(t *testing.T) {
+	pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", password: "stored-pass", observing: true}
+	called := false
+	navigation := mofaOAuthCDPEvent{Method: "Page.navigatedWithinDocument"}
+	navigation.Params.FrameID = "root"
+	navigation.Params.URL = "https://auth.openai.com/log-in/password?state=platform-oauth"
+	if _, err := pages.handle(navigation, false, func(string, map[string]any) (int, error) {
+		called = true
+		return 1, nil
+	}); err != nil || !called {
+		t.Fatalf("platform password form was ignored: called=%v err=%v", called, err)
+	}
+}
+
+func TestMofaOAuthAccountPagesKeepWatchingAfterPlatformPage(t *testing.T) {
+	pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", password: "stored-pass", observing: true}
+	var methods []string
+	send := func(method string, _ map[string]any) (int, error) {
+		methods = append(methods, method)
+		return len(methods), nil
+	}
+	for _, address := range []string{
+		mofaPlatformBillingURL,
+		"https://auth.openai.com/log-in?state=platform-oauth",
+	} {
+		navigation := mofaOAuthCDPEvent{Method: "Page.navigatedWithinDocument"}
+		navigation.Params.FrameID = "root"
+		navigation.Params.URL = address
+		if _, err := pages.handle(navigation, false, send); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !pages.observing || pages.path != "/log-in" || !slices.Equal(methods, []string{"Page.createIsolatedWorld"}) {
+		t.Fatalf("stopped watching after the billing page: observing=%v path=%q methods=%v", pages.observing, pages.path, methods)
+	}
+}
+
 func TestMofaOAuthMFAChallengeEvaluatesStoredSecret(t *testing.T) {
 	pages := mofaOAuthAccountPages{
 		frameID: "root", email: "chatgpt@example.test", totpSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ",

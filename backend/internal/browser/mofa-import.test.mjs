@@ -325,9 +325,16 @@ test('only an explicit click during this import can focus its authorization tab'
   await phase('saving')
   assert.match(labels.status.textContent, /正在保存到 MOFA/)
   assert.equal(button.hidden, true)
-  stream.write(JSON.stringify({result: healthy}) + '\n')
+  await phase('opening_billing')
+  assert.match(labels.status.textContent, /正在打开 OpenAI 平台账单页/)
+  assert.equal(button.hidden, false)
+  await phase('billing_ready')
+  assert.match(labels.status.textContent, /已打开 OpenAI 平台账单页/)
+  assert.equal(button.hidden, true)
+  stream.write(JSON.stringify({result: {...healthy, billing: 'opened'}}) + '\n')
   await setImmediate()
   assert.match(labels.status.textContent, /本次跳过/)
+  assert.match(labels.status.textContent, /已打开 OpenAI 平台账单页/)
   assert.equal(location.href, importPage)
   click()
   assert.equal(focusRequests.length, 2)
@@ -374,15 +381,17 @@ for (const expired of [false, true]) {
   })
 }
 
-for (const [status, schedulable, message] of [
+for (const [status, schedulable, message, billing] of [
   ['imported', false, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['reauthorized', false, '已重新授权原账号，并确认账号在「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['group_added', false, '已将原账号加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['skipped', false, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。该账号的 MOFA 调度当前已关闭。'],
   ['reauthorized', true, '已重新授权原账号，并确认账号在「GPT-不降智」。'],
   ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。'],
+  ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。已打开 OpenAI 平台账单页。', 'opened'],
+  ['imported', false, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。请在打开的 OpenAI 账单页继续登录。', 'login_required'],
 ]) {
-  test(`the toolbar reports ${status} with schedulable=${schedulable}`, async t => {
+  test(`the toolbar reports ${status} with schedulable=${schedulable} billing=${billing ?? 'none'}`, async t => {
     const {labels} = mockImportPage(t, {permit: true})
     let acceptImport
     const requested = new Promise(resolve => { acceptImport = resolve })
@@ -390,9 +399,9 @@ for (const [status, schedulable, message] of [
       if (url === base + 'site.json') return Response.json({site, bridgePort})
       assert.equal(url, `http://127.0.0.1:${bridgePort}/mofa/import`)
       acceptImport()
-      return Response.json({result: {...healthy, status, schedulable}})
+      return Response.json({result: {...healthy, status, schedulable, billing}})
     })
-    await import(`./builtinassets/mofa-import/page.js?status=${status}&schedulable=${schedulable}`)
+    await import(`./builtinassets/mofa-import/page.js?status=${status}&schedulable=${schedulable}&billing=${billing}`)
     await requested
     await setImmediate()
     assert.equal(labels.status.textContent, message)
