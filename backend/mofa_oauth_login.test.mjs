@@ -254,7 +254,7 @@ test('requires the owned main document and its same-origin, same-tab login POST'
     assert.equal(p.field.value, '')
     assert.equal(p.button.clicks, 0)
   }
-  assert.equal(await fixture().run(origin + '/log-in?different-document'), 'manual')
+  assert.equal(await fixture().run(origin + '/log-in?different-document'), 'submitted')
 })
 
 test('submits a stored password without reading the field', async () => {

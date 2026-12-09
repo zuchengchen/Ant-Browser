@@ -1,12 +1,15 @@
 async ([address, email, password]) => {
   const origin = 'https://platform.openai.com'
   const here = new URL(location.href)
-  const onPage = () => window === window.top && location.href === address
   const expected = typeof email === 'string' ? email.trim().toLowerCase() : ''
   const storedPassword = typeof password === 'string' ? password : ''
-  if (!onPage() || here.origin !== origin || here.username || here.password ||
-      (here.pathname !== '/login' && here.pathname !== '/login/') ||
-      !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(expected)) return 'manual'
+  const onLogin = () => {
+    const now = new URL(location.href)
+    return now.origin === origin && !now.username && !now.password &&
+      (now.pathname === '/login' || now.pathname === '/login/') &&
+      (window === window.top || window.parent === window.top)
+  }
+  if (!onLogin() || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(expected)) return 'manual'
   if (here.searchParams.has('next')) {
     const next = here.searchParams.get('next')
     try {
@@ -24,7 +27,17 @@ async ([address, email, password]) => {
     return width > 2 && height > 2
   }
   const enabled = element => !element.matches(':disabled') && !element.closest('[aria-disabled="true"]')
-  const shown = selector => Array.from(document.querySelectorAll(selector)).filter(visible)
+  const collect = (root, selector) => {
+    const found = []
+    const visit = node => {
+      if (!node?.querySelectorAll) return
+      found.push(...node.querySelectorAll(selector))
+      for (const el of node.querySelectorAll('*')) if (el.shadowRoot) visit(el.shadowRoot)
+    }
+    visit(root)
+    return found.filter(visible)
+  }
+  const shown = selector => collect(document, selector)
   const caption = element => {
     const label = element.tagName === 'INPUT' ? element.value : element.innerText || element.getAttribute('aria-label') || ''
     return label.trim()
@@ -32,16 +45,25 @@ async ([address, email, password]) => {
   const firstLine = text => text.split('\n')[0].trim()
   const exactEmail = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u
   const otherAccount = /(?:another|different|other) account|其他(?:账户|账号|帳戶|帳號)|换个账号|更換帳號/i
-  const loginCaption = /^(?:Log in|Continue|Sign in|Continue with ChatGPT|登录|登入|登錄|繼續|继续)$/i
+  const loginCaption = /^(?:Log in|Continue|Sign in|Next|Continue with (?:ChatGPT|e-?mail)|使用邮箱(?:继续|繼續)?|下一步|登录|登入|登錄|繼續|继续)(?:\b|$)/i
   const serviceEmail = value => value.endsWith('@openai.com') && !expected.endsWith('@openai.com')
   const pageEmails = () => new Set((document.body?.innerText || '').split(/[\s<>]+/u)
     .map(value => value.trim().toLowerCase()).filter(value => exactEmail.test(value)))
   const hasExpected = () => pageEmails().has(expected)
   const hasOtherUser = () => [...pageEmails()].some(value => value !== expected && !serviceEmail(value))
-  const writeValue = (input, value, inputType = 'insertReplacementText') => {
+  const writeValue = (input, value, inputType = 'insertReplacementText', sensitive = false) => {
+    input.focus()
+    try { input.select() } catch { /* some password widgets reject select() */ }
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
-    setter ? setter.call(input, value) : (input.value = value)
-    input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType, data: value}))
+    try { input._valueTracker?.setValue('') } catch { /* page-world React tracker */ }
+    setter?.call(input, '')
+    let inserted = false
+    try { inserted = !sensitive && document.execCommand('insertText', false, value) } catch { inserted = false }
+    if (!inserted) setter ? setter.call(input, value) : (input.value = value)
+    if (!sensitive && (input.value || '').trim().toLowerCase() !== value.trim().toLowerCase()) {
+      setter ? setter.call(input, value) : (input.value = value)
+    }
+    input.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, inputType, data: value}))
     input.dispatchEvent(new Event('change', {bubbles: true}))
   }
   const hitTest = button => {
@@ -51,8 +73,8 @@ async ([address, email, password]) => {
   }
   const waitLeave = async () => {
     const wait = Date.now() + 4500
-    while (onPage() && Date.now() < wait) await pause()
-    return onPage() ? 'manual' : 'submitted'
+    while (onLogin() && Date.now() < wait) await pause()
+    return onLogin() ? 'manual' : 'submitted'
   }
   const clickControl = async button => {
     if (!enabled(button) || !hitTest(button)) return null
@@ -68,25 +90,31 @@ async ([address, email, password]) => {
   }
   const passwordField = () => shown('input').find(el => el.type === 'password' && enabled(el) && !el.readOnly &&
     !(el.autocomplete || '').split(/\s+/).includes('new-password'))
-  const emailField = () => shown('input').find(el => {
-    if (!enabled(el) || el.readOnly || el.type === 'password') return false
-    if (el.type === 'email' || el.inputMode === 'email') return true
-    if (el.type && el.type !== 'text') return false
-    const auto = (el.autocomplete || '').toLowerCase()
-    const name = (el.name || '').toLowerCase()
-    const label = (el.getAttribute('aria-label') || '').toLowerCase()
-    return name === 'email' || name === 'username' || /(^|\s)(email|username)(\s|$)/.test(auto) ||
-      /e-?mail|用户名|邮箱|郵箱/.test(label)
-  })
+  const emailField = () => {
+    const labelled = el => {
+      const auto = (el.autocomplete || '').toLowerCase()
+      const name = (el.name || '').toLowerCase()
+      const label = `${el.getAttribute('aria-label') || ''} ${el.placeholder || ''}`.toLowerCase()
+      const ids = (el.getAttribute('aria-labelledby') || '').trim().split(/\s+/).filter(Boolean)
+      const named = ids.map(id => document.getElementById(id)?.innerText || '').join(' ').toLowerCase()
+      return name === 'email' || name === 'username' || /(^|\s)(email|username)(\s|$)/.test(auto) ||
+        /e-?mail|user ?name|用户名|邮箱|郵箱/.test(label + ' ' + named)
+    }
+    const inputs = shown('input,textarea')
+    return inputs.find(el => enabled(el) && !el.readOnly && el.type !== 'password' &&
+      (el.type === 'email' || el.inputMode === 'email' || labelled(el)))
+      || inputs.filter(el => enabled(el) && !el.readOnly && (!el.type || el.type === 'text') && !labelled(el)
+        && !passwordField()).find(el => inputs.filter(other => other.type !== 'password').length === 1)
+  }
   const continueButton = () => {
     const buttons = controls().filter(el => !otherAccount.test(caption(el)) && loginCaption.test(firstLine(caption(el))))
     return buttons.length === 1 ? buttons[0] : null
   }
   const submitContinue = async (form, button) => {
     const until = Date.now() + 2500
-    while (Date.now() < until && (!enabled(button) || !hitTest(button))) await pause()
-    if (!onPage()) return 'submitted'
-    if (!enabled(button) || !hitTest(button)) return null
+    while (Date.now() < until && !enabled(button)) await pause()
+    if (!onLogin()) return 'submitted'
+    if (!enabled(button)) return null
     button.click()
     if (typeof form?.requestSubmit === 'function') {
       try { form.requestSubmit(button) } catch { /* navigation may already have started */ }
@@ -99,9 +127,9 @@ async ([address, email, password]) => {
   for (const event of ['pointerdown', 'keydown', 'paste', 'input']) window.addEventListener(event, stopOnInput, true)
   try {
     let previous
-    const deadline = Date.now() + 10_000
+    const deadline = Date.now() + 25_000
     while (Date.now() < deadline) {
-      if (manual || !onPage()) return onPage() ? 'manual' : 'submitted'
+      if (manual || !onLogin()) return onLogin() ? 'manual' : 'submitted'
       if (document.readyState !== 'loading') {
         const mail = emailField()
         const field = passwordField()
@@ -110,13 +138,13 @@ async ([address, email, password]) => {
           if (!writtenEmail) {
             writtenEmail = mail
             writeValue(mail, expected, 'insertText')
-            if (!onPage()) return 'submitted'
+            if (!onLogin()) return 'submitted'
           }
         } else if (field && storedPassword && !hasOtherUser()) {
           if (!writtenPassword) {
             writtenPassword = field
-            writeValue(field, storedPassword)
-            if (!onPage()) return 'submitted'
+            writeValue(field, storedPassword, 'insertReplacementText', true)
+            if (!onLogin()) return 'submitted'
           } else {
             const button = continueButton()
             if (button && button === previous) {

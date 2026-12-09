@@ -24,10 +24,12 @@ type mofaOAuthAccountPages struct {
 	frameID, email, password, totpSecret, state string
 	observing                                   bool
 	committedAuth                               bool
+	platformHost                                bool
 	attempted                                   map[string]bool
 	manualLogin                                 bool
 
 	address, loaderID, path string
+	injectFrame             string
 	phase                   string
 	world, evaluation       int
 }
@@ -63,6 +65,9 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	p.address, p.loaderID, p.phase = address, loaderID, ""
 	if mofaPlatformLoginURL(address) != nil {
 		p.committedAuth = true
+		if p.injectFrame == "" {
+			p.injectFrame = p.frameID
+		}
 		return p.startIsolatedLogin("/login", "ant-mofa-platform-login", send)
 	}
 	u := mofaOpenAIAuthURL(address)
@@ -113,7 +118,11 @@ func (p *mofaOAuthAccountPages) startIsolatedLogin(path, worldName string, send 
 	if worldName != "ant-mofa-oauth-chooser" {
 		p.phase = mofaOAuthLoggingInPhase
 	}
-	world, err := send("Page.createIsolatedWorld", map[string]any{"frameId": p.frameID, "worldName": worldName})
+	frameID := p.injectFrame
+	if frameID == "" {
+		frameID = p.frameID
+	}
+	world, err := send("Page.createIsolatedWorld", map[string]any{"frameId": frameID, "worldName": worldName})
 	p.world = world
 	return p.phase, err
 }
@@ -127,7 +136,16 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		return "", nil
 	}
 	if address, loaderID, ok := mofaOAuthMainNavigation(msg, p.frameID); ok {
+		p.injectFrame = p.frameID
+		p.platformHost = mofaPlatformLoginURL(address) != nil
 		return p.navigate(address, loaderID, send)
+	}
+	if msg.Method == "Page.frameNavigated" {
+		frame := msg.Params.Frame
+		if p.platformHost && frame.ParentID == p.frameID && mofaOpenAIAuthURL(frame.URL) != nil {
+			p.injectFrame = frame.ID
+			return p.navigate(frame.URL, frame.LoaderID, send)
+		}
 	}
 	if p.world != 0 && msg.Id == p.world {
 		p.world = 0

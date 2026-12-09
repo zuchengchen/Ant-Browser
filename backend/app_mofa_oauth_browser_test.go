@@ -634,6 +634,39 @@ func TestMofaOAuthAccountPagesClickPlatformLoginWithoutPassword(t *testing.T) {
 	}
 }
 
+func TestMofaOAuthAccountPagesFillsEmailInAuthIFrame(t *testing.T) {
+	pages := mofaOAuthAccountPages{
+		frameID: "root", email: "neolesneski230@outlook.com", password: "stored-pass", observing: true,
+	}
+	var frames []string
+	send := func(method string, params map[string]any) (int, error) {
+		if method == "Page.createIsolatedWorld" {
+			frame, _ := params["frameId"].(string)
+			frames = append(frames, frame)
+		}
+		return len(frames), nil
+	}
+	main := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	main.Params.Frame.ID = "root"
+	main.Params.Frame.LoaderID = "platform-login"
+	main.Params.Frame.URL = "https://platform.openai.com/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview"
+	if _, err := pages.handle(main, false, send); err != nil {
+		t.Fatal(err)
+	}
+	child := mofaOAuthCDPEvent{Method: "Page.frameNavigated"}
+	child.Params.Frame.ID = "auth-iframe"
+	child.Params.Frame.ParentID = "root"
+	child.Params.Frame.LoaderID = "auth-login"
+	child.Params.Frame.URL = "https://auth.openai.com/log-in?client_id=platform"
+	phase, err := pages.handle(child, false, send)
+	if err != nil || phase != mofaOAuthLoggingInPhase {
+		t.Fatalf("auth iframe phase = %q, err = %v", phase, err)
+	}
+	if !slices.Equal(frames, []string{"root", "auth-iframe"}) {
+		t.Fatalf("isolated worlds = %v, want the platform page then its auth iframe", frames)
+	}
+}
+
 func TestMofaOAuthAccountPagesAcceptPlatformLoginState(t *testing.T) {
 	pages := mofaOAuthAccountPages{frameID: "root", email: "verified@example.test", password: "stored-pass", observing: true}
 	called := false

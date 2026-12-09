@@ -29,6 +29,8 @@ function fixture({
     matches(selector) { return selector === ':disabled' ? this.disabled : false }
     getAttribute(key) { return this.attributes[key] ?? null }
     closest() { return null }
+    focus() {}
+    select() {}
     checkVisibility() { return !this.hidden }
     getBoundingClientRect() { return {x: 20, y: 0, width: 80, height: 24} }
     contains(node) { return node === this || node === this.hit }
@@ -71,7 +73,8 @@ function fixture({
     body: {innerText: bodyText},
     querySelectorAll(selector) {
       const inputs = [mailbox, secret].filter(Boolean)
-      if (selector === 'input') return inputs
+      if (selector === 'input' || selector === 'input,textarea') return inputs
+      if (selector === '*') return [...inputs, ...controls]
       if (selector.includes('input[type="password"]')) return secret ? [secret] : []
       if (selector.includes('input[type="email"]')) return mailbox ? [mailbox] : []
       if (selector.includes('button')) return controls
@@ -113,6 +116,22 @@ test('fills the instance email then clicks Continue', async () => {
   assert.equal(page.mailbox.value, email)
   assert.equal(page.login.clicks, 1)
   assert.equal(page.location.pathname, '/settings/organization/billing/overview')
+})
+
+test('fills a placeholder email field even if the login URL gains extra query', async () => {
+  const page = fixture({
+    url: loginURL + '&product_context=billing',
+    emailText: '',
+    emailInput: true,
+    loginText: 'Continue',
+  })
+  page.mailbox.type = 'text'
+  page.mailbox.name = ''
+  page.mailbox.autocomplete = ''
+  page.mailbox.placeholder = 'Email address'
+  assert.equal(await page.run(), 'submitted')
+  assert.equal(page.mailbox.value, email)
+  assert.equal(page.login.clicks, 1)
 })
 
 test('submits a stored password when the platform login shows a password form', async () => {

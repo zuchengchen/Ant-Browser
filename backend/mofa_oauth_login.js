@@ -3,7 +3,12 @@ async ([address, email, password]) => {
   const here = new URL(location.href)
   const passwordPage = here.pathname === '/log-in/password'
   const storedPassword = typeof password === 'string' ? password : ''
-  const onPage = () => window === window.top && location.href === address
+  const onPage = () => {
+    const now = new URL(location.href)
+    const want = new URL(address)
+    return (window === window.top || window.parent === window.top) &&
+      now.origin === origin && now.pathname === want.pathname
+  }
   if (!onPage() || here.origin !== origin || here.username || here.password ||
       (here.pathname !== '/log-in' && !passwordPage) ||
       (!storedPassword && globalThis.navigator?.userActivation?.hasBeenActive) ||
