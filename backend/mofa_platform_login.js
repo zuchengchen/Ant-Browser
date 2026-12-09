@@ -38,10 +38,10 @@ async ([address, email, password]) => {
     .map(value => value.trim().toLowerCase()).filter(value => exactEmail.test(value)))
   const hasExpected = () => pageEmails().has(expected)
   const hasOtherUser = () => [...pageEmails()].some(value => value !== expected && !serviceEmail(value))
-  const writePassword = (input, value) => {
+  const writeValue = (input, value, inputType = 'insertReplacementText') => {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
     setter ? setter.call(input, value) : (input.value = value)
-    input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertReplacementText', data: value}))
+    input.dispatchEvent(new InputEvent('input', {bubbles: true, inputType, data: value}))
     input.dispatchEvent(new Event('change', {bubbles: true}))
   }
   const hitTest = button => {
@@ -68,12 +68,33 @@ async ([address, email, password]) => {
   }
   const passwordField = () => shown('input').find(el => el.type === 'password' && enabled(el) && !el.readOnly &&
     !(el.autocomplete || '').split(/\s+/).includes('new-password'))
+  const emailField = () => shown('input').find(el => {
+    if (!enabled(el) || el.readOnly || el.type === 'password') return false
+    if (el.type === 'email' || el.inputMode === 'email') return true
+    if (el.type && el.type !== 'text') return false
+    const auto = (el.autocomplete || '').toLowerCase()
+    const name = (el.name || '').toLowerCase()
+    const label = (el.getAttribute('aria-label') || '').toLowerCase()
+    return name === 'email' || name === 'username' || /(^|\s)(email|username)(\s|$)/.test(auto) ||
+      /e-?mail|用户名|邮箱|郵箱/.test(label)
+  })
   const continueButton = () => {
     const buttons = controls().filter(el => !otherAccount.test(caption(el)) && loginCaption.test(firstLine(caption(el))))
     return buttons.length === 1 ? buttons[0] : null
   }
+  const submitContinue = async (form, button) => {
+    const until = Date.now() + 2500
+    while (Date.now() < until && (!enabled(button) || !hitTest(button))) await pause()
+    if (!onPage()) return 'submitted'
+    if (!enabled(button) || !hitTest(button)) return null
+    button.click()
+    if (typeof form?.requestSubmit === 'function') {
+      try { form.requestSubmit(button) } catch { /* navigation may already have started */ }
+    }
+    return await waitLeave()
+  }
 
-  let manual = false, written
+  let manual = false, writtenEmail, writtenPassword
   const stopOnInput = event => { if (event.isTrusted) manual = true }
   for (const event of ['pointerdown', 'keydown', 'paste', 'input']) window.addEventListener(event, stopOnInput, true)
   try {
@@ -82,35 +103,42 @@ async ([address, email, password]) => {
     while (Date.now() < deadline) {
       if (manual || !onPage()) return onPage() ? 'manual' : 'submitted'
       if (document.readyState !== 'loading') {
+        const mail = emailField()
         const field = passwordField()
-        const session = !hasOtherUser() && hasExpected() ? sessionButton() : null
-        if (field && storedPassword && !hasOtherUser()) {
-          if (!written) {
-            written = field
-            writePassword(field, storedPassword)
+        const session = !mail && !hasOtherUser() && hasExpected() ? sessionButton() : null
+        if (mail && mail.value.trim().toLowerCase() !== expected) {
+          if (!writtenEmail) {
+            writtenEmail = mail
+            writeValue(mail, expected, 'insertText')
+            if (!onPage()) return 'submitted'
+          }
+        } else if (field && storedPassword && !hasOtherUser()) {
+          if (!writtenPassword) {
+            writtenPassword = field
+            writeValue(field, storedPassword)
             if (!onPage()) return 'submitted'
           } else {
             const button = continueButton()
-            if (button) {
-              const until = Date.now() + 2500
-              while (Date.now() < until && !enabled(button)) await pause()
-              if (!onPage()) return 'submitted'
-              if (enabled(button)) {
-                button.click()
-                if (typeof field.form?.requestSubmit === 'function') {
-                  try { field.form.requestSubmit(button) } catch { /* navigation may already have started */ }
-                }
-                return await waitLeave()
-              }
+            if (button && button === previous) {
+              const left = await submitContinue(field.form, button)
+              if (left === 'submitted') return left
             }
+            previous = button
           }
+        } else if (mail && mail.value.trim().toLowerCase() === expected) {
+          const button = continueButton()
+          if (button && button === previous) {
+            const left = await submitContinue(mail.form, button)
+            if (left === 'submitted') return left
+          }
+          previous = button
         } else if (session) {
           if (session === previous) {
             const left = await clickControl(session)
             if (left) return left
           }
           previous = session
-        } else if (!hasExpected() && !field) {
+        } else if (!mail && !hasExpected() && !field) {
           const switcher = hasOtherUser() ? controls().filter(el => otherAccount.test(caption(el))) : []
           const start = switcher.length === 1 ? switcher[0] : hasOtherUser() ? null : sessionButton()
           if (start && start === previous) {

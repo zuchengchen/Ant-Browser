@@ -9,7 +9,7 @@ const email = 'laberhuard8332@outlook.com'
 const loginURL = origin + '/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview'
 
 function fixture({
-  url = loginURL, emailText = email, loginText = 'Log in', extra, password, otherEmail, hit, next,
+  url = loginURL, emailText = email, loginText = 'Log in', extra, password, emailInput, otherEmail, hit, next,
 } = {}) {
   const location = new URL(url)
   const listeners = new Map()
@@ -54,24 +54,26 @@ function fixture({
     }
     dispatchEvent(event) {
       this.events.push(event.type)
-      if (event.type === 'change' && this.type === 'password') page.login.disabled = false
+      if (event.type === 'change') page.login.disabled = false
     }
   }
   const login = new Element({tagName: 'BUTTON', type: 'submit', innerText: loginText})
   const controls = [login]
   if (extra) controls.push(new Element({tagName: 'BUTTON', type: 'button', innerText: extra}))
-  const secret = password ? new Input({tagName: 'INPUT', type: 'password', autocomplete: 'current-password', form: {}, events: []}) : null
-  if (password) login.disabled = true
+  const form = {}
+  const secret = password ? new Input({tagName: 'INPUT', type: 'password', autocomplete: 'current-password', form, events: []}) : null
+  const mailbox = emailInput ? new Input({tagName: 'INPUT', type: 'email', name: 'username', autocomplete: 'username', form, events: []}) : null
+  if (password || emailInput) login.disabled = true
   const bodyText = ['Log in to OpenAI', emailText, otherEmail].filter(Boolean).join('\n')
   const page = {passwordReads: 0}
   const document = {
     readyState: 'complete',
     body: {innerText: bodyText},
     querySelectorAll(selector) {
-      if (selector === 'input') return secret ? [secret] : []
-      if (selector.includes('input[type="password"]') || selector.includes('input[type="email"]')) {
-        return secret ? [secret] : []
-      }
+      const inputs = [mailbox, secret].filter(Boolean)
+      if (selector === 'input') return inputs
+      if (selector.includes('input[type="password"]')) return secret ? [secret] : []
+      if (selector.includes('input[type="email"]')) return mailbox ? [mailbox] : []
       if (selector.includes('button')) return controls
       return []
     },
@@ -83,7 +85,7 @@ function fixture({
     Date: {now: () => time},
     setTimeout(resolve) { time += 250; resolve() },
   })([url, email, pass])
-  return Object.assign(page, {login, controls, secret, run, location})
+  return Object.assign(page, {login, controls, secret, mailbox, run, location})
 }
 
 test('clicks Log in when the verified account is already signed in', async () => {
@@ -98,6 +100,19 @@ test('clicks Continue as the verified account and ignores a different-account ac
   assert.equal(await page.run(), 'submitted')
   assert.equal(page.login.clicks, 1)
   assert.equal(page.controls[1].clicks, 0)
+})
+
+test('fills the instance email then clicks Continue', async () => {
+  const page = fixture({
+    emailText: '',
+    emailInput: true,
+    loginText: 'Continue',
+    next: origin + '/settings/organization/billing/overview',
+  })
+  assert.equal(await page.run(), 'submitted')
+  assert.equal(page.mailbox.value, email)
+  assert.equal(page.login.clicks, 1)
+  assert.equal(page.location.pathname, '/settings/organization/billing/overview')
 })
 
 test('submits a stored password when the platform login shows a password form', async () => {
