@@ -139,7 +139,7 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		script := mofaOAuthLoginScript
 		if mofaPlatformLoginURL(p.address) != nil {
 			script = mofaPlatformLoginScript
-			args = []string{p.address, p.email}
+			args = []string{p.address, p.email, p.password}
 		} else if p.path == "/choose-an-account" {
 			script = mofaOAuthAccountChooserScript
 			args = []string{p.address, p.email}

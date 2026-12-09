@@ -9,7 +9,7 @@ const email = 'laberhuard8332@outlook.com'
 const loginURL = origin + '/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview'
 
 function fixture({
-  url = loginURL, emailText = email, loginText = 'Log in', extra, password, otherEmail, hit,
+  url = loginURL, emailText = email, loginText = 'Log in', extra, password, otherEmail, hit, next,
 } = {}) {
   const location = new URL(url)
   const listeners = new Map()
@@ -34,18 +34,41 @@ function fixture({
     contains(node) { return node === this || node === this.hit }
     click() {
       this.clicks++
-      if (this.navigate !== false) location.href = origin + '/settings/organization/billing/overview'
+      if (this.navigate !== false) location.href = next || origin + '/settings/organization/billing/overview'
+    }
+  }
+  class Input extends Element {
+    get value() {
+      if (this.type === 'password') {
+        page.passwordReads++
+        throw new Error('The document must never read the password')
+      }
+      return this.text ?? ''
+    }
+    set value(value) {
+      if (this.type === 'password') {
+        this.storedPassword = value
+        return
+      }
+      this.text = value
+    }
+    dispatchEvent(event) {
+      this.events.push(event.type)
+      if (event.type === 'change' && this.type === 'password') page.login.disabled = false
     }
   }
   const login = new Element({tagName: 'BUTTON', type: 'submit', innerText: loginText})
   const controls = [login]
   if (extra) controls.push(new Element({tagName: 'BUTTON', type: 'button', innerText: extra}))
-  const secret = password ? new Element({tagName: 'INPUT', type: 'password'}) : null
+  const secret = password ? new Input({tagName: 'INPUT', type: 'password', autocomplete: 'current-password', form: {}, events: []}) : null
+  if (password) login.disabled = true
   const bodyText = ['Log in to OpenAI', emailText, otherEmail].filter(Boolean).join('\n')
+  const page = {passwordReads: 0}
   const document = {
     readyState: 'complete',
     body: {innerText: bodyText},
     querySelectorAll(selector) {
+      if (selector === 'input') return secret ? [secret] : []
       if (selector.includes('input[type="password"]') || selector.includes('input[type="email"]')) {
         return secret ? [secret] : []
       }
@@ -55,12 +78,12 @@ function fixture({
     elementFromPoint: () => hit === undefined ? login : hit,
   }
   let time = 100_000
-  const run = () => runInNewContext(source, {
-    URL, document, window, location,
+  const run = (pass = '') => runInNewContext(source, {
+    URL, Event, InputEvent: Event, document, window, location, HTMLInputElement: Input,
     Date: {now: () => time},
     setTimeout(resolve) { time += 250; resolve() },
-  })([url, email])
-  return {login, controls, run, location}
+  })([url, email, pass])
+  return Object.assign(page, {login, controls, secret, run, location})
 }
 
 test('clicks Log in when the verified account is already signed in', async () => {
@@ -77,9 +100,26 @@ test('clicks Continue as the verified account and ignores a different-account ac
   assert.equal(page.controls[1].clicks, 0)
 })
 
-test('leaves password forms, other accounts and foreign next pages for the user', async () => {
+test('submits a stored password when the platform login shows a password form', async () => {
+  const page = fixture({password: true})
+  assert.equal(await page.run(' stored-pass '), 'submitted')
+  assert.equal(page.secret.storedPassword, ' stored-pass ')
+  assert.equal(page.passwordReads, 0)
+  assert.equal(page.login.clicks, 1)
+})
+
+test('starts the password login when no signed-in account is shown', async () => {
+  const page = fixture({
+    emailText: '',
+    next: 'https://auth.openai.com/log-in/password',
+  })
+  assert.equal(await page.run(' stored-pass '), 'submitted')
+  assert.equal(page.login.clicks, 1)
+  assert.equal(page.location.hostname, 'auth.openai.com')
+})
+
+test('leaves other accounts and foreign next pages for the user', async () => {
   for (const options of [
-    {password: true},
     {otherEmail: 'other@example.test'},
     {emailText: 'someone@example.test'},
     {url: origin + '/login?next=https://elsewhere.example.test/'},
@@ -88,7 +128,7 @@ test('leaves password forms, other accounts and foreign next pages for the user'
     {loginText: 'Log in with a different account'},
   ]) {
     const page = fixture(options)
-    assert.equal(await page.run(), 'manual')
+    assert.equal(await page.run(' stored-pass '), 'manual')
     assert.equal(page.login.clicks, 0)
   }
 })

@@ -628,9 +628,9 @@ func TestMofaOAuthAccountPagesClickPlatformLoginWithoutPassword(t *testing.T) {
 	if !slices.Equal(methods, []string{"Page.createIsolatedWorld", "Runtime.evaluate"}) {
 		t.Fatalf("platform login commands = %v", methods)
 	}
-	if !strings.Contains(expression, `"laberhuard8332@outlook.com"`) || strings.Contains(expression, `"stored-pass"`) ||
+	if !strings.Contains(expression, `"laberhuard8332@outlook.com"`) || !strings.Contains(expression, `"stored-pass"`) ||
 		strings.Contains(expression, "GEZDGNBVGY3TQOJQ") {
-		t.Fatalf("platform login script received a password or TOTP secret: %s", expression)
+		t.Fatalf("platform login script arguments = %s", expression)
 	}
 }
 

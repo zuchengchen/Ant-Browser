@@ -21,7 +21,7 @@ const progressLabels: Record<MofaImportPhase, string> = {
   login_required: '请在授权页继续登录。已同步密码时，可在密码页点击「登录 GPT」',
   verification_required: '请在授权页完成 OpenAI 安全验证',
   saving: '正在保存到 MOFA',
-  opening_billing: '正在打开 OpenAI 平台账单页',
+  opening_billing: '正在打开 OpenAI 平台账单页，已登录则直接进入，否则用密码和验证码登录',
   billing_ready: '已打开 OpenAI 平台账单页',
 }
 

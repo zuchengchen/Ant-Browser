@@ -103,7 +103,8 @@ func TestMofaPlatformBillingClicksExistingSession(t *testing.T) {
 				respond(call, map[string]any{"executionContextId": 42})
 			case "Runtime.evaluate":
 				expression, _ := call.Params["expression"].(string)
-				if strings.Contains(expression, `"stored-pass"`) || !strings.Contains(expression, `"`+email+`"`) {
+				if !strings.Contains(expression, `"`+email+`"`) || !strings.Contains(expression, `"stored-pass"`) ||
+					strings.Contains(expression, "GEZDGNBVGY3TQOJQ") {
 					t.Errorf("platform session script arguments = %s", expression)
 				}
 				evaluated <- expression

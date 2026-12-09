@@ -29,7 +29,7 @@ const phaseLabels = {
   login_required: '正在用本机同步的 GPT 密码登录同一账号。若仍停在 OpenAI 密码页，可点击工具栏的「登录 GPT」。',
   verification_required: '请在授权页完成 OpenAI 安全验证，导入随后会自动继续。',
   saving: '正在保存到 MOFA。',
-  opening_billing: '正在打开 OpenAI 平台账单页。需要登录时会填写本机同步的账号、密码和验证器动态码。',
+  opening_billing: '正在打开 OpenAI 平台账单页。已登录账号会直接点击进入；否则用本机同步的密码和验证器动态码登录。',
   billing_ready: '已打开 OpenAI 平台账单页。',
 }
 
