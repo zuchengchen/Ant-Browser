@@ -125,7 +125,32 @@ async function waitFor(tabId, action, arg, timeout, ok) {
   return last
 }
 
-async function openOrReuse(windowId, url, existing) {
+export function isChatGPTRebindTab(url) {
+  try {
+    const href = new URL(url)
+    if (href.protocol !== 'https:') return false
+    if (href.hostname === 'chatgpt.com') return !/^\/auth\/logout/i.test(href.pathname)
+    return href.hostname === 'auth.openai.com'
+  } catch {
+    return false
+  }
+}
+
+export function chatgptTabForRebind(tabs, url, existingId, preferredId) {
+  const prefix = String(url || '').split('?')[0]
+  const listed = id => tabs.find(tab => tab.id === id)
+  const usable = tab => tab?.id && isChatGPTRebindTab(tab.url || tab.pendingUrl || '')
+  if (Number.isInteger(existingId) && listed(existingId)) return existingId
+  const preferred = listed(preferredId)
+  if (usable(preferred)) return preferred.id
+  const exact = tabs.find(tab => (tab.url || tab.pendingUrl || '').startsWith(prefix))
+  if (exact?.id) return exact.id
+  const active = tabs.find(tab => tab.active && usable(tab))
+  if (active) return active.id
+  return tabs.find(usable)?.id ?? null
+}
+
+async function openOrReuse(windowId, url, existing, preferredTabId) {
   const prefix = String(url || '').split('?')[0]
   if (Number.isInteger(existing)) {
     try {
@@ -133,10 +158,14 @@ async function openOrReuse(windowId, url, existing) {
       return existing
     } catch { /* recreate */ }
   }
-  const found = (await chrome.tabs.query({ windowId })).find(tab => (tab.url || '').startsWith(prefix))
-  if (found?.id) {
-    if (found.url !== url) await chrome.tabs.update(found.id, { url })
-    return found.id
+  const tabs = await chrome.tabs.query({ windowId })
+  const chosen = /^https:\/\/chatgpt\.com\//.test(prefix)
+    ? chatgptTabForRebind(tabs, url, existing, preferredTabId)
+    : tabs.find(tab => (tab.url || '').startsWith(prefix))?.id
+  if (chosen) {
+    const tab = tabs.find(item => item.id === chosen)
+    if (tab && (tab.url || '') !== url) await chrome.tabs.update(chosen, { url })
+    return chosen
   }
   const tab = await chrome.tabs.create({ windowId, url, active: false })
   return tab.id
@@ -152,13 +181,13 @@ async function waitLoaded(tabId, timeout = 20000) {
   return chrome.tabs.get(tabId)
 }
 
-export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
+export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourceTabId }) {
   const say = (step, message) => onStatus?.({ step, message })
   if (!mailbox?.outlookEmail) throw new Error('实例尚未同步 Outlook 邮箱，请先从 KeyPouch 创建并打开。')
 
   await closeAuthTabs()
   await closeSignupAndLoginTabs(windowId)
-  let chatTab = await ensureChatGPTLogin(windowId, mailbox, say)
+  let chatTab = await ensureChatGPTLogin(windowId, mailbox, say, sourceTabId)
 
   let account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.canChange || value?.current)
   if (!account?.matches) {
@@ -175,7 +204,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
         const resumed = await waitForSettingsResume(180000)
         if (resumed?.tabId) chatTab = resumed.tabId
         else {
-          chatTab = await openOrReuse(windowId, accountURL)
+          chatTab = await openOrReuse(windowId, accountURL, chatTab, sourceTabId)
           await waitLoaded(chatTab)
           await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
         }
@@ -195,7 +224,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
         const resumed = await waitForSettingsResume(180000)
         if (resumed?.tabId) chatTab = resumed.tabId
         else {
-          chatTab = await openOrReuse(windowId, accountURL)
+          chatTab = await openOrReuse(windowId, accountURL, chatTab, sourceTabId)
           await waitLoaded(chatTab)
           await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
         }
@@ -219,7 +248,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
           const resumed = await waitForSettingsResume(180000)
           if (resumed?.tabId) chatTab = resumed.tabId
           else {
-            chatTab = await openOrReuse(windowId, accountURL)
+            chatTab = await openOrReuse(windowId, accountURL, chatTab, sourceTabId)
             await waitLoaded(chatTab)
             await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
           }
@@ -248,8 +277,8 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   account = null
   for (let attempt = 0; attempt < 2 && !account?.matches; attempt++) {
     if (attempt) say('relogin', '登录尚未完成，正在再次通过「登录 GPT」登录。')
-    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin')
-    chatTab = await openOrReuse(windowId, accountURL, chatTab)
+    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin', sourceTabId)
+    chatTab = await openOrReuse(windowId, accountURL, chatTab, sourceTabId)
     await waitLoaded(chatTab)
     if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true) continue
     await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
@@ -332,9 +361,9 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus }) {
   return true
 }
 
-async function ensureChatGPTLogin(windowId, mailbox, say) {
+async function ensureChatGPTLogin(windowId, mailbox, say, sourceTabId) {
   say('login', '正在检查 ChatGPT 是否已登录。')
-  let chatTab = await openOrReuse(windowId, accountURL)
+  let chatTab = await openOrReuse(windowId, accountURL, undefined, sourceTabId)
   say('login', '已打开账号设置标签页，正在等待页面就绪。')
   await waitLoaded(chatTab)
   if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true
@@ -344,7 +373,7 @@ async function ensureChatGPTLogin(windowId, mailbox, say) {
     let lastError
     for (let i = 0; i < emails.length; i++) {
       try {
-        chatTab = await loginWithGPT(chatTab, emails[i], windowId, say, 'login')
+        chatTab = await loginWithGPT(chatTab, emails[i], windowId, say, 'login', sourceTabId)
         lastError = null
         break
       } catch (error) {
@@ -359,7 +388,7 @@ async function ensureChatGPTLogin(windowId, mailbox, say) {
       }
     }
     if (lastError) throw lastError
-    chatTab = await openOrReuse(windowId, accountURL, chatTab)
+    chatTab = await openOrReuse(windowId, accountURL, chatTab, sourceTabId)
     await waitLoaded(chatTab)
   }
   const ready = await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
@@ -457,7 +486,7 @@ async function loginGPTPickerOpen(windowId) {
   })
 }
 
-async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
+async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceTabId) {
   const existing = await findLoggedInTab(email)
   if (existing) return existing
   const session = await findLoggedInTab()
@@ -469,10 +498,10 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
   let target
   try {
     const tab = Number.isInteger(tabId) ? await chrome.tabs.get(tabId) : null
-    const href = tab?.url || ''
-    if (tab?.id && /^https:\/\/chatgpt\.com\/?(?:[?#].*)?$/i.test(href)) target = tab.id
+    const href = tab?.url || tab?.pendingUrl || ''
+    if (tab?.id && isChatGPTRebindTab(href)) target = tab.id
   } catch { /* open a clean homepage */ }
-  if (!target) target = await openOrReuse(windowId, chatURL)
+  if (!target) target = await openOrReuse(windowId, chatURL, undefined, sourceTabId ?? tabId)
   await waitLoaded(target)
   await requestKeyPouchLogin(target, email)
   const deadline = Date.now() + 8 * 60_000
@@ -488,6 +517,7 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login') {
       const any = await findLoggedInTab()
       if (any && await confirmLoggedInEmail(any, email)) return any
     }
+    await switchVisibleInboxToPassword(mailbox)
     if (step !== 'relogin' && await signupTabForEmail(email)) {
       signupSince ||= Date.now()
       if (Date.now() - signupSince >= 45_000) throw new SignupLoginError(email)
@@ -575,8 +605,7 @@ async function submitEmailChangeAuth(tabId, mailbox) {
       continue
     }
     if (kind === 'email-code') {
-      const switched = await exec(tabId, 'openPasswordLogin').catch(() => 'missing')
-      if (switched === 'missing') return false
+      await exec(tabId, 'openPasswordLogin').catch(() => 'missing')
       passwordSent = false
       await sleep(400)
       continue

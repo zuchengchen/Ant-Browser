@@ -9,7 +9,7 @@ import {
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
+  chatgptTabForRebind, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -19,8 +19,9 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.8.js')
-  assert.equal(manifest.version, '1.0.22')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.9.js')
+  assert.equal(manifest.version, '1.0.23')
+  assert.ok(manifest.permissions.includes('offscreen'))
 })
 
 test('logged-out rebind tries the original GPT email then Outlook if OpenAI treats it as signup', async () => {
@@ -329,7 +330,7 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
   // Older prepared profiles have only the original session key.
   delete stored[rebindOutlookEmailKey]
   stored[rebindKey] = { outlookEmail: email }
-  click({ windowId: 7, incognito: false })
+  click({ id: 11, windowId: 7, incognito: false })
   await flushEvents()
   assert.match(openedURL.hash, /^#run=.+/)
   const token = openedURL.hash.slice('#run='.length)
@@ -341,8 +342,46 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
   }
   assert.equal(claim(8), undefined)
   assert.equal(claim(7, { ...message, token: 'previous-session' }), undefined)
-  assert.equal(claim(7), email)
+  assert.deepEqual(claim(7), { email, tabId: 11 })
   assert.equal(claim(7), undefined)
+})
+
+test('a prepared toolbar click starts on the current ChatGPT tab without opening a panel', async () => {
+  const email = 'current@outlook.example'
+  const stored = { [rebindKey]: { outlookEmail: email } }
+  let click, started, createdTab, offscreen
+  const runtime = {
+    id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page,
+    onMessage: { addListener() {} },
+    sendMessage: async message => { started = message; return true },
+  }
+  registerChatGPTRebindWorker({
+    runtime,
+    action: { onClicked: { addListener(callback) { click = callback } } },
+    storage: { session: { get: async () => ({ ...stored }) } },
+    offscreen: { createDocument: async details => { offscreen = details } },
+    tabs: { query: async () => [], create: async details => { createdTab = details } },
+  })
+  click({ id: 42, windowId: 7, incognito: false, url: 'https://chatgpt.com/' })
+  await flushEvents()
+  assert.equal(createdTab, undefined)
+  assert.equal(offscreen.url, 'runner.html')
+  assert.equal(started.type, 'chatgpt-rebind-start')
+  assert.equal(started.email, email)
+  assert.equal(started.windowId, 7)
+  assert.equal(started.sourceTabId, 42)
+})
+
+test('ChatGPT rebind prefers the current tab over opening another ChatGPT page', () => {
+  const tabs = [
+    { id: 1, url: 'https://chatgpt.com/c/thread', active: true },
+    { id: 2, url: 'https://chatgpt.com/settings/account', active: false },
+  ]
+  assert.equal(isChatGPTRebindTab('https://chatgpt.com/c/thread'), true)
+  assert.equal(isChatGPTRebindTab('https://chatgpt.com/auth/logout'), false)
+  assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account', undefined, 1), 1)
+  assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account'), 2)
+  assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account', 1), 1)
 })
 
 test('authenticator codes are six digits', async () => {

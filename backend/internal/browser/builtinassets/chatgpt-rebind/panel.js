@@ -65,10 +65,11 @@ async function consumeToolbarClick() {
   if (hash !== '#run' && !hash.startsWith('#run=')) return
   history.replaceState(null, '', location.href.split('#')[0])
   if (hash === '#run') return
-  const email = await chrome.runtime.sendMessage({
+  const claimed = await chrome.runtime.sendMessage({
     type: 'chatgpt-rebind-claim-click', token: hash.slice('#run='.length),
   }).catch(() => '')
-  if (email) void begin(email)
+  const email = typeof claimed === 'string' ? claimed : claimed?.email
+  if (email) void begin(email, claimed?.tabId)
 }
 window.addEventListener('hashchange', () => { void consumeToolbarClick() })
 void consumeToolbarClick()
@@ -92,7 +93,7 @@ async function waitForMailbox(expectedEmail, timeout = 8000) {
   return readChatGPTRebind()
 }
 
-async function begin(expectedEmail) {
+async function begin(expectedEmail, sourceTabId) {
   if (running || !expectedEmail) return
   running = true
   start.hidden = true
@@ -101,6 +102,10 @@ async function begin(expectedEmail) {
   try {
     if (!mailbox || !sameEmailAddress(expectedEmail, mailbox.outlookEmail)) return
     const windowId = (await chrome.windows.getCurrent()).id
+    if (!Number.isInteger(sourceTabId)) {
+      const [active] = await chrome.tabs.query({ windowId, active: true })
+      sourceTabId = active?.id
+    }
     let lastError
     let lastStatus = { step: 'account' }
     for (let attempt = 0; attempt < 2; attempt++) {
@@ -108,7 +113,7 @@ async function begin(expectedEmail) {
         lastStatus = { step: 'account', message: attempt ? '正在继续换绑。' : '正在开始换绑。' }
         await publish(mailbox, lastStatus)
         await runChatGPTRebind({
-          api: chrome, windowId, mailbox,
+          api: chrome, windowId, mailbox, sourceTabId,
           onStatus: current => {
             lastStatus = current
             return publish(mailbox, current)

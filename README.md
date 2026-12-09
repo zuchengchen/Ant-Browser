@@ -233,7 +233,7 @@ Ant Browser 适合以下场景：
 
 在同一台电脑上访问 KeyPouch，从记录详情点「创建并打开 Ant 实例」。首次连接时选择「配对这台电脑」，核对 Ant 弹窗和网页上的短码。如果本机已有同邮箱的实例，首次关联时 Ant 会请你确认，之后直接打开原实例。
 
-在 KeyPouch 记录中点「创建并打开 Ant 实例」。Ant 打开对应实例，把这条记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码网址加密保存在本机。Outlook 行来自「使用 OL 邮箱」或备注。以后重新打开同一实例也可以使用这组凭据。点击「Outlook 登录」时，插件会同时打开接码页（若有）。点击「换绑 Outlook」或面板中的「开始换绑」，会先检查 ChatGPT 是否已登录，未登录则先登录。随后把账号邮箱改为该 Outlook 邮箱，到接码地址读取验证码，并把 KeyPouch 账号名和本机实例名改成同一 Outlook 邮箱。然后用「登录 GPT」登录新邮箱，再按账单页现有入口修改收据邮箱和账单邮箱，退出其他会话，并把 Sign in with ChatGPT 清为零。写回 KeyPouch 使用本机已配对设备的签名，不需要在实例里登录 KeyPouch 网页。
+在 KeyPouch 记录中点「创建并打开 Ant 实例」。Ant 打开对应实例，把这条记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码网址加密保存在本机。Outlook 行来自「使用 OL 邮箱」或备注。以后重新打开同一实例也可以使用这组凭据。点击「Outlook 登录」时，插件会同时打开接码页（若有）。点击「换绑 Outlook」或面板中的「开始换绑」，会在当前 ChatGPT 标签页开始，先检查是否已登录，未登录则先登录。随后把账号邮箱改为该 Outlook 邮箱，到接码地址读取验证码，并把 KeyPouch 账号名和本机实例名改成同一 Outlook 邮箱。然后用「登录 GPT」登录新邮箱，再按账单页现有入口修改收据邮箱和账单邮箱，退出其他会话，并把 Sign in with ChatGPT 清为零。写回 KeyPouch 使用本机已配对设备的签名，不需要在实例里登录 KeyPouch 网页。
 
 实例书签栏的「Outlook」打开 `https://outlook.live.com/mail`。需要用实例绑定的账号登录时，点击地址栏旁的「Outlook 登录」信封图标，插件会打开 `https://outlook.live.com/mail/?prompt=select_account`，在微软显示登录表单时填写邮箱和密码。使用手动插件配置的实例，请在「插件配置」中勾选「Outlook 登录」，保存后重新打开实例。
 
