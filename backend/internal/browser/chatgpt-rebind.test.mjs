@@ -9,7 +9,7 @@ import {
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, isRebindPluginTab, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
+  canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, isRebindPluginTab, loginEmailsForRebind, receiptEmailAction, rebindLoginAssistAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -20,7 +20,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.15.js')
-  assert.equal(manifest.version, '1.0.29')
+  assert.equal(manifest.version, '1.0.30')
   assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
@@ -38,6 +38,8 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
   assert.match(source, /登录验证码发到原邮箱，正在改用密码登录/)
   assert.match(source, /openPasswordLogin/)
   assert.match(source, /switchVisibleInboxToPassword/)
+  assert.match(source, /rebindLoginAssistAction/)
+  assert.match(source, /!pickerOpen && !await findLoggedInTab\(\)/)
   assert.match(source, /kind === 'totp' \|\| kind === 'totp-wait'/)
   assert.match(source, /submitVerificationCode/)
   assert.deepEqual(loginEmailsForRebind({
@@ -48,6 +50,18 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
     gptEmail: 'same@outlook.example.test',
     outlookEmail: 'Same@outlook.example.test',
   }), ['same@outlook.example.test'])
+})
+
+test('login assist leaves password and totp to 登录 GPT while its picker is open', () => {
+  assert.equal(rebindLoginAssistAction('email-code', true), 'openPasswordLogin')
+  assert.equal(rebindLoginAssistAction('email-code', false), 'openPasswordLogin')
+  assert.equal(rebindLoginAssistAction('password', true), '')
+  assert.equal(rebindLoginAssistAction('totp', true), '')
+  assert.equal(rebindLoginAssistAction('error', true), '')
+  assert.equal(rebindLoginAssistAction('password', false), 'submitPassword')
+  assert.equal(rebindLoginAssistAction('totp', false), 'submitTotp')
+  assert.equal(rebindLoginAssistAction('error', false), 'clickTryAgain')
+  assert.equal(rebindLoginAssistAction('totp-wait', false), '')
 })
 
 test('login GPT picker pages are the accounts tab, not ChatGPT itself', () => {

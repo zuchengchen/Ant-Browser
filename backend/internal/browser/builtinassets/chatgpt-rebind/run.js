@@ -33,6 +33,17 @@ export function loginEmailsForRebind(mailbox) {
   return emails
 }
 
+// While 登录 GPT is filling a form, this plugin must not type or submit on the
+// same OpenAI page. A second fill interrupts that run and can time the request out.
+export function rebindLoginAssistAction(kind, pickerOpen = false) {
+  if (kind === 'email-code') return 'openPasswordLogin'
+  if (pickerOpen) return ''
+  if (kind === 'error') return 'clickTryAgain'
+  if (kind === 'password') return 'submitPassword'
+  if (kind === 'totp') return 'submitTotp'
+  return ''
+}
+
 export function verificationEmailTarget(text, mailbox) {
   const blob = String(text || '').toLowerCase()
   const outlook = String(mailbox?.outlookEmail || '').trim().toLowerCase()
@@ -539,17 +550,19 @@ async function loginGPTPickerOpen(windowId) {
   })
 }
 
-async function switchVisibleInboxToPassword(mailbox) {
+async function switchVisibleInboxToPassword(mailbox, pickerOpen = false) {
   for (const tab of await chrome.tabs.query({})) {
     const href = tab.url || tab.pendingUrl || ''
     if (!tab.id || !/^https:\/\/(?:chatgpt\.com|auth\.openai\.com)\//i.test(href)) continue
     if (/^https:\/\/chatgpt\.com\/auth\/logout/i.test(href)) continue
     try {
       const kind = await exec(tab.id, 'authPageKind')
-      if (kind === 'email-code') await exec(tab.id, 'openPasswordLogin')
-      else if (kind === 'password' && mailbox?.gptPassword) await exec(tab.id, 'submitAuthPassword', mailbox.gptPassword)
-      else if ((kind === 'totp' || kind === 'totp-wait') && mailbox?.totpSecret) {
-        if (kind === 'totp-wait') continue
+      const action = rebindLoginAssistAction(kind, pickerOpen)
+      if (action === 'openPasswordLogin') await exec(tab.id, 'openPasswordLogin')
+      else if (action === 'clickTryAgain') await exec(tab.id, 'clickTryAgain')
+      else if (action === 'submitPassword' && mailbox?.gptPassword) {
+        await exec(tab.id, 'submitAuthPassword', mailbox.gptPassword)
+      } else if (action === 'submitTotp' && mailbox?.totpSecret) {
         const totp = await authenticatorCode(mailbox.totpSecret)
         if (totp?.value) await exec(tab.id, 'submitVerificationCode', totp.value)
       }
@@ -588,14 +601,15 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceT
       const any = await findLoggedInTab()
       if (any && await confirmLoggedInEmail(any, email)) return any
     }
-    await switchVisibleInboxToPassword(mailbox)
+    const pickerOpen = await loginGPTPickerOpen(windowId)
+    await switchVisibleInboxToPassword(mailbox, pickerOpen)
     if (step !== 'relogin' && await signupTabForEmail(email)) {
       signupSince ||= Date.now()
       if (Date.now() - signupSince >= 45_000) throw new SignupLoginError(email)
     } else {
       signupSince = 0
     }
-    if (Date.now() - requestedAt > 15000 && !await loginGPTPickerOpen(windowId)) {
+    if (Date.now() - requestedAt > 15000 && !pickerOpen && !await findLoggedInTab()) {
       await requestKeyPouchLogin(target, email)
       requestedAt = Date.now()
     }
