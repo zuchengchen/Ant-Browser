@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"strings"
+	"time"
 )
 
 //go:embed mofa_oauth_account_chooser.js
@@ -78,7 +79,7 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 		}
 	case p.path == "/choose-an-account":
 		worldName = "ant-mofa-oauth-chooser"
-	case p.totpSecret != "" && strings.HasPrefix(p.path, "/mfa-challenge"):
+	case strings.HasPrefix(p.path, "/mfa-challenge"):
 		worldName = "ant-mofa-oauth-totp"
 	default:
 		return "", nil
@@ -125,7 +126,13 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 			args = []string{p.address, p.email}
 		} else if strings.HasPrefix(p.path, "/mfa-challenge") {
 			script = mofaOAuthTotpScript
-			args = []string{p.address, p.totpSecret}
+			code := ""
+			if p.totpSecret != "" {
+				if generated, err := mofaTOTP(p.totpSecret, time.Now()); err == nil {
+					code = generated
+				}
+			}
+			args = []string{p.address, p.totpSecret, code}
 		}
 		arguments, err := json.Marshal(args)
 		if err != nil {
