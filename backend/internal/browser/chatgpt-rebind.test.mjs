@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.12.js')
-  assert.equal(manifest.version, '1.0.26')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.13.js')
+  assert.equal(manifest.version, '1.0.27')
   assert.ok(manifest.permissions.includes('offscreen'))
 })
 
@@ -405,7 +405,7 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
   click({ windowId: 7, incognito: false })
   await flushEvents()
   assert.equal(openedURL.href, panelURL)
-  assert.equal(opened.active, false)
+  assert.equal(opened.active, true)
 
   // Older prepared profiles have only the original session key.
   delete stored[rebindOutlookEmailKey]
@@ -426,30 +426,24 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
   assert.equal(claim(7), undefined)
 })
 
-test('a prepared toolbar click starts on the current ChatGPT tab without opening a panel', async () => {
+test('a prepared toolbar click opens the panel so the run is visible', async () => {
   const email = 'current@outlook.example'
   const stored = { [rebindKey]: { outlookEmail: email } }
-  let click, started, createdTab, offscreen
+  let click, createdTab
   const runtime = {
     id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page,
     onMessage: { addListener() {} },
-    sendMessage: async message => { started = message; return true },
   }
   registerChatGPTRebindWorker({
     runtime,
     action: { onClicked: { addListener(callback) { click = callback } } },
     storage: { session: { get: async () => ({ ...stored }) } },
-    offscreen: { createDocument: async details => { offscreen = details } },
     tabs: { query: async () => [], create: async details => { createdTab = details } },
   })
   click({ id: 42, windowId: 7, incognito: false, url: 'https://chatgpt.com/' })
   await flushEvents()
-  assert.equal(createdTab, undefined)
-  assert.equal(offscreen.url, 'runner.html')
-  assert.equal(started.type, 'chatgpt-rebind-start')
-  assert.equal(started.email, email)
-  assert.equal(started.windowId, 7)
-  assert.equal(started.sourceTabId, 42)
+  assert.equal(createdTab.active, true)
+  assert.match(createdTab.url, /^chrome-extension:\/\/fixture\/panel\.html#run=/)
 })
 
 test('ChatGPT rebind prefers the current tab over opening another ChatGPT page', () => {
@@ -479,12 +473,11 @@ test('a blank current tab is reused instead of opening another plugin or ChatGPT
 
   const email = 'current@outlook.example'
   const stored = { [rebindKey]: { outlookEmail: email } }
-  let click, started, createdTab, updated
+  let click, createdTab, updated
   const runtime = {
     id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page,
-    getManifest: () => ({ version: '1.0.25' }),
+    getManifest: () => ({ version: '1.0.27' }),
     onMessage: { addListener() {} },
-    sendMessage: async message => { started = message; return true },
   }
   let title
   registerChatGPTRebindWorker({
@@ -494,20 +487,18 @@ test('a blank current tab is reused instead of opening another plugin or ChatGPT
       setTitle: details => { title = details.title },
     },
     storage: { session: { get: async () => ({ ...stored }) } },
-    offscreen: { createDocument: async () => {} },
     tabs: {
-      query: async () => [{ id: 9, url: 'about:blank', active: true }],
+      query: async details => details?.url ? [] : [{ id: 9, url: 'about:blank', active: true }],
       create: async details => { createdTab = details },
       update: async (id, details) => { updated = { id, ...details } },
     },
   })
-  assert.equal(title, '换绑 Outlook 1.0.25')
+  assert.equal(title, '换绑 Outlook 1.0.27')
   click({ id: 9, windowId: 7, incognito: false, url: 'about:blank' })
   await flushEvents()
-  assert.equal(createdTab, undefined)
   assert.equal(updated, undefined)
-  assert.equal(started.sourceTabId, 9)
-  assert.equal(started.email, email)
+  assert.equal(createdTab.active, true)
+  assert.match(createdTab.url, /^chrome-extension:\/\/fixture\/panel\.html#run=/)
 })
 
 test('an unsynced blank-tab click loads the panel in the current tab', async () => {
@@ -526,6 +517,7 @@ test('an unsynced blank-tab click loads the panel in the current tab', async () 
   await flushEvents()
   assert.equal(createdTab, undefined)
   assert.equal(updated.id, 9)
+  assert.equal(updated.active, true)
   assert.equal(updated.url, 'chrome-extension://fixture/panel.html')
 })
 

@@ -5,7 +5,6 @@ const panelPage = 'panel.html'
 const runnerPage = 'runner.html'
 const readyType = 'chatgpt-rebind-ready'
 const claimClickType = 'chatgpt-rebind-claim-click'
-const startType = 'chatgpt-rebind-start'
 const statusType = 'chatgpt-rebind-status'
 const focusType = 'chatgpt-rebind-focus'
 
@@ -33,45 +32,10 @@ export function registerChatGPTRebindWorker(api) {
   function senderPage(sender) {
     return sender.url?.split('#')[0]
   }
-  async function ensureRunner() {
-    if (!api.offscreen?.createDocument) return false
-    try {
-      const contexts = await api.runtime.getContexts?.({ contextTypes: ['OFFSCREEN_DOCUMENT'] })
-      if (contexts?.some(ctx => String(ctx.documentUrl || '').split(/[?#]/, 1)[0] === runnerURL)) return true
-    } catch { /* older Chrome without getContexts */ }
-    try {
-      await api.offscreen.createDocument({
-        url: runnerPage,
-        reasons: ['DOM_SCRAPING'],
-        justification: 'Keep Outlook rebind running on the current ChatGPT tab',
-      })
-      return true
-    } catch (error) {
-      return /already exists|Only a single offscreen/i.test(String(error?.message || error))
-    }
-  }
-  async function startOnCurrentTab(tab, mailbox) {
-    if (!tab || !Number.isInteger(tab.windowId) || tab.windowId < 0) return false
-    if (!await ensureRunner()) return false
-    const payload = {
-      type: startType,
-      email: mailbox.outlookEmail,
-      windowId: tab.windowId,
-      sourceTabId: tab.id,
-    }
-    for (let attempt = 0; attempt < 5; attempt++) {
-      try {
-        if (await api.runtime.sendMessage(payload) === true) return true
-      } catch { /* runner still loading */ }
-      await new Promise(resolve => setTimeout(resolve, 100))
-    }
-    return false
-  }
   async function openPanel(tab) {
     const windowId = tab?.windowId
     if (!Number.isInteger(windowId) || windowId < 0) return
     const mailbox = await readChatGPTRebind(api.storage.session)
-    if (mailbox && await startOnCurrentTab(tab, mailbox)) return
     let url = panelURL
     toolbarClicks.delete(windowId)
     if (mailbox) {
@@ -82,14 +46,15 @@ export function registerChatGPTRebindWorker(api) {
     const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
       || (await api.tabs.query({ windowId })).find(item => (item.url || '').startsWith(panelURL))
     if (existing?.id) {
-      await api.tabs.update(existing.id, { url })
+      await api.tabs.update(existing.id, { url, active: true })
       return
     }
-    if (canAdoptTabForRebind(tab)) {
-      await api.tabs.update(tab.id, { url })
+    // A prepared run navigates ChatGPT from sourceTabId. Keep the panel on its own tab.
+    if (!mailbox && canAdoptTabForRebind(tab)) {
+      await api.tabs.update(tab.id, { url, active: true })
       return
     }
-    await api.tabs.create({ windowId, url, active: false })
+    await api.tabs.create({ windowId, url, active: true })
   }
   const version = api.runtime.getManifest?.()?.version
   if (version) api.action.setTitle?.({ title: `换绑 Outlook ${version}` })
