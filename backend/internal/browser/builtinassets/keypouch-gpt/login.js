@@ -480,7 +480,7 @@ function loginPage(request) {
       return 'emailCode'
     }
   } else if (!chat && code) {
-    if (!authenticator.test(text) && !/\/mfa\/totp(?:\/|$)/i.test(here.pathname)) return 'external'
+    if (!authenticator.test(text) && !/\/mfa\/totp(?:\/|$)|\/mfa-challenge(?:\/|$)/i.test(here.pathname)) return 'external'
     if (code.maxLength === 1) {
       slots = fields.filter(el => el.form === code.form && digitSlot(el))
       if (!code.form || slots.length !== 6 || fields.some(el => el.form === code.form && ['text', 'tel', 'number', 'password'].includes(el.type) && !slots.includes(el) && !el.readOnly && !emailInput(el))) return 'external'
@@ -646,12 +646,20 @@ function loginPage(request) {
       : companion ? [[companion, request.email], [field, request.value]] : [[field, request.value]]
     const matches = (node, value) => emailInput(node) ? node.value.trim().toLowerCase() === value.toLowerCase() : node.value === value
     if (guard.fill?.stage !== stage) {
-      if (entries.some(([node, value]) => !value || (node.value && !matches(node, value)))) return 'interrupted'
+      if (entries.some(([node, value]) => !value || (node.value && !matches(node, value)))) {
+        return stage === 'totp' ? 'waiting' : 'interrupted'
+      }
       guard.fill = { stage, form, field, companion, slots, retry: request.retry, index: 0, written: '', node: null, complete: false }
     }
     const fill = guard.fill
     for (let i = 0; i < fill.index; i++) {
-      if (!matches(...entries[i])) return 'interrupted'
+      if (!matches(...entries[i])) {
+        if (stage === 'totp') {
+          delete guard.fill
+          return 'waiting'
+        }
+        return 'interrupted'
+      }
     }
     while (fill.index < entries.length) {
       const [node, value] = entries[fill.index]
@@ -659,7 +667,13 @@ function loginPage(request) {
         fill.index++
         continue
       }
-      if (node.value !== fill.written || !value.startsWith(fill.written)) return 'interrupted'
+      if (node.value !== fill.written || !value.startsWith(fill.written)) {
+        if (stage === 'totp') {
+          delete guard.fill
+          return 'waiting'
+        }
+        return 'interrupted'
+      }
       if (!fill.node) {
         fill.node = node
         // Focus stays inside this document. Site focus handlers may change the field.

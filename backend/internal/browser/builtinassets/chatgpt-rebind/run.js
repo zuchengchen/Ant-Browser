@@ -548,6 +548,11 @@ async function switchVisibleInboxToPassword(mailbox) {
       const kind = await exec(tab.id, 'authPageKind')
       if (kind === 'email-code') await exec(tab.id, 'openPasswordLogin')
       else if (kind === 'password' && mailbox?.gptPassword) await exec(tab.id, 'submitAuthPassword', mailbox.gptPassword)
+      else if ((kind === 'totp' || kind === 'totp-wait') && mailbox?.totpSecret) {
+        if (kind === 'totp-wait') continue
+        const totp = await authenticatorCode(mailbox.totpSecret)
+        if (totp?.value) await exec(tab.id, 'submitVerificationCode', totp.value)
+      }
     } catch { /* tab navigated or script world not ready */ }
   }
 }

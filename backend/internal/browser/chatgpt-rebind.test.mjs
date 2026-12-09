@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.14.js')
-  assert.equal(manifest.version, '1.0.28')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.15.js')
+  assert.equal(manifest.version, '1.0.29')
   assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
@@ -38,6 +38,8 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
   assert.match(source, /登录验证码发到原邮箱，正在改用密码登录/)
   assert.match(source, /openPasswordLogin/)
   assert.match(source, /switchVisibleInboxToPassword/)
+  assert.match(source, /kind === 'totp' \|\| kind === 'totp-wait'/)
+  assert.match(source, /submitVerificationCode/)
   assert.deepEqual(loginEmailsForRebind({
     gptEmail: 'old@icloud.example.test',
     outlookEmail: 'new@outlook.example.test',

@@ -108,7 +108,7 @@ export function pageCall(action, arg) {
         for (let i = 0; i < 6; i++) fillInput(slots[i], digits[i])
       } else {
         if (!input) return 'missing-form'
-        fillInput(input, digits)
+        fillInput(input, digits, true)
       }
       const confirm = [...box.querySelectorAll('button')].find(el => {
         const line = labelOf(el).split('\n')[0].trim()
