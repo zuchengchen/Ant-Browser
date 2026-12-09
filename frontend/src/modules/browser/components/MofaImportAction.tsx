@@ -38,7 +38,7 @@ function showImportResult(profileName: string, { status, accountId, schedulable,
     group_added: ['已加入分组', `已将账号 #${accountId} 加入${group}。`],
   }
   const [title, message] = outcomes[status]
-  const scheduling = schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : ''
+  const scheduling = schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : schedulable === true ? '该账号的 MOFA 调度已打开。' : ''
   const billingNote = billing === 'opened' ? '已打开 OpenAI 平台账单页。' : billing === 'login_required' ? '请在打开的 OpenAI 账单页继续登录。' : ''
   toast.success(message + scheduling + billingNote, undefined, { title: `「${profileName}」${title}` })
 }

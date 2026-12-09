@@ -32,7 +32,7 @@ var (
 	errMofaStockReauthorize     = errors.New("MOFA 未确认原账号的授权已更新，请重新核对")
 	errMofaStockRenewalSettings = errors.New("MOFA 已更新原账号授权。请在后台核对原有分组、代理和调度设置")
 	errMofaStockGroupWrite      = errors.New("MOFA 未确认账号已加入目标分组，请重新核对")
-	errMofaStockScheduling      = errors.New("MOFA 未确认账号调度已关闭，请在后台关闭调用后重试")
+	errMofaStockScheduling      = errors.New("MOFA 未确认账号调度已打开，请在后台打开调用后重试")
 )
 
 type mofaStockOAuth struct {
@@ -244,7 +244,7 @@ func (c *mofaClient) createStockOAuthAccount(ctx context.Context, groupID int64,
 	input := map[string]any{
 		"name": email, "platform": "openai", "type": "oauth", "group_ids": []int64{groupID},
 		"credentials": grant.credentials(), "extra": grant.extra(), "priority": 1, "auto_pause_on_expired": true,
-		"schedulable": false,
+		"schedulable": true,
 	}
 	if flow.proxyID != nil {
 		input["proxy_id"] = *flow.proxyID
@@ -262,11 +262,7 @@ func (c *mofaClient) createStockOAuthAccount(ctx context.Context, groupID int64,
 	if err != nil || !saved.matchesStockGrant(grant) || !slices.Contains(saved.GroupIDs, groupID) || !mofaStockEqualPointer(saved.ProxyID, flow.proxyID) {
 		return mofaStockResult{}, errMofaStockCreate
 	}
-	saved, err = c.disableStockScheduling(ctx, email, saved)
-	if err != nil {
-		return mofaStockResult{}, err
-	}
-	return saved.stockResult("imported", groupID), nil
+	return c.stockSchedulingResult(ctx, email, saved, "imported", groupID)
 }
 
 func (c *mofaClient) reauthorizeStockOAuthAccount(ctx context.Context, email string, target mofaStockResult, flow mofaStockOAuth, grant mofaStockOAuthGrant) (mofaStockResult, error) {
@@ -299,10 +295,6 @@ func (c *mofaClient) reauthorizeStockOAuthAccount(ctx context.Context, email str
 	}
 	if !saved.preservesStockGroupsAndProxy(account) {
 		return mofaStockResult{}, errMofaStockRenewalSettings
-	}
-	saved, err = c.disableStockScheduling(ctx, email, saved)
-	if err != nil {
-		return mofaStockResult{}, err
 	}
 	result, err := c.addStockGroup(ctx, email, target.GroupID, saved)
 	if err != nil {
@@ -338,11 +330,7 @@ func (c *mofaClient) addStockGroup(ctx context.Context, email string, groupID in
 		return mofaStockResult{}, errMofaStockHealth
 	}
 	if slices.Contains(account.GroupIDs, groupID) {
-		return account.stockResult("skipped", groupID), nil
-	}
-	account, err = c.disableStockScheduling(ctx, email, account)
-	if err != nil {
-		return mofaStockResult{}, err
+		return c.stockSchedulingResult(ctx, email, account, "skipped", groupID)
 	}
 	groups := append(slices.Clone(account.GroupIDs), groupID)
 	input := map[string]any{"group_ids": groups}
@@ -351,29 +339,48 @@ func (c *mofaClient) addStockGroup(ctx context.Context, email string, groupID in
 	}
 	saved, err := c.stockWriteAccount(ctx, account.ID, email)
 	if err != nil || !slices.Contains(saved.GroupIDs, groupID) || !saved.preservesStockGroupsAndProxy(account) ||
-		!mofaStockSchedulingDisabled(saved) || saved.Status != account.Status ||
+		saved.Status != account.Status ||
 		mofaStockEmail(saved.Credentials.Email) != mofaStockEmail(email) ||
 		!mofaStockIdentityFieldMatches(account.Credentials.ChatGPTAccountID, saved.Credentials.ChatGPTAccountID) {
 		return mofaStockResult{}, errMofaStockGroupWrite
 	}
-	return saved.stockResult("group_added", groupID), nil
+	return c.stockSchedulingResult(ctx, email, saved, "group_added", groupID)
 }
 
-func mofaStockSchedulingDisabled(account mofaStockAccount) bool {
-	return account.Schedulable != nil && !*account.Schedulable
+func mofaStockSchedulingEnabled(account mofaStockAccount) bool {
+	return account.Schedulable != nil && *account.Schedulable
 }
 
-func (c *mofaClient) disableStockScheduling(ctx context.Context, email string, account mofaStockAccount) (mofaStockAccount, error) {
-	if mofaStockSchedulingDisabled(account) {
+func (c *mofaClient) stockSchedulingResult(ctx context.Context, email string, account mofaStockAccount, action string, groupID int64) (mofaStockResult, error) {
+	account, err := c.enableStockScheduling(ctx, email, account)
+	if err != nil {
+		return mofaStockResult{}, err
+	}
+	return account.stockResult(action, groupID), nil
+}
+
+func (c *mofaClient) openStockScheduling(ctx context.Context, email string, result mofaStockResult) (mofaStockResult, error) {
+	if result.AccountID <= 0 {
+		return result, nil
+	}
+	account, err := c.stockWriteAccount(ctx, result.AccountID, email)
+	if err != nil {
+		return mofaStockResult{}, err
+	}
+	return c.stockSchedulingResult(ctx, email, account, result.Action, result.GroupID)
+}
+
+func (c *mofaClient) enableStockScheduling(ctx context.Context, email string, account mofaStockAccount) (mofaStockAccount, error) {
+	if mofaStockSchedulingEnabled(account) {
 		return account, nil
 	}
-	input := map[string]any{"schedulable": false}
+	input := map[string]any{"schedulable": true}
 	// MOFA's account create/update payloads ignore schedulable; only this endpoint persists it.
 	if _, err := mofaStockAdminRequest[struct{}](ctx, c, http.MethodPost, mofaStockAccountPath(account.ID)+"/schedulable", input, nil, errMofaStockScheduling); err != nil {
 		return mofaStockAccount{}, err
 	}
 	saved, err := c.stockWriteAccount(ctx, account.ID, email)
-	if err != nil || !mofaStockSchedulingDisabled(saved) || !saved.preservesStockGroupsAndProxy(account) ||
+	if err != nil || !mofaStockSchedulingEnabled(saved) || !saved.preservesStockGroupsAndProxy(account) ||
 		saved.Status != account.Status || mofaStockEmail(saved.Credentials.Email) != mofaStockEmail(email) ||
 		!mofaStockIdentityFieldMatches(account.Credentials.ChatGPTAccountID, saved.Credentials.ChatGPTAccountID) {
 		return mofaStockAccount{}, errMofaStockScheduling

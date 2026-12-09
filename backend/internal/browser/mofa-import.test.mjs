@@ -386,9 +386,10 @@ for (const [status, schedulable, message, billing] of [
   ['reauthorized', false, '已重新授权原账号，并确认账号在「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['group_added', false, '已将原账号加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['skipped', false, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。该账号的 MOFA 调度当前已关闭。'],
-  ['reauthorized', true, '已重新授权原账号，并确认账号在「GPT-不降智」。'],
+  ['reauthorized', true, '已重新授权原账号，并确认账号在「GPT-不降智」。该账号的 MOFA 调度已打开。'],
   ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。'],
   ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。已打开 OpenAI 平台账单页。', 'opened'],
+  ['imported', true, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度已打开。'],
   ['imported', false, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。请在打开的 OpenAI 账单页继续登录。', 'login_required'],
 ]) {
   test(`the toolbar reports ${status} with schedulable=${schedulable} billing=${billing ?? 'none'}`, async t => {

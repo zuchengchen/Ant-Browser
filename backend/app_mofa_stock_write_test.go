@@ -126,11 +126,11 @@ func mofaWriteAccountFixture(status, name, email, workspace string, proxyID any,
 	return account
 }
 
-func mofaWriteCloseSchedulingStep(t *testing.T, after map[string]any) mofaWriteStep {
+func mofaWriteOpenSchedulingStep(t *testing.T, after map[string]any) mofaWriteStep {
 	t.Helper()
 	return mofaWriteStep{method: http.MethodPost, path: mofaWriteAccountURL + "/schedulable", data: after, check: func(_ *http.Request, body map[string]any) {
-		if len(body) != 1 || body["schedulable"] != false {
-			t.Error("did not close MOFA scheduling through the native endpoint")
+		if len(body) != 1 || body["schedulable"] != true {
+			t.Error("did not open MOFA scheduling through the native endpoint")
 		}
 	}}
 }
@@ -138,6 +138,8 @@ func mofaWriteCloseSchedulingStep(t *testing.T, after map[string]any) mofaWriteS
 func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 	email := mofaStockFixtureEmail
 	saved := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
+	opened := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
+	opened["schedulable"] = true
 	client := mofaWriteFixture(t, mofaWriteLinkStep(t, nil), mofaWriteGroupStep(),
 		mofaWriteExchangeStep(t, mofaWriteGrantFixture(email, mofaWriteWorkspace), nil),
 		mofaWriteStep{method: http.MethodGet, path: "/admin/groups/all", data: mofaStockFixtureGroups()},
@@ -147,7 +149,7 @@ func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 		mofaWriteStep{method: http.MethodPost, path: "/admin/accounts", data: map[string]int64{"id": mofaWriteAccountID}, check: func(r *http.Request, body map[string]any) {
 			key := r.Header.Get("Idempotency-Key")
 			if !strings.HasPrefix(key, "ant-mofa-") || strings.Contains(key, "fixture-session") || body["proxy_id"] != nil ||
-				body["name"] != email || body["type"] != "oauth" || body["platform"] != "openai" || body["schedulable"] != false ||
+				body["name"] != email || body["type"] != "oauth" || body["platform"] != "openai" || body["schedulable"] != true ||
 				!reflect.DeepEqual(body["group_ids"], []any{float64(mofaWriteGroupID)}) {
 				t.Error("create request did not target an idempotent OpenAI account creation in the expected group")
 			}
@@ -158,6 +160,8 @@ func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 			}
 		}},
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: saved},
+		mofaWriteOpenSchedulingStep(t, opened),
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: opened},
 	)
 	flow, err := client.startStockOAuth(context.Background(), nil)
 	if err != nil || flow.AuthURL != mofaWriteAuthURL() || flow.State != "fixture-state" {
@@ -165,7 +169,7 @@ func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 	}
 	result, err := client.completeStockOAuth(context.Background(), flow, "fixture-code", flow.State, email, mofaStockResult{Action: "creation_required", GroupID: mofaWriteGroupID})
 	if err != nil || result.Action != "imported" || result.AccountID != mofaWriteAccountID || !result.InTargetGroup ||
-		result.SearchHint != email || result.Schedulable == nil || *result.Schedulable {
+		result.SearchHint != email || result.Schedulable == nil || !*result.Schedulable {
 		t.Fatalf("created account confirmation = %+v, err = %v", result, err)
 	}
 }
@@ -178,6 +182,8 @@ func TestMofaStockOAuthRenewsOriginalAccountAndAddsGroup(t *testing.T) {
 	latest["schedulable"] = true
 	renewed := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, 52)
 	saved := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, 52, mofaWriteGroupID)
+	opened := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, 52, mofaWriteGroupID)
+	opened["schedulable"] = true
 	client := mofaWriteFixture(t, mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: old},
 		mofaWriteLinkStep(t, float64(mofaWriteProxyID)), mofaWriteGroupStep(),
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: old},
@@ -195,6 +201,8 @@ func TestMofaStockOAuthRenewsOriginalAccountAndAddsGroup(t *testing.T) {
 			}
 		}},
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: saved},
+		mofaWriteOpenSchedulingStep(t, opened),
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: opened},
 	)
 	target := mofaStockResult{Action: "reauthorization_required", AccountID: mofaWriteAccountID, GroupID: mofaWriteGroupID, workspaceID: mofaWriteWorkspace}
 	proxyID, err := client.stockOAuthProxyID(context.Background(), email, target)
@@ -208,7 +216,7 @@ func TestMofaStockOAuthRenewsOriginalAccountAndAddsGroup(t *testing.T) {
 	*proxyID = 14 // The flow retains the proxy used to generate its link.
 	result, err := client.completeStockOAuth(context.Background(), flow, "fixture-code", flow.State, email, target)
 	if err != nil || result.Action != "reauthorized" || result.AccountID != mofaWriteAccountID || !result.InTargetGroup ||
-		result.SearchHint != mofaWriteLabel || result.Schedulable == nil || *result.Schedulable {
+		result.SearchHint != mofaWriteLabel || result.Schedulable == nil || !*result.Schedulable {
 		t.Fatalf("renewed account confirmation = %+v, err = %v", result, err)
 	}
 }
@@ -228,6 +236,7 @@ func TestMofaStockOAuthRenewalReadback(t *testing.T) {
 	upstreamAuth401 := account("error", mofaWriteProxyID, 34, mofaWriteGroupID)
 	upstreamAuth401["error_message"] = mofaStockFixtureUpstreamAuth401
 	renewed := account("active", mofaWriteProxyID, 34, mofaWriteGroupID)
+	renewed["schedulable"] = true
 	stale := account("active", mofaWriteProxyID, 34, mofaWriteGroupID)
 	stale["credentials"].(map[string]any)["expires_at"] = mofaWriteExpiry - 3600
 
@@ -257,40 +266,39 @@ func TestMofaStockOAuthRenewalReadback(t *testing.T) {
 			if !errors.Is(err, tt.want) {
 				t.Fatalf("renewal readback yielded %v, expected %v", err, tt.want)
 			}
-			if tt.want == nil && (result.Action != "reauthorized" || !result.InTargetGroup || result.Schedulable == nil || *result.Schedulable) {
+			if tt.want == nil && (result.Action != "reauthorized" || !result.InTargetGroup || result.Schedulable == nil || !*result.Schedulable) {
 				t.Fatalf("renewal confirmation = %+v", result)
 			}
 		})
 	}
 }
 
-func TestMofaStockOAuthRenewalClosesScheduling(t *testing.T) {
+func TestMofaStockOAuthRenewalOpensScheduling(t *testing.T) {
 	email := mofaStockFixtureEmail
 	before := mofaWriteAccountFixture("error", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
-	before["schedulable"] = true
-	enabled := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
-	enabled["schedulable"] = true
-	disabled := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
+	closed := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
+	opened := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
+	opened["schedulable"] = true
 	client := mofaWriteFixture(t,
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: before},
 		mofaWriteStep{method: http.MethodPost, path: mofaWriteAccountURL + "/apply-oauth-credentials", data: map[string]int64{"id": mofaWriteAccountID}},
-		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: enabled},
-		mofaWriteCloseSchedulingStep(t, disabled),
-		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: disabled},
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: closed},
+		mofaWriteOpenSchedulingStep(t, opened),
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: opened},
 	)
 	target := mofaStockResult{AccountID: mofaWriteAccountID, GroupID: mofaWriteGroupID, workspaceID: mofaWriteWorkspace}
 	proxyID := int64(mofaWriteProxyID)
 	result, err := client.reauthorizeStockOAuthAccount(context.Background(), email, target, mofaStockOAuth{proxyID: &proxyID}, mofaWriteGrantFixture(email, mofaWriteWorkspace))
-	if err != nil || result.Action != "reauthorized" || result.Schedulable == nil || *result.Schedulable {
+	if err != nil || result.Action != "reauthorized" || result.Schedulable == nil || !*result.Schedulable {
 		t.Fatalf("renewal confirmation = %+v, err = %v", result, err)
 	}
 }
 
-func TestMofaStockCreateClosesDefaultScheduling(t *testing.T) {
+func TestMofaStockCreateOpensDefaultScheduling(t *testing.T) {
 	email := mofaStockFixtureEmail
-	enabled := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
-	enabled["schedulable"] = true
-	disabled := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
+	closed := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
+	opened := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
+	opened["schedulable"] = true
 	client := mofaWriteFixture(t, mofaWriteLinkStep(t, nil), mofaWriteGroupStep(),
 		mofaWriteExchangeStep(t, mofaWriteGrantFixture(email, mofaWriteWorkspace), nil),
 		mofaWriteStep{method: http.MethodGet, path: "/admin/groups/all", data: mofaStockFixtureGroups()},
@@ -298,20 +306,20 @@ func TestMofaStockCreateClosesDefaultScheduling(t *testing.T) {
 			"items": []any{}, "total": 0, "page": 1, "page_size": 100, "pages": 1,
 		}},
 		mofaWriteStep{method: http.MethodPost, path: "/admin/accounts", data: map[string]int64{"id": mofaWriteAccountID}, check: func(_ *http.Request, body map[string]any) {
-			if body["schedulable"] != false {
-				t.Error("create request did not disable scheduling")
+			if body["schedulable"] != true {
+				t.Error("create request did not request scheduling")
 			}
 		}},
-		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: enabled},
-		mofaWriteCloseSchedulingStep(t, disabled),
-		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: disabled},
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: closed},
+		mofaWriteOpenSchedulingStep(t, opened),
+		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: opened},
 	)
 	flow, err := client.startStockOAuth(context.Background(), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	result, err := client.completeStockOAuth(context.Background(), flow, "fixture-code", flow.State, email, mofaStockResult{Action: "creation_required", GroupID: mofaWriteGroupID})
-	if err != nil || result.Action != "imported" || result.Schedulable == nil || *result.Schedulable {
+	if err != nil || result.Action != "imported" || result.Schedulable == nil || !*result.Schedulable {
 		t.Fatalf("created account confirmation = %+v, err = %v", result, err)
 	}
 }
@@ -417,12 +425,10 @@ func TestMofaStockGroupUpdateAndReadback(t *testing.T) {
 	email := mofaStockFixtureEmail
 	old := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34)
 	old["schedulable"] = true
-	disabled := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34)
 	saved := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
+	saved["schedulable"] = true
 	client := mofaWriteFixture(t, mofaWriteGroupStep(),
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: old},
-		mofaWriteCloseSchedulingStep(t, disabled),
-		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: disabled},
 		mofaWriteStep{method: http.MethodPut, path: mofaWriteAccountURL, data: saved, check: func(_ *http.Request, body map[string]any) {
 			if body["schedulable"] != nil || !reflect.DeepEqual(body["group_ids"], []any{float64(34), float64(mofaWriteGroupID)}) {
 				t.Error("group-only update did not send exactly the expected memberships")
@@ -435,7 +441,7 @@ func TestMofaStockGroupUpdateAndReadback(t *testing.T) {
 	for _, action := range []string{"group_added", "skipped"} {
 		result, err := client.addStockTargetGroup(context.Background(), email, target)
 		if err != nil || result.Action != action || !result.InTargetGroup || result.AccountID != mofaWriteAccountID ||
-			result.Schedulable == nil || *result.Schedulable {
+			result.Schedulable == nil || !*result.Schedulable {
 			t.Fatalf("group update confirmation = %+v, err = %v", result, err)
 		}
 	}

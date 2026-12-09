@@ -90,7 +90,7 @@ async function startImport() {
     }, {signal: clickAction.signal})
     status.textContent = phaseLabels.checking
     const result = await requestMofaImport(config, proof, showPhase)
-    const scheduling = result.schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : ''
+    const scheduling = result.schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : result.schedulable === true ? '该账号的 MOFA 调度已打开。' : ''
     const billing = billingNotes[result.billing] || ''
     status.textContent = outcomes[result.status] + scheduling + billing
   } catch (error) {

@@ -242,6 +242,10 @@ func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress f
 	}
 	switch result.Action {
 	case "skipped":
+		result, err = client.openStockScheduling(ctx, email, result)
+		if err != nil {
+			return mofaStockResult{}, err
+		}
 		return a.finishMofaImport(job, instance, profileID, email, result, progress)
 	case "group_required":
 		progress("saving")
