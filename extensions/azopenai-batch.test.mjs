@@ -154,3 +154,119 @@ test('batch rechecks known IDs, records site auto-disable and continues to the n
     assert.match(batch.status, /处理完毕/);
   }
 });
+
+const retryKeys = ['fail-create', 'ok-one', 'fail-enable', 'ok-two'];
+
+async function exerciseRetry(keys, slots) {
+  function storage(seed = {}) {
+    const data = { ...seed };
+    return {
+      async get(key) { return { [key]: data[key] }; },
+      async set(values) { Object.assign(data, structuredClone(values)); },
+      async remove(key) { delete data[key]; },
+    };
+  }
+  window.chrome.storage = { session: storage(), local: storage(), onChanged: { addListener() {} } };
+  window.chrome.runtime = { getManifest() { return { version: '9.9.9-fixture' }; } };
+  window.chrome.tabs = { async get() { return { active: false }; }, async getCurrent() { return { id: 1 }; } };
+  Object.defineProperty(navigator, 'locks', { value: { async request(name, options, callback) { return callback({ name }); } } });
+  const knownSlots = new Map(keys.map((key, index) => [key, slots[index]]));
+  Object.defineProperty(crypto.subtle, 'digest', { value: async (algorithm, data) => {
+    const slot = knownSlots.get(new TextDecoder().decode(data));
+    if (algorithm !== 'SHA-256' || !slot) throw new Error('Unexpected receipt digest input');
+    return Uint8Array.from(slot.split('.').at(-1).match(/../g), byte => parseInt(byte, 16)).buffer;
+  } });
+  window.calls = [];
+  await import('./panel.js');
+  const el = id => document.getElementById(id);
+  function waitUntil(check) {
+    if (check()) return Promise.resolve();
+    return new Promise(resolve => {
+      const observer = new MutationObserver(() => {
+        if (check()) { observer.disconnect(); resolve(); }
+      });
+      observer.observe(document.body, { subtree: true, attributes: true });
+    });
+  }
+  await waitUntil(() => !el('channel-name').disabled);
+  el('api-keys').value = keys.join('\n');
+  el('api-keys').dispatchEvent(new Event('input', { bubbles: true }));
+  const start = el('start-batch');
+  start.click();
+  await waitUntil(() => !el('api-keys').disabled);
+  const rows = [...el('results-list').children];
+  return {
+    states: rows.map(row => row.dataset.state),
+    notes: rows.map(row => row.querySelector('.result-note').textContent),
+    counts: el('result-counts').textContent,
+    status: el('batch-status').textContent,
+    calls: window.calls.splice(0),
+    continueHidden: el('continue-batch').hidden,
+    skipHidden: el('skip-line').hidden,
+  };
+}
+
+test('retries failed keys after the rest of the batch succeeds until every key is added', { skip: !chromium }, t => {
+  const dir = mkdtempSync(join(tmpdir(), 'ant-batch-retry-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const source = new URL('./azopenai-channels/', import.meta.url);
+  for (const file of ['panel.js', 'settings.js', 'panel.css']) copyFileSync(new URL(file, source), join(dir, file));
+  const html = readFileSync(new URL('panel.html', source), 'utf8');
+  writeFileSync(join(dir, 'panel.html'), html.replace('src="panel.js"', 'src="fixture.js"').replace('</body>', '<pre id="fixture-output"></pre></body>'));
+  writeFileSync(join(dir, 'site.js'), `
+    const ids = { 'fail-create': 21, 'ok-one': 22, 'fail-enable': 23, 'ok-two': 24 };
+    const createAttempts = {};
+    const enableAttempts = {};
+    export async function prepareChannelTab() { return 17; }
+    export async function findChannelByKey(tabId, key) {
+      window.calls.push(['lookup', key]);
+      return { state: 'missing' };
+    }
+    export async function submitChannel(tabId, key) {
+      window.calls.push(['create', key]);
+      createAttempts[key] = (createAttempts[key] || 0) + 1;
+      if (key === 'fail-create' && createAttempts[key] < 3) {
+        return { state: 'blocked', message: '站点限制了本次提交' };
+      }
+      return { state: 'success', channelId: ids[key] };
+    }
+    export async function enableChannel(tabId, id) {
+      window.calls.push(['enable', id]);
+      enableAttempts[id] = (enableAttempts[id] || 0) + 1;
+      if (id === 23 && enableAttempts[id] < 2) return { state: 'activation_pending', message: '启用未完成' };
+      return { state: 'enabled' };
+    }
+    export async function readChannelStatuses(tabId, channelIds) {
+      window.calls.push(['read', ...channelIds]);
+      return Object.fromEntries(channelIds.map(id => [id, { state: 'enabled' }]));
+    }
+  `);
+  writeFileSync(join(dir, 'fixture.js'), `
+    const output = document.getElementById('fixture-output');
+    try { output.textContent = JSON.stringify(await (${exerciseRetry})(${JSON.stringify(retryKeys)}, ${JSON.stringify(retryKeys.map(receipt))})); }
+    catch (error) { output.textContent = JSON.stringify({ error: error.message }); }
+  `);
+  const run = spawnSync('chromium', ['--headless', '--disable-gpu', '--disable-background-networking', '--disable-extensions',
+    '--disable-sync', '--no-first-run', '--no-default-browser-check', '--no-proxy-server', '--host-resolver-rules=MAP * ~NOTFOUND',
+    '--allow-file-access-from-files', '--virtual-time-budget=120000', '--user-data-dir=' + join(dir, 'profile'),
+    '--dump-dom', pathToFileURL(join(dir, 'panel.html')).href], { encoding: 'utf8', timeout: 20000 });
+  assert.equal(run.status, 0, run.error?.message || run.stderr);
+  const output = run.stdout.match(/<pre id="fixture-output">([^<]+)<\/pre>/);
+  assert.ok(output, 'The offline retry fixture did not finish');
+  const result = JSON.parse(output[1]);
+  assert.ifError(result.error);
+  assert.deepEqual(result.calls, [
+    ['lookup', 'fail-create'], ['create', 'fail-create'],
+    ['lookup', 'ok-one'], ['create', 'ok-one'], ['enable', 22],
+    ['lookup', 'fail-enable'], ['create', 'fail-enable'], ['enable', 23],
+    ['lookup', 'ok-two'], ['create', 'ok-two'], ['enable', 24],
+    ['lookup', 'fail-create'], ['create', 'fail-create'], ['enable', 23],
+    ['lookup', 'fail-create'], ['create', 'fail-create'], ['enable', 21],
+    ['read', 21, 22, 23, 24],
+  ]);
+  assert.deepEqual(result.states, ['success', 'success', 'success', 'success']);
+  assert.deepEqual(result.counts.split(' · ').sort(), ['已启用 4', '待创建 0'].sort());
+  assert.match(result.status, /处理完毕/);
+  assert.equal(result.continueHidden, true);
+  assert.equal(result.skipHidden, true);
+});

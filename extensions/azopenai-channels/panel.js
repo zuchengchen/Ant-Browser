@@ -83,8 +83,31 @@ function remaining() {
   return (counts.pending || 0) + (counts.blocked || 0) + (counts.activation_pending || 0);
 }
 
+function retryable(row) {
+  return row.state === 'pending' || row.state === 'blocked' || row.state === 'activation_pending';
+}
+
 function retryableRow() {
   return rows.find(row => row.state === 'blocked' || row.state === 'activation_pending');
+}
+
+function retryDelayMs(pass) {
+  // Offline Chromium fixtures use file: URLs and assert call order, not wall-clock backoff.
+  if (location.protocol === 'file:') return 0;
+  return Math.min(20000, 2500 * pass);
+}
+
+function waitForRetry(ms) {
+  if (ms <= 0 || stopRequested) return Promise.resolve();
+  return new Promise(resolve => {
+    const started = Date.now();
+    const timer = setInterval(() => {
+      if (stopRequested || Date.now() - started >= ms) {
+        clearInterval(timer);
+        resolve();
+      }
+    }, 200);
+  });
 }
 
 function canReview(row) {
@@ -197,6 +220,16 @@ function pauseAt(row, state, message) {
   announce(`已暂停在第 ${row.line} 行。${message} ${next}`, true);
 }
 
+function markRetryLater(row, state, message) {
+  setRow(row, state, message);
+  const later = rows.filter(item => item !== row && retryable(item)).length;
+  if (later) {
+    announce(`第 ${row.line} 行尚未成功，先继续其余 ${later} 条，完成后再重试。`, true);
+  } else {
+    announce(`第 ${row.line} 行尚未成功，将在本轮结束后重试。`, true);
+  }
+}
+
 function creationReceipt(channelId) {
   return Number.isSafeInteger(channelId) && channelId > 0 ? { state: 'created', channelId } : { state: 'created' };
 }
@@ -241,6 +274,17 @@ function pauseActivation(row, hint) {
   announce(`已暂停在第 ${row.line} 行。${message}`, true);
 }
 
+function recordActivationFailure(row, hint) {
+  const id = row.creation.channelId;
+  const message = id ? `渠道 #${id} 已创建。${hint || '稍后重试启用。'}` : '渠道已创建，未取得渠道 ID，请在渠道管理页核对并启用。';
+  if (id) {
+    markRetryLater(row, 'activation_pending', message);
+    return;
+  }
+  setRow(row, 'created', message);
+  announce(`第 ${row.line} 行已创建但未取得渠道 ID，先继续其他密钥。`, true);
+}
+
 async function createRow(tabId, row) {
   // Guard the create request before it can reach the site. Only a definite no-create result releases it.
   await chrome.storage.session.set({ [row.slot]: 'uncertain' });
@@ -263,85 +307,106 @@ async function createRow(tabId, row) {
   } else if (result?.state === 'rejected' || result?.state === 'blocked') {
     await chrome.storage.session.remove(row.slot);
     if (result.state === 'rejected') setRow(row, 'rejected', hint);
-    else pauseAt(row, 'blocked', hint || '请检查渠道页的状态。');
+    else markRetryLater(row, 'blocked', hint || '请检查渠道页的状态。');
   } else {
-    pauseAt(row, 'uncertain', hint || '尚未确认渠道是否已创建。');
+    setRow(row, 'uncertain', hint || '尚未确认渠道是否已创建。');
+    announce(`第 ${row.line} 行尚未确认是否已创建，先继续其他密钥。请稍后在渠道管理页核对。`, true);
   }
+}
+
+async function processRow(tabId, row) {
+  currentRow = row;
+  row.slot ??= await receiptSlot(row.key);
+  const receipt = (await chrome.storage.session.get(row.slot))[row.slot];
+  if (receipt === 'success' || ['created', 'enabled', 'auto_disabled'].includes(receipt?.state)) {
+    row.key = '';
+    row.creation = creationReceipt(receipt.channelId);
+    // A confirmed creation can resume by ID without sending the key again.
+    if (!row.creation.channelId) {
+      recordActivationFailure(row);
+      return { tabId, haltPass: false };
+    }
+  } else if (!row.creation && (receipt !== undefined || !row.key)) {
+    row.key = '';
+    setRow(row, 'uncertain', '此前提交的结果待核实。');
+    announce(`第 ${row.line} 行结果待核实，先继续其他密钥。`, true);
+    return { tabId, haltPass: false };
+  }
+
+  if (tabId === undefined) {
+    announce(`正在为第 ${row.line} 行准备渠道页面…`);
+    try {
+      tabId = await prepareChannelTab(credentials());
+      if (!Number.isInteger(tabId) || tabId < 0) throw new Error('渠道页面尚未就绪。');
+    } catch (error) {
+      const hint = siteHint(error?.message, row.key) || '请检查站点登录状态。';
+      if (row.creation) recordActivationFailure(row, hint);
+      else markRetryLater(row, 'blocked', hint);
+      return { tabId: undefined, haltPass: true };
+    }
+  }
+  if (!row.creation) {
+    if (stopRequested) return { tabId, haltPass: false };
+    announce(`正在核对该密钥是否已在站点存在…`);
+    let existing;
+    try {
+      existing = await findChannelByKey(tabId, row.key);
+    } catch {
+      // A failed lookup must not skip the create request.
+    }
+    if (Number.isSafeInteger(existing?.channelId) && existing.channelId > 0) {
+      row.creation = creationReceipt(existing.channelId);
+      row.key = '';
+      announce(`站点已有渠道 #${existing.channelId}，跳过创建并核对该 ID…`);
+    } else {
+      await createRow(tabId, row);
+      if (row.state === 'rejected' || !row.creation) return { tabId, haltPass: false };
+    }
+  }
+  // From here on, every retry targets the recorded ID, including after an interrupted activation.
+  await chrome.storage.session.set({ [row.slot]: row.creation });
+  const { channelId } = row.creation;
+  if (!channelId) {
+    recordActivationFailure(row);
+    return { tabId, haltPass: false };
+  }
+  setRow(row, 'activating', `渠道 #${channelId} 已创建`);
+  announce(`正在启用第 ${row.line} 行的渠道 #${channelId}…`);
+  let activation;
+  try {
+    activation = await enableChannel(tabId, channelId);
+  } catch {
+    // The created receipt remains available for an explicit activation retry.
+  }
+  if (!['enabled', 'auto_disabled'].includes(activation?.state)) {
+    recordActivationFailure(row, siteHint(activation?.message));
+    return { tabId, haltPass: false };
+  }
+  await chrome.storage.session.set({ [row.slot]: showActivation(row, activation) });
+  return { tabId, haltPass: false };
 }
 
 async function processBatch() {
   let tabId;
-  for (const row of rows) {
-    if (stopRequested) break;
-    if (!['pending', 'blocked', 'activation_pending'].includes(row.state)) continue;
-    currentRow = row;
-    row.slot ??= await receiptSlot(row.key);
-    const receipt = (await chrome.storage.session.get(row.slot))[row.slot];
-    if (receipt === 'success' || ['created', 'enabled', 'auto_disabled'].includes(receipt?.state)) {
-      row.key = '';
-      row.creation = creationReceipt(receipt.channelId);
-      // A confirmed creation can resume by ID without sending the key again.
-      if (!row.creation.channelId) {
-        pauseActivation(row);
-        return tabId;
-      }
-    } else if (!row.creation && (receipt !== undefined || !row.key)) {
-      row.key = '';
-      pauseAt(row, 'uncertain', '此前提交的结果待核实。');
-      return tabId;
-    }
-
-    if (tabId === undefined) {
-      announce(`正在为第 ${row.line} 行准备渠道页面…`);
-      try {
-        tabId = await prepareChannelTab(credentials());
-        if (!Number.isInteger(tabId) || tabId < 0) throw new Error('渠道页面尚未就绪。');
-      } catch (error) {
-        const hint = siteHint(error?.message, row.key) || '请检查站点登录状态。';
-        if (row.creation) pauseActivation(row, hint);
-        else pauseAt(row, 'blocked', hint);
-        return;
-      }
-    }
-    if (!row.creation) {
+  let pass = 0;
+  while (!stopRequested) {
+    const queue = rows.filter(retryable);
+    if (!queue.length) break;
+    if (pass > 0) {
+      const wait = retryDelayMs(pass);
+      const waitHint = wait ? `${Math.round(wait / 1000)} 秒后` : '立即';
+      announce(`其余密钥已处理完，${waitHint}重试失败的 ${queue.length} 条…`);
+      await waitForRetry(wait);
       if (stopRequested) break;
-      announce(`正在核对该密钥是否已在站点存在…`);
-      let existing;
-      try {
-        existing = await findChannelByKey(tabId, row.key);
-      } catch {
-        // A failed lookup must not skip the create request.
-      }
-      if (Number.isSafeInteger(existing?.channelId) && existing.channelId > 0) {
-        row.creation = creationReceipt(existing.channelId);
-        row.key = '';
-        announce(`站点已有渠道 #${existing.channelId}，跳过创建并核对该 ID…`);
-      } else {
-        await createRow(tabId, row);
-        if (row.state === 'rejected') continue;
-        if (!row.creation) return tabId;
-      }
     }
-    // From here on, every retry targets the recorded ID, including after an interrupted activation.
-    await chrome.storage.session.set({ [row.slot]: row.creation });
-    const { channelId } = row.creation;
-    if (!channelId) {
-      pauseActivation(row);
-      return tabId;
+    pass++;
+    for (const row of queue) {
+      if (stopRequested) break;
+      if (!retryable(row)) continue;
+      const result = await processRow(tabId, row);
+      tabId = result.tabId;
+      if (result.haltPass) break;
     }
-    setRow(row, 'activating', `渠道 #${channelId} 已创建`);
-    announce(`正在启用第 ${row.line} 行的渠道 #${channelId}…`);
-    let activation;
-    try {
-      activation = await enableChannel(tabId, channelId);
-    } catch {
-      // The created receipt remains available for an explicit activation retry.
-    }
-    if (!['enabled', 'auto_disabled'].includes(activation?.state)) {
-      pauseActivation(row, siteHint(activation?.message));
-      return tabId;
-    }
-    await chrome.storage.session.set({ [row.slot]: showActivation(row, activation) });
   }
   if (!stopRequested) {
     currentRow = undefined;
