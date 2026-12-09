@@ -1,7 +1,7 @@
 import { creationReceipt } from './creation-receipt.js';
 import { channelTiers, normalizeChannelSettings } from './settings.js';
 export { prepareChannelTab } from './login.js';
-export { enableChannel, readChannelStatuses } from './enable.js';
+export { enableChannel, readChannelStatuses, findChannelByKey } from './enable.js';
 
 // Chromium serializes this function into the site's isolated world. It receives
 // only the key for the current form, even when the panel holds a larger batch.

@@ -90,6 +90,11 @@ test('batch rechecks known IDs, records site auto-disable and continues to the n
   writeFileSync(join(dir, 'panel.html'), html.replace('src="panel.js"', 'src="fixture.js"').replace('</body>', '<pre id="fixture-output"></pre></body>'));
   writeFileSync(join(dir, 'site.js'), `
     export async function prepareChannelTab() { return 17; }
+    export async function findChannelByKey(tabId, key) {
+      window.calls.push(['lookup', key]);
+      if (key === 'fixture-success') return { state: 'found', channelId: 14 };
+      return { state: 'missing' };
+    }
     export async function submitChannel(tabId, key) {
       window.calls.push(['create', key]);
       return { state: 'success', channelId: key === 'fixture-auto' ? 13 : 14 };
@@ -125,7 +130,7 @@ test('batch rechecks known IDs, records site auto-disable and continues to the n
   assert.ifError(error);
   assert.equal(refreshInitiallyHidden, true);
   const fullRead = ['read', 11, 12, 13, 14];
-  assert.deepEqual(first.calls, [['enable', 11], ['enable', 12], ['create', keys[2]], ['enable', 13], ['create', keys[4]], ['enable', 14], fullRead]);
+  assert.deepEqual(first.calls, [['enable', 11], ['enable', 12], ['lookup', keys[2]], ['create', keys[2]], ['enable', 13], ['lookup', keys[4]], ['enable', 14], fullRead]);
   assert.deepEqual(first.states, ['success', 'auto_disabled', 'auto_disabled', 'skipped', 'success']);
   assert.ok(first.notes[2].includes('#13') && first.notes[2].includes(reason));
   assert.deepEqual(first.counts.split(' · ').sort(), ['已启用 2', '待创建 0', '站点自动禁用 2', '已跳过 1'].sort());

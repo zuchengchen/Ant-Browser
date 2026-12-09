@@ -1,4 +1,4 @@
-import { prepareChannelTab, submitChannel, enableChannel, readChannelStatuses } from './site.js';
+import { prepareChannelTab, submitChannel, enableChannel, readChannelStatuses, findChannelByKey } from './site.js';
 import { channelTiers, defaultChannelSettings, normalizeChannelSettings } from './settings.js';
 
 const byId = id => document.getElementById(id);
@@ -294,9 +294,22 @@ async function processBatch() {
     }
     if (!row.creation) {
       if (stopRequested) break;
-      await createRow(tabId, row);
-      if (row.state === 'rejected') continue;
-      if (!row.creation) return tabId;
+      announce(`正在核对该密钥是否已在站点存在…`);
+      let existing;
+      try {
+        existing = await findChannelByKey(tabId, row.key);
+      } catch {
+        // A failed lookup must not skip the create request.
+      }
+      if (Number.isSafeInteger(existing?.channelId) && existing.channelId > 0) {
+        row.creation = creationReceipt(existing.channelId);
+        row.key = '';
+        announce(`站点已有渠道 #${existing.channelId}，跳过创建并核对该 ID…`);
+      } else {
+        await createRow(tabId, row);
+        if (row.state === 'rejected') continue;
+        if (!row.creation) return tabId;
+      }
     }
     // From here on, every retry targets the recorded ID, including after an interrupted activation.
     await chrome.storage.session.set({ [row.slot]: row.creation });

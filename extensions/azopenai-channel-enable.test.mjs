@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { enableChannel, readChannelStatuses } from './azopenai-channels/enable.js';
+import { enableChannel, findChannelByKey, readChannelStatuses } from './azopenai-channels/enable.js';
 
 const pageUrl = 'https://llm.azopenai.com/console/third-party-channel';
 const chromium = spawnSync('chromium', ['--version'], { encoding: 'utf8' }).status === 0;
@@ -18,6 +18,9 @@ test('rejects missing IDs and other routes before injecting', async t => {
   }
   assert.equal(reads, 0);
   assert.equal((await enableChannel(5, 42)).state, 'activation_pending');
+  assert.equal(reads, 1);
+  assert.equal((await findChannelByKey(5, '')).state, 'missing');
+  assert.equal((await findChannelByKey(5, 'sk fixture')).state, 'missing');
   assert.equal(reads, 1);
   assert.deepEqual(await readChannelStatuses(5, [42, 42, 43]), {
     42: { state: 'unverified' }, 43: { state: 'unverified' },
@@ -45,6 +48,7 @@ async function runFixture(functionSource, pageUrl, mobile) {
   const input = document.querySelector('input');
   const search = document.querySelector('form button');
   const stored = new Map([[41, 2], [42, 2], [43, 1], [44, 2], [45, 3], [46, 2], [47, 1], [99, 1]]);
+  const byKey = new Map([['sk-fixture-existing', 42]]);
   const autoInfo = { status_reason: '认证失败 (private-account@example.invalid) sk-fixture-only', status_time: 1796544000 };
   const clicks = [];
   const queries = [];
@@ -112,10 +116,16 @@ async function runFixture(functionSource, pageUrl, mobile) {
     request.open('GET', requestURL);
     openedStatuses.push(new URL(request.responseURL, location.href).searchParams.get('status'));
     setTimeout(() => {
-      const id = Number(keyword);
       const statusFilter = new URL(request.responseURL, location.href).searchParams.get('status');
-      let ids = !keyword ? [[41, 42], [43, 44]][page - 1] || []
-        : stored.has(id) ? [41, id, ...(duplicateId ? [id] : [])] : [41];
+      let ids;
+      if (!keyword) ids = [[41, 42], [43, 44]][page - 1] || [];
+      else if (/^[1-9]\d*$/.test(keyword)) {
+        const id = Number(keyword);
+        ids = stored.has(id) ? [41, id, ...(duplicateId ? [id] : [])] : [41];
+      } else {
+        const id = byKey.get(keyword);
+        ids = id ? [id] : [];
+      }
       const allowed = value => {
         const status = stored.get(value);
         if (statusFilter === 'enabled' || statusFilter === '1') return status === 1;
@@ -192,8 +202,13 @@ async function runFixture(functionSource, pageUrl, mobile) {
   failure = 'interrupted';
   const interrupted = await operate(['42', '43'], true);
   const preservedEdit = input.value;
+  failure = null;
+  input.value = 'original';
+  const foundExisting = await operate([], false, 'sk-fixture-existing');
+  const missingKey = await operate([], false, 'sk-fixture-missing');
   document.querySelector('output').textContent = JSON.stringify({
     activated, restored, lookups, openedStatuses, alreadyEnabled, alreadyEnabledLookups, locked, ambiguous, delayed, unconfirmed, clicks,
+    foundExisting, missingKey,
     automatic, afterEnable, afterEnabledRead, pairDuration, laterReview, reviewClicks,
     failedQueries, stale, clean: XMLHttpRequest.prototype.open === nativeOpen,
     summary, summaryQueries, summaryLists, failedSummary, interrupted, preservedEdit,
@@ -269,4 +284,7 @@ for (const mobile of [false, true]) test(`verifies exact ID after delayed update
     assert.deepEqual(Object.values(batch).map(outcome => outcome.state), ['unverified', 'unverified']);
   }
   assert.equal(result.preservedEdit, 'user edit');
+  assert.equal(result.foundExisting.state, 'found');
+  assert.equal(result.foundExisting.channelId, 42);
+  assert.equal(result.missingKey.state, 'missing');
 });

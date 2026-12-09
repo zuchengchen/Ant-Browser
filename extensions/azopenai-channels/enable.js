@@ -1,9 +1,10 @@
 // Runs in the site's main world to observe the GET issued by its search form.
-async function operateOnPage(ids, audit = false) {
+async function operateOnPage(ids, audit = false, lookupKey = '') {
   const id = ids[0];
   const unverified = { state: 'unverified', message: '未取得该 ID 的有效查询结果。' };
   const results = Object.fromEntries(ids.map(value => [value, unverified]));
   const pending = message => audit ? results : { state: 'activation_pending', message };
+  const lookupFail = message => ({ state: 'unverified', message });
   const confirmed = { state: 'enabled' };
   const onPage = () => location.origin === 'https://llm.azopenai.com' &&
     location.pathname.replace(/\/$/, '') === '/console/third-party-channel';
@@ -18,8 +19,14 @@ async function operateOnPage(ids, audit = false) {
   const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
   const errors = () => [...document.querySelectorAll('.semi-toast-error[role="alert"]')].filter(visible);
 
-  if (!onPage() || !workspace || openDialog()) return pending('请先打开三方渠道管理页并关闭正在编辑的表单。');
-  if (globalThis.__antChannelEnableBusy) return pending('该页正在核对另一条渠道，请等待后重试。');
+  if (!onPage() || !workspace || openDialog()) {
+    return lookupKey ? lookupFail('请先打开三方渠道管理页并关闭正在编辑的表单。')
+      : pending('请先打开三方渠道管理页并关闭正在编辑的表单。');
+  }
+  if (globalThis.__antChannelEnableBusy) {
+    return lookupKey ? lookupFail('该页正在核对另一条渠道，请等待后重试。')
+      : pending('该页正在核对另一条渠道，请等待后重试。');
+  }
   globalThis.__antChannelEnableBusy = true;
   let interrupted = false;
   const detectInteraction = event => { if (event.isTrusted && workspace.contains(event.target)) interrupted = true; };
@@ -133,8 +140,11 @@ async function operateOnPage(ids, audit = false) {
           const body = this.responseType === 'json' ? this.response : JSON.parse(this.responseText);
           if (body?.success !== true || !Array.isArray(body.data?.items)) return finish(null);
           const matches = {};
+          const items = [];
           const wanted = new Set(requested);
           for (const row of body.data.items) {
+            const channelId = Number(row?.id);
+            if (Number.isSafeInteger(channelId) && channelId > 0) items.push({ id: channelId, status: row.status });
             const key = String(row?.id);
             if (!wanted.has(key)) continue;
             if (Object.hasOwn(matches, key)) matches[key] = unverified;
@@ -142,7 +152,7 @@ async function operateOnPage(ids, audit = false) {
             else if (row.status === 2) matches[key] = { state: 'disabled' };
             else matches[key] = row.status === 3 ? autoDisabled(row.other_info) : unverified;
           }
-          finish({ matches, pageSize: Number(url.searchParams.get('page_size')), total: body.data.total });
+          finish({ matches, items, pageSize: Number(url.searchParams.get('page_size')), total: body.data.total });
         } catch { finish(null); }
       }
       function onOpen(method, url) {
@@ -237,7 +247,24 @@ async function operateOnPage(ids, audit = false) {
     return results;
   }
 
+  async function lookupExisting(secret) {
+    const response = await query(secret, { requested: ['*'] });
+    if (!response) return lookupFail('未能查询站点是否已有该密钥。');
+    const found = [];
+    const seen = new Set();
+    for (const row of response.items || []) {
+      const channelId = Number(row?.id);
+      if (!Number.isSafeInteger(channelId) || channelId <= 0 || seen.has(channelId)) continue;
+      seen.add(channelId);
+      found.push(channelId);
+    }
+    if (found.length === 1) return { state: 'found', channelId: found[0] };
+    if (found.length > 1) return { state: 'ambiguous', message: '站点查询到多条匹配，请核对该密钥对应的渠道。' };
+    return { state: 'missing' };
+  }
+
   try {
+    if (lookupKey) return await lookupExisting(lookupKey);
     if (audit) return await auditStatuses();
     const first = await exact(id);
     if (!first) return pending('站点没有返回该 ID 的有效查询结果，请核对渠道页。');
@@ -280,7 +307,7 @@ async function operateOnPage(ids, audit = false) {
   }
 }
 
-async function runOnTab(tabId, ids, audit) {
+async function runOnTab(tabId, ids, audit, lookupKey) {
   if (!Number.isSafeInteger(tabId) || tabId < 0) return null;
   try {
     const tab = await chrome.tabs.get(tabId);
@@ -290,7 +317,7 @@ async function runOnTab(tabId, ids, audit) {
         target: { tabId, frameIds: [0] },
         world: 'MAIN',
         func: operateOnPage,
-        args: [ids, audit],
+        args: lookupKey ? [ids, audit, lookupKey] : [ids, audit],
       });
       if (execution?.result) return execution.result;
     }
@@ -314,4 +341,10 @@ export async function readChannelStatuses(tabId, channelIds) {
   const valid = ids.filter(validId);
   if (valid.length) Object.assign(results, await runOnTab(tabId, valid, true));
   return results;
+}
+
+export async function findChannelByKey(tabId, key) {
+  const secret = String(key ?? '');
+  if (!secret || /\s/.test(secret)) return { state: 'missing' };
+  return await runOnTab(tabId, [], false, secret) || { state: 'unverified' };
 }
