@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.11.js')
-  assert.equal(manifest.version, '1.0.25')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.12.js')
+  assert.equal(manifest.version, '1.0.26')
   assert.ok(manifest.permissions.includes('offscreen'))
 })
 
@@ -68,6 +68,38 @@ test('verification email target prefers Outlook inbox codes and original-account
     mailbox,
   ), 'outlook')
   assert.equal(verificationEmailTarget('Check your inbox', mailbox), '')
+})
+
+test('chatgpt.com inbox popup is email-code even when a hidden dialog comes first', () => {
+  const hidden = {
+    innerText: 'Clear current chat? To start a new chat, your current conversation will be discarded.',
+    getBoundingClientRect: () => ({ width: 0, height: 0 }),
+    getAttribute: () => '',
+    querySelector: () => null,
+  }
+  const inbox = {
+    innerText: 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nContinue\nOR\nContinue with password',
+    getBoundingClientRect: () => ({ width: 320, height: 480 }),
+    getAttribute: () => '',
+    querySelector: sel => sel.includes('code') ? { name: 'code', autocomplete: 'one-time-code' } : null,
+  }
+  const code = { name: 'code', autocomplete: 'one-time-code' }
+  globalThis.location = { pathname: '/', href: 'https://chatgpt.com/', origin: 'https://chatgpt.com' }
+  globalThis.document = {
+    body: { innerText: hidden.innerText + '\n' + inbox.innerText },
+    querySelector: sel => sel === '[role="dialog"]' ? hidden : sel.includes('input[type="password"]') ? null : sel.includes('code') ? code : null,
+    querySelectorAll: sel => {
+      if (sel.includes('[role="dialog"]')) return [hidden, inbox]
+      if (sel.includes('input[type="password"]')) return []
+      if (sel.includes('code') || sel.includes('one-time-code')) return [code]
+      return []
+    },
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  assert.equal(pageCall('authPageKind'), 'email-code')
+  delete globalThis.document
+  delete globalThis.location
+  delete globalThis.getComputedStyle
 })
 
 test('chatgpt.com inbox popup clicks Continue with password and can open the password page', () => {

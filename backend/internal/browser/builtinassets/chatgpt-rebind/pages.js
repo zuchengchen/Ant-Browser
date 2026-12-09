@@ -2,7 +2,15 @@ export function pageCall(action, arg) {
   const visible = e => !!(e && e.getBoundingClientRect().width && e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden')
   const buttons = () => [...document.querySelectorAll('button,a,[role="button"]')].filter(visible)
   const labelOf = el => ((el.getAttribute('aria-label') || '') + '\n' + (el.innerText || '')).trim()
-  const dialog = () => document.querySelector('[role="dialog"]')
+  const dialogs = () => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible)
+  const authDialogCopy = /check your (?:email|inbox)|enter the verification code we just sent|log in or sign up|welcome back|choose an account/i
+  const dialog = () => {
+    const nodes = dialogs().filter(el => typeof el.querySelector === 'function')
+    return nodes.find(el => authDialogCopy.test(el.innerText || ''))
+      || nodes.find(el => el.querySelector('input[type="email"], input[type="password"], input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"]'))
+      || nodes[0]
+      || document.querySelector('[role="dialog"]')
+  }
   const clickNamed = (pattern, root = document) => {
     const node = [...root.querySelectorAll('button,a,[role="button"]')].filter(visible).find(el => pattern.test(labelOf(el)))
     if (!node) return false
@@ -253,7 +261,11 @@ export function pageCall(action, arg) {
       if (/oops|unknown error/i.test(text) && /try again/i.test(text)) return 'error'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
       const box = dialog()
-      const surface = (box && visible(box) ? box.innerText : text) || ''
+      const surface = [
+        box && visible(box) ? box.innerText : '',
+        ...dialogs().map(el => el.innerText || ''),
+        text,
+      ].filter(Boolean).join('\n')
       const inbox = /^\/email-verification(?:\/|$)/.test(location.pathname)
         || /check your (?:email|inbox)|enter the verification code we just sent/i.test(surface)
       if (inbox && !/authenticator (?:app|code)|authentication app|身份验证器|身份驗證器/i.test(surface)) return 'email-code'

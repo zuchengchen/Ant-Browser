@@ -829,6 +829,7 @@ test('the password option can bypass an empty email-code form through its own na
 test('chatgpt.com inbox popup chooses Continue with password then submits the password', async t => {
   const inboxCopy = 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nCode\nOR'
   const b = browser(t, { url: 'https://chatgpt.com/' })
+  b.page.main.append('div', { role: 'dialog', hidden: true, innerText: 'Clear current chat? Sign up or log in to save chats.' })
   const dialog = b.page.main.append('div', { role: 'dialog', innerText: inboxCopy })
   const form = dialog.append('form', { action: 'https://chatgpt.com/', method: 'post' })
   const field = form.append('input', { type: 'text', name: 'code', autocomplete: 'one-time-code' })

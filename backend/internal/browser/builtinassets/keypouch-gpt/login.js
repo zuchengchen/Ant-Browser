@@ -271,7 +271,13 @@ function loginPage(request) {
 
   if (!chat && /passkey|webauthn|\/sso(?:\/|$)/i.test(here.pathname)) return 'external'
   const dialogs = chat ? shown(document, '[role="dialog"],[role="alertdialog"]') : []
-  const authScope = (request.useAccountSwitcher && dialogs.find(dialog => shown(dialog, 'input[type="email"]').length))
+  const inboxDialog = dialogs.find(dialog => /check your (?:email|inbox)|enter the verification code we just sent/i.test(dialog.innerText || ''))
+  const emailDialog = dialogs.find(dialog => shown(dialog, 'input[type="email"]').length)
+  const authScope = (request.useAccountSwitcher && emailDialog)
+    || inboxDialog
+    || emailDialog
+    || dialogs.find(dialog => shown(dialog, 'input[type="password"]').length)
+    || dialogs.find(dialog => shown(dialog, 'input[autocomplete="one-time-code"],input[name="code"]').length)
     || dialogs[0] || document
   const controls = shown(authScope, 'button,a,input[type="submit"],[role="button"]').filter(el => !el.closest(userContent))
   const fields = shown(authScope, 'input').filter(el => !el.closest(userContent))
