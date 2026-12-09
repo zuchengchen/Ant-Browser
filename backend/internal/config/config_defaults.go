@@ -24,10 +24,10 @@ const (
 const (
 	DefaultProxySpeedIntervalMinutes      = 30
 	DefaultProxyFailureRetryMinutes       = 5
-	DefaultProxySpeedConcurrency          = 5
-	DefaultProxyScheduledSpeedConcurrency = 5
+	DefaultProxySpeedConcurrency          = 50
+	DefaultProxyScheduledSpeedConcurrency = 50
 	MaxProxySpeedIntervalMinutes          = 24 * 60
-	MaxProxySpeedConcurrency              = 10
+	MaxProxySpeedConcurrency              = 50
 )
 
 const (

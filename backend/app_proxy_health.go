@@ -117,7 +117,7 @@ func (a *App) BrowserProxyBatchCheckIPHealth(proxyIds []string, concurrency int)
 		return []ProxyIPHealthResult{}
 	}
 	if concurrency <= 0 {
-		concurrency = 10
+		concurrency = 50
 	}
 	if concurrency > len(proxyIds) {
 		concurrency = len(proxyIds)

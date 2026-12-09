@@ -60,7 +60,7 @@ proxy_check:
     speed_interval_minutes: 30
     bridge_start_timeout_ms: 15000
     failure_retry_minutes: 5
-    speed_concurrency: 5
+    speed_concurrency: 50
     speed_target_id: ""
     ip_health_target_id: ""
     targets: []

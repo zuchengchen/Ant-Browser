@@ -76,9 +76,9 @@ export function ProxyPoolCheckSettingsModal({
           <Input
             type="number"
             min={1}
-            max={10}
+            max={50}
             value={checkSettings.speedConcurrency}
-            onChange={(e) => onCheckSettingsChange(prev => ({ ...prev, speedConcurrency: Number(e.target.value) || 5 }))}
+            onChange={(e) => onCheckSettingsChange(prev => ({ ...prev, speedConcurrency: Number(e.target.value) || 50 }))}
           />
         </FormItem>
         <FormItem label="测速目标 ID">

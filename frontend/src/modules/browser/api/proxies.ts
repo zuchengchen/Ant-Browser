@@ -476,7 +476,7 @@ export async function browserProxyResolveLocation(proxyId: string): Promise<Prox
   }
 }
 
-export async function browserProxyBatchCheckIPHealth(proxyIds: string[], concurrency: number = 10): Promise<ProxyIPHealthResult[]> {
+export async function browserProxyBatchCheckIPHealth(proxyIds: string[], concurrency: number = 50): Promise<ProxyIPHealthResult[]> {
   const bindings: any = await getBindings()
   if (bindings?.BrowserProxyBatchCheckIPHealth) {
     return (await bindings.BrowserProxyBatchCheckIPHealth(proxyIds, concurrency)) || []

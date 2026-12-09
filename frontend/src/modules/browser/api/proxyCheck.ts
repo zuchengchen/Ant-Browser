@@ -6,7 +6,7 @@ export function createDefaultProxyCheckSettings(): ProxyCheckSettings {
     bridgeStartTimeoutMs: 15000,
     speedIntervalMinutes: 30,
     failureRetryMinutes: 5,
-    speedConcurrency: 5,
+    speedConcurrency: 50,
     speedTargetId: '',
     ipHealthTargetId: '',
     targets: [],
