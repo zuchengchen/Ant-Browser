@@ -9,12 +9,13 @@ import (
 	"strings"
 
 	"ant-chrome/backend/internal/browser"
+	"ant-chrome/backend/internal/logger"
 )
 
 // Apply the initial toolbar choice once per Chromium profile and extension
 // origin. Keeping the marker beside the list in the same Preferences write
-// means a later manual unpin remains the user's choice. A front pin can be
-// moved first on later launches unless the user unpinned it.
+// means a later manual unpin remains the user's choice, except a front pin
+// is moved first on later launches for every instance that still loads it.
 func (a *App) prepareGPTToolbarPin(userDataDir string, args, extensionPaths []string) error {
 	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, keyPouchExtensionDirectory, "ant_gpt_toolbar_pin_default", false)
 }
@@ -31,6 +32,50 @@ func (a *App) prepareOpenAIAPIKeysToolbarPin(userDataDir string, args, extension
 func (a *App) prepareChatGPTRebindToolbarPin(userDataDir string, args, extensionPaths []string) error {
 	directory := filepath.Join("extensions", browser.ChatGPTRebindExtensionID)
 	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_chatgpt_rebind_toolbar_pin_default", true)
+}
+
+func (a *App) applyChatGPTRebindToolbarPinToAllProfiles() {
+	if a == nil || a.browserMgr == nil {
+		return
+	}
+	m := a.browserMgr
+	m.InitData()
+	type item struct {
+		id, userDataDir string
+		args, paths     []string
+	}
+	m.Mutex.Lock()
+	items := make([]item, 0, len(m.Profiles))
+	for _, p := range m.Profiles {
+		if p == nil || p.DeletedAt != "" || p.Running {
+			continue
+		}
+		args := append([]string{}, p.LastLaunchArgs...)
+		if len(args) == 0 {
+			args = append([]string{}, p.LaunchArgs...)
+		}
+		items = append(items, item{
+			id:          p.ProfileId,
+			userDataDir: m.ResolveUserDataDir(p),
+			args:        args,
+			paths:       m.ProfileExtensionLoadPaths(p),
+		})
+	}
+	m.Mutex.Unlock()
+	log := logger.New("Extension")
+	updated := 0
+	for _, it := range items {
+		if err := a.prepareChatGPTRebindToolbarPin(it.userDataDir, it.args, it.paths); err != nil {
+			log.Warn("未能把「换绑 Outlook」固定到工具栏第一位",
+				logger.F("profile_id", it.id),
+				logger.F("error", err.Error()))
+			continue
+		}
+		updated++
+	}
+	if updated > 0 {
+		log.Info("已把「换绑 Outlook」固定到工具栏第一位", logger.F("count", updated))
+	}
 }
 
 func (a *App) prepareBuiltinToolbarPin(userDataDir string, args, extensionPaths []string, directory, marker string, front bool) error {
@@ -153,9 +198,6 @@ func setBuiltinToolbarPinDefault(prefs map[string]json.RawMessage, id, marker st
 	contained := slices.Contains(pins, id)
 	oldIndex := slices.Index(pins, previous)
 	if front {
-		if previous == id && !contained {
-			return false, nil
-		}
 		if previous != "" && previous != id && !contained && oldIndex < 0 {
 			prefs[marker], _ = json.Marshal(id)
 			return true, nil
