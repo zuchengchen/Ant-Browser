@@ -1,7 +1,7 @@
 import {
   readChatGPTRebind, rebindKey, rebindMailboxView, rebindOutlookEmailKey, rebindStatusKey, sameEmailAddress,
 } from './stage.js'
-import { runChatGPTRebind, steps } from './run.js'
+import { isChatGPTRebindTab, runChatGPTRebind, steps } from './run.js'
 
 const versionLabel = document.getElementById('version')
 const mailboxLabel = document.getElementById('mailbox')
@@ -108,9 +108,12 @@ async function begin(expectedEmail, sourceTabId) {
   try {
     if (!mailbox || !sameEmailAddress(expectedEmail, mailbox.outlookEmail)) return
     const windowId = (await chrome.windows.getCurrent()).id
+    const self = await chrome.tabs.getCurrent().catch(() => null)
+    if (self?.id && sourceTabId === self.id) sourceTabId = undefined
     if (!Number.isInteger(sourceTabId)) {
-      const [active] = await chrome.tabs.query({ windowId, active: true })
-      sourceTabId = active?.id
+      const listed = await chrome.tabs.query({ windowId })
+      const chat = listed.find(tab => tab.id !== self?.id && isChatGPTRebindTab(tab.url || tab.pendingUrl || ''))
+      sourceTabId = chat?.id
     }
     let lastError
     let lastStatus = { step: 'account' }

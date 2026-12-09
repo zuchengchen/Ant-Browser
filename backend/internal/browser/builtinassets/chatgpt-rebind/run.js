@@ -138,13 +138,14 @@ export function isChatGPTRebindTab(url) {
 
 export function isBlankRebindTab(url) {
   const raw = String(url || '').trim()
-  if (!raw || raw === 'about:blank' || raw === 'about:newtab') return true
+  if (!raw) return false
+  if (raw === 'about:blank' || raw === 'about:newtab') return true
   try {
     const href = new URL(raw)
     if (href.protocol === 'about:') return href.pathname === 'blank' || href.pathname === 'newtab' || href.href === 'about:blank'
     if (href.protocol === 'chrome:') {
       const host = href.hostname || href.host
-      return host === 'newtab' || host === 'new-tab-page' || host === 'newtab-host'
+      return host === 'newtab' || host === 'new-tab-page' || host === 'new-tab-page-third-party' || host === 'newtab-host'
     }
   } catch {
     return false
@@ -152,8 +153,20 @@ export function isBlankRebindTab(url) {
   return false
 }
 
+export function isRebindPluginTab(tabOrUrl) {
+  const href = typeof tabOrUrl === 'string' ? tabOrUrl : String(tabOrUrl?.url || tabOrUrl?.pendingUrl || '')
+  const title = typeof tabOrUrl === 'object' && tabOrUrl ? String(tabOrUrl.title || '') : ''
+  if (/换绑 Outlook/i.test(title)) return true
+  try {
+    const parsed = new URL(href)
+    return parsed.protocol === 'chrome-extension:' && /\/(?:panel|runner|handoff)\.html$/i.test(parsed.pathname)
+  } catch {
+    return false
+  }
+}
+
 export function canAdoptTabForRebind(tab) {
-  if (!tab?.id) return false
+  if (!tab?.id || isRebindPluginTab(tab)) return false
   const href = tab.url || tab.pendingUrl || ''
   return isChatGPTRebindTab(href) || isBlankRebindTab(href)
 }
@@ -162,11 +175,11 @@ export function chatgptTabForRebind(tabs, url, existingId, preferredId) {
   const prefix = String(url || '').split('?')[0]
   const listed = id => tabs.find(tab => tab.id === id)
   const usable = tab => canAdoptTabForRebind(tab)
-  if (Number.isInteger(existingId) && listed(existingId)) return existingId
+  if (Number.isInteger(existingId) && listed(existingId) && usable(listed(existingId))) return existingId
   const preferred = listed(preferredId)
   if (usable(preferred)) return preferred.id
   const exact = tabs.find(tab => (tab.url || tab.pendingUrl || '').startsWith(prefix))
-  if (exact?.id) return exact.id
+  if (exact?.id && !isRebindPluginTab(exact)) return exact.id
   const active = tabs.find(tab => tab.active && usable(tab))
   if (active) return active.id
   return tabs.find(usable)?.id ?? null
@@ -176,8 +189,11 @@ async function openOrReuse(windowId, url, existing, preferredTabId) {
   const prefix = String(url || '').split('?')[0]
   if (Number.isInteger(existing)) {
     try {
-      await chrome.tabs.update(existing, { url })
-      return existing
+      const current = await chrome.tabs.get(existing)
+      if (!isRebindPluginTab(current)) {
+        await chrome.tabs.update(existing, { url })
+        return existing
+      }
     } catch { /* recreate */ }
   }
   const tabs = await chrome.tabs.query({ windowId })
@@ -190,7 +206,7 @@ async function openOrReuse(windowId, url, existing, preferredTabId) {
     }
     if (Number.isInteger(preferredTabId)) {
       const preferred = tabs.find(item => item.id === preferredTabId)
-      if (!preferred || canAdoptTabForRebind(preferred)) {
+      if (preferred && canAdoptTabForRebind(preferred)) {
         try {
           await chrome.tabs.update(preferredTabId, { url })
           return preferredTabId

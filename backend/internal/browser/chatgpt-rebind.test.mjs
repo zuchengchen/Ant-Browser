@@ -9,7 +9,7 @@ import {
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
+  canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, isRebindPluginTab, loginEmailsForRebind, receiptEmailAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -19,8 +19,9 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.13.js')
-  assert.equal(manifest.version, '1.0.27')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.14.js')
+  assert.equal(manifest.version, '1.0.28')
+  assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
 
@@ -446,6 +447,25 @@ test('a prepared toolbar click opens the panel so the run is visible', async () 
   assert.match(createdTab.url, /^chrome-extension:\/\/fixture\/panel\.html#run=/)
 })
 
+test('the rebind panel is never treated as a blank ChatGPT tab', () => {
+  const panel = {
+    id: 9,
+    url: 'chrome-extension://lhgoakpoeohpfniojgfglingkhkejnco/panel.html',
+    title: '换绑 Outlook · Ant Browser',
+    active: true,
+  }
+  const hiddenPanel = { id: 9, url: '', title: '', active: true }
+  const chat = { id: 2, url: 'https://chatgpt.com/settings/account', active: false }
+  assert.equal(isBlankRebindTab(''), false)
+  assert.equal(isBlankRebindTab('chrome://new-tab-page-third-party/'), true)
+  assert.equal(isRebindPluginTab(panel), true)
+  assert.equal(isRebindPluginTab(panel.url), true)
+  assert.equal(canAdoptTabForRebind(panel), false)
+  assert.equal(canAdoptTabForRebind(hiddenPanel), false)
+  assert.equal(chatgptTabForRebind([panel], 'https://chatgpt.com/settings/account', undefined, 9), null)
+  assert.equal(chatgptTabForRebind([panel, chat], 'https://chatgpt.com/settings/account', 9, 9), 2)
+})
+
 test('ChatGPT rebind prefers the current tab over opening another ChatGPT page', () => {
   const tabs = [
     { id: 1, url: 'https://chatgpt.com/c/thread', active: true },
@@ -461,7 +481,7 @@ test('ChatGPT rebind prefers the current tab over opening another ChatGPT page',
 test('a blank current tab is reused instead of opening another plugin or ChatGPT page', async () => {
   assert.equal(isBlankRebindTab('about:blank'), true)
   assert.equal(isBlankRebindTab('chrome://newtab/'), true)
-  assert.equal(isBlankRebindTab(''), true)
+  assert.equal(isBlankRebindTab(''), false)
   assert.equal(isBlankRebindTab('https://example.test/'), false)
   assert.equal(canAdoptTabForRebind({ id: 9, url: 'about:blank' }), true)
   assert.equal(chatgptTabForRebind(
