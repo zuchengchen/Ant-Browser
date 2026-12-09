@@ -4,6 +4,7 @@ import (
 	_ "embed"
 	"encoding/json"
 	"net/url"
+	"strings"
 )
 
 //go:embed mofa_oauth_account_chooser.js
@@ -12,12 +13,15 @@ var mofaOAuthAccountChooserScript string
 //go:embed mofa_oauth_login.js
 var mofaOAuthLoginScript string
 
+//go:embed mofa_oauth_totp.js
+var mofaOAuthTotpScript string
+
 type mofaOAuthAccountPages struct {
-	frameID, email, state string
-	observing             bool
-	committedAuth         bool
-	attempted             map[string]bool
-	manualLogin           bool
+	frameID, email, password, totpSecret, state string
+	observing                                   bool
+	committedAuth                               bool
+	attempted                                   map[string]bool
+	manualLogin                                 bool
 
 	address, loaderID, path string
 	phase                   string
@@ -66,19 +70,24 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	}
 	p.path = u.EscapedPath()
 	worldName := "ant-mofa-oauth-login"
-	switch p.path {
-	case "/log-in", "/log-in/password":
+	switch {
+	case p.path == "/log-in" || p.path == "/log-in/password":
 		p.phase = mofaOAuthLoginRequiredPhase
 		if p.manualLogin {
 			return p.phase, nil
 		}
-	case "/choose-an-account":
+	case p.path == "/choose-an-account":
 		worldName = "ant-mofa-oauth-chooser"
+	case p.totpSecret != "" && strings.HasPrefix(p.path, "/mfa-challenge"):
+		worldName = "ant-mofa-oauth-totp"
 	default:
 		return "", nil
 	}
 	if p.attempted[p.path] {
 		// A new document returning to the same form can be an authentication error.
+		if worldName == "ant-mofa-oauth-totp" {
+			p.phase = mofaOAuthVerificationRequiredPhase
+		}
 		return p.phase, nil
 	}
 	if p.attempted == nil {
@@ -109,13 +118,18 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		if msg.Error != nil || contextID <= 0 {
 			return p.handOffLogin(), nil
 		}
-		arguments, err := json.Marshal([]string{p.address, p.email})
-		if err != nil {
-			return "", err
-		}
+		args := []string{p.address, p.email, p.password}
 		script := mofaOAuthLoginScript
 		if p.path == "/choose-an-account" {
 			script = mofaOAuthAccountChooserScript
+			args = []string{p.address, p.email}
+		} else if strings.HasPrefix(p.path, "/mfa-challenge") {
+			script = mofaOAuthTotpScript
+			args = []string{p.address, p.totpSecret}
+		}
+		arguments, err := json.Marshal(args)
+		if err != nil {
+			return "", err
 		}
 		// Keep reading navigation and callback events while the page renders its form.
 		p.evaluation, err = send("Runtime.evaluate", map[string]any{
@@ -142,6 +156,13 @@ func (p *mofaOAuthAccountPages) handle(msg mofaOAuthCDPEvent, challenge bool, se
 		// Yield this document but allow the next verified login step to run.
 		if result["value"] == "manual" {
 			p.manualLogin = true
+		}
+		if strings.HasPrefix(p.path, "/mfa-challenge") {
+			if p.phase == mofaOAuthLoggingInPhase {
+				p.phase = mofaOAuthVerificationRequiredPhase
+				return p.phase, nil
+			}
+			return "", nil
 		}
 		return p.handOffLogin(), nil
 	}

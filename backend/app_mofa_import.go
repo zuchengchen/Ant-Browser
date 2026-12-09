@@ -143,6 +143,28 @@ func (a *App) claimMofaImportAccount(site, email string) (func(), error) {
 	}, nil
 }
 
+func (a *App) checkMofaImportEmail(profileID, expected, email string, sessionErr error) error {
+	if errors.Is(sessionErr, errMofaBrowserLoginRequired) {
+		synced, err := a.BrowserProfileHasLocalGPTCredential(profileID)
+		if err != nil {
+			return errors.New("无法核对此实例的 GPT 同步记录，请在 KeyPouch 检查后重试")
+		}
+		if !synced {
+			return errors.New("此实例未登录 ChatGPT，也没有已同步的 GPT 账号。请先从 KeyPouch 将账号同步到此实例。")
+		}
+	}
+	if sessionErr != nil {
+		return sessionErr
+	}
+	if mofaStockEmail(email) == "" {
+		return errors.New("未能核对本实例的 ChatGPT 邮箱")
+	}
+	if expected != "" && !strings.EqualFold(expected, email) {
+		return errors.New("本实例已登录的 ChatGPT 邮箱与实例名称不同，请核对后重试")
+	}
+	return nil
+}
+
 func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress func(string)) (mofaStockResult, error) {
 	ctx, source := job.ctx, job.toolbar
 	settings, err := a.readMofaImportSettings()
@@ -171,15 +193,9 @@ func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress f
 	if source != nil && source.socket != instance.socket {
 		return mofaStockResult{}, errMofaBrowser
 	}
-	email, err := instance.signedInEmail(ctx, profileDir)
-	if err != nil {
+	email, sessionErr := instance.signedInEmail(ctx, profileDir)
+	if err := a.checkMofaImportEmail(profileID, expected, email, sessionErr); err != nil {
 		return mofaStockResult{}, err
-	}
-	if mofaStockEmail(email) == "" {
-		return mofaStockResult{}, errors.New("未能核对本实例的 ChatGPT 邮箱")
-	}
-	if expected != "" && !strings.EqualFold(expected, email) {
-		return mofaStockResult{}, errors.New("本实例已登录的 ChatGPT 邮箱与实例名称不同，请核对后重试")
 	}
 	releaseAccount, err := a.claimMofaImportAccount(settings.Site, email)
 	if err != nil {
@@ -228,13 +244,13 @@ func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress f
 		progress("saving")
 		return client.addStockTargetGroup(ctx, email, result)
 	case "creation_required", "reauthorization_required":
-		return a.runMofaOAuth(job, &client, instance, email, result, checkOperation, progress)
+		return a.runMofaOAuth(job, &client, instance, profileID, email, result, checkOperation, progress)
 	default:
 		return mofaStockResult{}, errors.New("MOFA 未返回可处理的账号状态")
 	}
 }
 
-func (a *App) runMofaOAuth(job *mofaImportJob, client *mofaClient, instance mofaBrowser, email string, result mofaStockResult, checkOperation func() error, progress func(string)) (mofaStockResult, error) {
+func (a *App) runMofaOAuth(job *mofaImportJob, client *mofaClient, instance mofaBrowser, profileID, email string, result mofaStockResult, checkOperation func() error, progress func(string)) (mofaStockResult, error) {
 	ctx := job.ctx
 	proxyID, err := client.stockOAuthProxyID(ctx, email, result)
 	if err != nil {
@@ -252,7 +268,11 @@ func (a *App) runMofaOAuth(job *mofaImportJob, client *mofaClient, instance mofa
 		job.showAuthorization = show
 		a.mofaImportMu.Unlock()
 	}
-	code, state, err := instance.waitMofaOAuth(ctx, flow, email, setShowAuthorization, progress)
+	password, totpSecret := "", ""
+	if cred, credErr := a.readLocalGPTCredential(profileID); credErr == nil && cred != nil && strings.EqualFold(cred.Email, email) {
+		password, totpSecret = cred.Password, cred.TOTPSecret
+	}
+	code, state, err := instance.waitMofaOAuth(ctx, flow, email, password, totpSecret, setShowAuthorization, progress)
 	setShowAuthorization(nil)
 	if err != nil {
 		return mofaStockResult{}, err

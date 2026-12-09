@@ -224,7 +224,10 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 				if address == chooserURL {
 					script = mofaOAuthAccountChooserScript
 				}
-				wantExpression := "(" + script + `)(["` + address + `","` + email + `"])`
+				wantExpression := "(" + script + `)(["` + address + `","` + email + `",""])`
+				if address == chooserURL {
+					wantExpression = "(" + script + `)(["` + address + `","` + email + `"])`
+				}
 				if call.Params["contextId"] != float64(30+evaluations) || call.Params["expression"] != wantExpression {
 					t.Errorf("the script for %s did not receive the verified account and its isolated world", address)
 				}
@@ -302,7 +305,7 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 	var show func(context.Context) error
 	var phases []string
 	checkedTarget, waitingAfterLogin := false, false
-	code, state, err := browser.waitMofaOAuth(ctx, flow, email, func(activate func(context.Context) error) {
+	code, state, err := browser.waitMofaOAuth(ctx, flow, email, "", "", func(activate func(context.Context) error) {
 		show = activate
 	}, func(phase string) {
 		phases = append(phases, phase)

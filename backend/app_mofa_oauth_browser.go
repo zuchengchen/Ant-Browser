@@ -54,7 +54,7 @@ type mofaOAuthCDPEvent struct {
 	} `json:"params"`
 }
 
-func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, email string, opened func(show func(context.Context) error), progress func(string)) (code, state string, err error) {
+func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, email, password, totpSecret string, opened func(show func(context.Context) error), progress func(string)) (code, state string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	tab, closeTab, err := b.openBackgroundTab(ctx)
 	if err != nil {
@@ -119,7 +119,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 	if _, err := readResult(enable); err != nil {
 		return "", "", errMofaOAuthPage
 	}
-	accountPages := mofaOAuthAccountPages{frameID: frameID, email: mofaStockEmail(email), state: flow.State}
+	accountPages := mofaOAuthAccountPages{frameID: frameID, email: mofaStockEmail(email), password: password, totpSecret: totpSecret, state: flow.State}
 	if accountPages.email != "" || progress != nil {
 		observe, err := send("Page.enable", nil)
 		if err != nil {

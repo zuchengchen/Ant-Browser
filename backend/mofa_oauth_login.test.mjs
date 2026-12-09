@@ -72,7 +72,11 @@ function fixture(path = '/log-in') {
       return this.text ?? ''
     }
     set value(value) {
-      assert.notEqual(this.type, 'password')
+      if (this.type === 'password') {
+        this.storedPassword = value
+        this.onValue?.()
+        return
+      }
       this.text = value
       this.onValue?.()
     }
@@ -111,10 +115,10 @@ function fixture(path = '/log-in') {
   }
   Object.assign(page, {field, form, button, sendCode, providers, document, scope, submit, input, Element})
   let time = 100_000
-  page.run = (address = location.href) => runInNewContext(source, {
+  page.run = (address = location.href, secret = '') => runInNewContext(source, {
     URL, Event, InputEvent: Event, document, window, location, HTMLInputElement: Input, Date: {now: () => time},
     setTimeout(resolve, delay) { time += delay; page.onPause?.(); resolve() },
-  })([address, email])
+  })([address, email, secret])
   return page
 }
 
@@ -251,6 +255,18 @@ test('requires the owned main document and its same-origin, same-tab login POST'
     assert.equal(p.button.clicks, 0)
   }
   assert.equal(await fixture().run(origin + '/log-in?different-document'), 'manual')
+})
+
+test('submits a stored password without reading the field', async () => {
+  const p = fixture('/log-in/password')
+  p.scope.innerText = 'Enter your password\n' + email
+  p.button.value = 'password'
+  p.sendCode.innerText = 'Continue'
+  assert.equal(await p.run(undefined, ' stored-pass '), 'submitted')
+  assert.equal(p.field.storedPassword, ' stored-pass ')
+  assert.equal(p.passwordReads, 0)
+  assert.equal(p.button.clicks, 1)
+  assert.equal(p.sendCode.clicks, 0)
 })
 
 test('continues only with a browser-autofilled password and one identified account', async () => {

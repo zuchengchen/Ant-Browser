@@ -1,7 +1,8 @@
-async ([address, email]) => {
+async ([address, email, password]) => {
   const origin = 'https://auth.openai.com'
   const here = new URL(location.href)
   const passwordPage = here.pathname === '/log-in/password'
+  const storedPassword = typeof password === 'string' ? password : ''
   const onPage = () => window === window.top && location.href === address
   if (!onPage() || here.origin !== origin || here.username || here.password ||
       (here.pathname !== '/log-in' && !passwordPage) || globalThis.navigator?.userActivation?.hasBeenActive ||
@@ -76,7 +77,8 @@ async ([address, email]) => {
         !['button', 'submit', 'checkbox'].includes(input.type))) return 'manual'
     if (passwordPage) {
       if (field.autocomplete.split(/\s+/).includes('new-password')) return 'manual'
-      if (!passwordIdentity(form, inputs) || !field.matches(':autofill')) return null
+      if (!passwordIdentity(form, inputs)) return null
+      if (!storedPassword && !field.matches(':autofill')) return null
     } else if (field.name !== 'email' || (field.value && field.value.trim().toLowerCase() !== expected)) return 'manual'
     const buttons = Array.from(form.elements).filter(loginButton)
     if (!buttons.length) return null
@@ -125,7 +127,10 @@ async ([address, email]) => {
           const current = inspect()
           if (manual || !onPage() || needsUser() || current?.field !== field || current.form !== form || current.button !== button ||
               field.value.trim().toLowerCase() !== expected || !enabled(button) || !button.contains(centerElement(button)) || !form.checkValidity()) return 'manual'
-          return 'email_ready'
+          if (!storedPassword) return 'email_ready'
+          submittingForm = form
+          button.click()
+          return await afterSubmit()
         }
         if (!passwordPage && !field.value) {
           if (written) return 'manual'
@@ -133,6 +138,13 @@ async ([address, email]) => {
           submittingForm = form
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, email)
           field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertText', data: email}))
+          if (submitted || !onPage()) return await afterSubmit()
+          if (!manual && !needsUser() && inspect()?.field === field) field.dispatchEvent(new Event('change', {bubbles: true}))
+        } else if (passwordPage && storedPassword && !written) {
+          written = field
+          submittingForm = form
+          Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, storedPassword)
+          field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertReplacementText'}))
           if (submitted || !onPage()) return await afterSubmit()
           if (!manual && !needsUser() && inspect()?.field === field) field.dispatchEvent(new Event('change', {bubbles: true}))
         } else if (enabled(button) && form.checkValidity()) {

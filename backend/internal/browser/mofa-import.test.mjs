@@ -310,7 +310,7 @@ test('only an explicit click during this import can focus its authorization tab'
   assert.equal(labels['authorization-status'].textContent, '暂时无法切到授权页')
   assert.equal(button.disabled, false)
   await phase('login_required')
-  assert.match(labels.status.textContent, /继续登录同一账号.*在 OpenAI 密码页点击工具栏的「登录 GPT」/)
+  assert.match(labels.status.textContent, /用本机同步的 GPT 密码登录同一账号/)
   assert.equal(button.hidden, false)
   await phase('verification_required')
   assert.match(labels.status.textContent, /完成 OpenAI 安全验证/)
