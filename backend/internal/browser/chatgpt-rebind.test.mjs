@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.9.js')
-  assert.equal(manifest.version, '1.0.23')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.10.js')
+  assert.equal(manifest.version, '1.0.24')
   assert.ok(manifest.permissions.includes('offscreen'))
 })
 
@@ -36,6 +36,7 @@ test('logged-out rebind tries the original GPT email then Outlook if OpenAI trea
   assert.match(source, /登录尚未完成，正在再次通过「登录 GPT」登录/)
   assert.match(source, /登录验证码发到原邮箱，正在改用密码登录/)
   assert.match(source, /openPasswordLogin/)
+  assert.match(source, /switchVisibleInboxToPassword/)
   assert.deepEqual(loginEmailsForRebind({
     gptEmail: 'old@icloud.example.test',
     outlookEmail: 'new@outlook.example.test',
@@ -67,6 +68,48 @@ test('verification email target prefers Outlook inbox codes and original-account
     mailbox,
   ), 'outlook')
   assert.equal(verificationEmailTarget('Check your inbox', mailbox), '')
+})
+
+test('chatgpt.com inbox popup clicks Continue with password and can open the password page', () => {
+  const assigns = []
+  const clicks = []
+  const box = {
+    getBoundingClientRect: () => ({ width: 80, height: 32 }),
+    getAttribute: () => '',
+  }
+  const password = {
+    ...box, innerText: 'Continue\nwith password',
+    getAttribute: name => name === 'aria-label' ? 'Continue with password' : '',
+    click() { clicks.push('password') },
+  }
+  const dialog = {
+    ...box,
+    innerText: 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nCode\nOR\nContinue with password',
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  }
+  globalThis.location = {
+    pathname: '/',
+    href: 'https://chatgpt.com/',
+    origin: 'https://chatgpt.com',
+    assign(href) { assigns.push(href) },
+  }
+  globalThis.document = {
+    body: { innerText: dialog.innerText },
+    querySelector: sel => sel === '[role="dialog"]' ? dialog : sel.includes('input[type="password"]') ? null : null,
+    querySelectorAll: sel => sel.includes('input[type="password"]') ? [] : sel.includes('button') ? [password] : [],
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  assert.equal(pageCall('authPageKind'), 'email-code')
+  assert.equal(pageCall('continueAuthPassword'), 'continued')
+  assert.deepEqual(clicks, ['password'])
+  assert.equal(password.formNoValidate, true)
+  globalThis.document.querySelectorAll = sel => sel.includes('input[type="password"]') ? [] : sel.includes('button') ? [] : []
+  assert.equal(pageCall('openPasswordLogin'), 'navigated')
+  assert.equal(assigns[0], 'https://auth.openai.com/log-in/password')
+  delete globalThis.document
+  delete globalThis.location
+  delete globalThis.getComputedStyle
 })
 
 test('identity inbox pages switch to password login instead of the email-code Continue', () => {

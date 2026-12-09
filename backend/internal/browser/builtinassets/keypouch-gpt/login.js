@@ -291,7 +291,15 @@ function loginPage(request) {
   const guestChooser = chat && !settings && !profileMenu && (here.pathname.startsWith('/auth/login')
     || (authScope !== document && (request.openedLogin || hasChooserCopy))
     || (here.pathname === '/' && hasChooserCopy))
-  const text = chat ? '' : (document.querySelector('main') || document.body).innerText
+  const chatLoginSurface = chat && (
+    authScope !== document
+    || /^\/auth\/(?:login|login-or-create-account)\/?$/i.test(here.pathname)
+    || (request.openedLogin && !profileMenu)
+  )
+  const loginSurfaceText = !chat
+    ? (document.querySelector('main') || document.body).innerText
+    : (chatLoginSurface ? ((authScope !== document ? authScope : document.querySelector('main') || document.body)?.innerText || '') : '')
+  const text = chat ? '' : loginSurfaceText
   if (!chat && humanPrompt.test(text)) return 'challenge'
   const alerts = shown(authScope, '[role="alert"],[aria-live="assertive"],[data-error],.error-message')
   const invalidCredential = /^(?:(?:incorrect|invalid|wrong) (?:email(?: address)? (?:or|and) password|username or password|password|credentials)|(?:your |the )?password (?:is (?:incorrect|invalid|wrong)|isn['’]t correct)|(?:邮箱或密码|电子邮件或密码|账号或密码|密码)(?:不正确|错误|有误)|(?:電子郵件或密碼|密碼)(?:不正確|錯誤))[.!。！]?$/i
@@ -421,10 +429,10 @@ function loginPage(request) {
   const code = fields.find(codeField) || fields.find(digitSlot)
   const emailVerification = !chat && /^\/email-verification\/?$/.test(here.pathname)
   const signupCopy = /create your account|创建你的账户|创建您的账号|创建你的账号/i.test(text)
-  const inboxChallenge = /check your (?:email|inbox)|enter the verification code we just sent|验证码[已就]?发送|请查收(?:邮件|邮箱)/i.test(text)
-  const passwordOptionLabel = /^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|Password|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+  const inboxChallenge = /check your (?:email|inbox)|enter the verification code we just sent|验证码[已就]?发送|请查收(?:邮件|邮箱)/i.test(loginSurfaceText)
+  const passwordOptionLabel = /^(?:OR\s+)?(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|Password|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
   const resetPassword = /reset password|forgot(?: your)? password|忘记密码|忘記密碼|重设密码|重設密碼/i
-  const passwordOptions = !chat && request.offerPassword ? controls.filter(el => {
+  const passwordOptions = request.offerPassword && (!chat || chatLoginSurface) ? controls.filter(el => {
     if (!enabled(el) || el.type === 'reset') return false
     const captions = [
       el.getAttribute('aria-label'),
@@ -442,10 +450,10 @@ function loginPage(request) {
   } else if (emailVerification && signupCopy) {
     if (request.restartedLogin) return 'signup'
     stage = 'restartLogin'
-  } else if (!chat && password) {
-    const purposes = password.autocomplete.split(/\s+/)
+  } else if (password && (!chat || chatLoginSurface)) {
+    const purposes = (password.autocomplete || '').split(/\s+/)
     const sharedEntry = /^\/log-in-or-create-account\/?$/.test(here.pathname) && purposes.includes('current-password')
-    if (!/^(?:\/u)?\/(?:log-?in|sign-?in)(?:\/|$)/i.test(here.pathname) && here.pathname !== '/password' && !sharedEntry) return 'unknown'
+    if (!chat && !/^(?:\/u)?\/(?:log-?in|sign-?in)(?:\/|$)/i.test(here.pathname) && here.pathname !== '/password' && !sharedEntry) return 'unknown'
     if (purposes.includes('new-password') || fields.filter(el => el.type === 'password').length !== 1) return 'unknown'
     stage = 'password'
     field = password
@@ -460,7 +468,7 @@ function loginPage(request) {
         guard.passwordOptionDeadline ??= Date.now() + 20_000
         if (Date.now() < guard.passwordOptionDeadline) return 'waiting'
       }
-      if (inboxChallenge && here.origin === 'https://auth.openai.com') stage = 'openPasswordLogin'
+      if (inboxChallenge && (here.origin === 'https://auth.openai.com' || chat)) stage = 'openPasswordLogin'
       else return 'emailCode'
     } else {
       return 'emailCode'
@@ -692,6 +700,7 @@ function loginPage(request) {
   if (!enabled(button)) return 'waiting'
   if (form) {
     // A password choice can be a separate action inside the email-code form.
+    if (stage === 'usePassword') button.formNoValidate = true
     const validate = stage !== 'usePassword' || button.type === 'submit' && !button.formNoValidate && !form.noValidate
     if (validate && !form.checkValidity()) return 'unknown'
   }

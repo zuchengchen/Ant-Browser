@@ -808,6 +808,7 @@ test('the password option can bypass an empty email-code form through its own na
   for (const control of [
     { type: 'button', innerText: 'Continue\nwith password' },
     { type: 'submit', name: 'intent', value: 'password', 'aria-label': 'Continue with password', formNoValidate: true },
+    { type: 'submit', innerText: 'Continue with password' },
   ]) {
     const { form, field } = b.navigate({ kind: 'totp', url: verificationURL, text: 'Check your inbox for the code' })
     field.required = true
@@ -821,8 +822,42 @@ test('the password option can bypass an empty email-code form through its own na
     assert.equal((await b.run()).verdict, 'success')
     assert.equal(selections, 1)
   }
-  assert.deepEqual(b.clicks.map(click => click.kind), ['password', 'password'])
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password', 'password', 'password'])
   assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
+})
+
+test('chatgpt.com inbox popup chooses Continue with password then submits the password', async t => {
+  const inboxCopy = 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nCode\nOR'
+  const b = browser(t, { url: 'https://chatgpt.com/' })
+  const dialog = b.page.main.append('div', { role: 'dialog', innerText: inboxCopy })
+  const form = dialog.append('form', { action: 'https://chatgpt.com/', method: 'post' })
+  const field = form.append('input', { type: 'text', name: 'code', autocomplete: 'one-time-code' })
+  field.required = true
+  form.checkValidity = () => false
+  form.append('button', { type: 'submit', innerText: 'Continue' })
+  let selected = 0
+  form.append('button', { type: 'submit', innerText: 'Continue with password' }).onClick = () => {
+    selected++
+    assert.equal(field.value, '')
+    b.navigate({ kind: 'password', text: email, next: verified })
+  }
+  assert.equal((await b.run()).status, 'success')
+  assert.equal(selected, 1)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
+  assert.ok(!b.calls.some(call => call.url === 'https://chatgpt.com/' && call.value !== undefined))
+})
+
+test('chatgpt.com inbox popup without a password control opens the password login page', async t => {
+  const b = browser(t, { url: 'https://chatgpt.com/' })
+  const dialog = b.page.main.append('div', {
+    role: 'dialog',
+    innerText: 'Check your inbox\nEnter the verification code we just sent to postal50.showman+a@icloud.com\nCode\nCode\nOR',
+  })
+  dialog.append('input', { type: 'text', name: 'code', autocomplete: 'one-time-code' })
+  dialog.append('button', { type: 'submit', innerText: 'Continue' })
+  assert.equal((await b.run()).status, 'success')
+  assert.ok(b.urls.some(url => url.startsWith(auth + '/log-in/password')))
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
 })
 
 test('email verification waits for a unique password choice and leaves other controls alone', async t => {

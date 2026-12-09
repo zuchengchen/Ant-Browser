@@ -252,11 +252,13 @@ export function pageCall(action, arg) {
       const text = document.body?.innerText || ''
       if (/oops|unknown error/i.test(text) && /try again/i.test(text)) return 'error'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
+      const box = dialog()
+      const surface = (box && visible(box) ? box.innerText : text) || ''
       const inbox = /^\/email-verification(?:\/|$)/.test(location.pathname)
-        || /check your (?:email|inbox)|enter the verification code we just sent/i.test(text)
-      if (inbox && !/authenticator (?:app|code)|authentication app|身份验证器|身份驗證器/i.test(text)) return 'email-code'
+        || /check your (?:email|inbox)|enter the verification code we just sent/i.test(surface)
+      if (inbox && !/authenticator (?:app|code)|authentication app|身份验证器|身份驗證器/i.test(surface)) return 'email-code'
       if (document.querySelector('input[name="code"], input[name="verification_code"], input[autocomplete="one-time-code"]')) return 'totp'
-      if (/mfa-challenge|authenticator app/i.test(location.href + '\n' + text)) return 'totp-wait'
+      if (/mfa-challenge|authenticator app/i.test(location.href + '\n' + surface)) return 'totp-wait'
       return 'other'
     },
     clickTryAgain: () => clickNamed(/^Try again$/i),
@@ -264,14 +266,21 @@ export function pageCall(action, arg) {
     continueAuthPassword: () => {
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
       const resetPassword = /reset password|forgot(?: your)? password|忘记密码|忘記密碼|重设密码|重設密碼/i
-      const passwordChoice = /^(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|Password|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+      const passwordChoice = /^(?:OR\s+)?(?:Use (?:a |your )?password(?: instead)?|(?:Continue|Log in|Sign in) with (?:a |your )?password(?: instead)?|Password|使用密码(?:登录)?|改用密码|使用密碼(?:登入)?|密码登录)$/i
+      const captionsOf = el => [
+        el.getAttribute?.('aria-label'),
+        el.matches?.('input[type="submit"]') ? el.value : el.innerText,
+        el.value,
+        labelOf(el),
+      ].map(value => String(value || '').trim().replace(/\s+/g, ' ')).filter(Boolean)
       const choice = buttons().find(el => {
-        const caption = labelOf(el).replace(/\s+/g, ' ')
-        if (resetPassword.test(caption)) return false
+        const captions = captionsOf(el)
+        if (captions.some(caption => resetPassword.test(caption))) return false
         if ((el.name === 'intent' || el.name === '__intent__') && String(el.value || '').toLowerCase() === 'password') return true
-        return passwordChoice.test(caption) || passwordChoice.test((el.getAttribute('aria-label') || '').replace(/\s+/g, ' '))
+        return captions.some(caption => passwordChoice.test(caption))
       })
       if (choice) {
+        choice.formNoValidate = true
         choice.click()
         return 'continued'
       }
@@ -281,10 +290,12 @@ export function pageCall(action, arg) {
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
       const switched = actions.continueAuthPassword()
       if (switched !== 'missing') return switched
-      if (location.origin !== 'https://auth.openai.com') return 'missing'
-      const next = new URL('/log-in/password', location.origin)
-      const authPage = new URL(location.href).searchParams.get('auth_page')
-      if (authPage && /^[\w.-]{1,200}$/.test(authPage)) next.searchParams.set('auth_page', authPage)
+      if (location.origin !== 'https://auth.openai.com' && location.origin !== 'https://chatgpt.com') return 'missing'
+      const next = new URL('/log-in/password', 'https://auth.openai.com')
+      try {
+        const authPage = new URL(location.href).searchParams.get('auth_page')
+        if (authPage && /^[\w.-]{1,200}$/.test(authPage)) next.searchParams.set('auth_page', authPage)
+      } catch { /* keep the password page without auth_page */ }
       location.assign(next.href)
       return 'navigated'
     },

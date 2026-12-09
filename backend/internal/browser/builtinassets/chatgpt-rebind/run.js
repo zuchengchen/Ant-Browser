@@ -277,7 +277,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourc
   account = null
   for (let attempt = 0; attempt < 2 && !account?.matches; attempt++) {
     if (attempt) say('relogin', '登录尚未完成，正在再次通过「登录 GPT」登录。')
-    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin', sourceTabId)
+    chatTab = await loginWithGPT(chatTab, mailbox.outlookEmail, windowId, say, 'relogin', sourceTabId, mailbox)
     chatTab = await openOrReuse(windowId, accountURL, chatTab, sourceTabId)
     await waitLoaded(chatTab)
     if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true) continue
@@ -373,7 +373,7 @@ async function ensureChatGPTLogin(windowId, mailbox, say, sourceTabId) {
     let lastError
     for (let i = 0; i < emails.length; i++) {
       try {
-        chatTab = await loginWithGPT(chatTab, emails[i], windowId, say, 'login', sourceTabId)
+        chatTab = await loginWithGPT(chatTab, emails[i], windowId, say, 'login', sourceTabId, mailbox)
         lastError = null
         break
       } catch (error) {
@@ -486,7 +486,20 @@ async function loginGPTPickerOpen(windowId) {
   })
 }
 
-async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceTabId) {
+async function switchVisibleInboxToPassword(mailbox) {
+  for (const tab of await chrome.tabs.query({})) {
+    const href = tab.url || tab.pendingUrl || ''
+    if (!tab.id || !/^https:\/\/(?:chatgpt\.com|auth\.openai\.com)\//i.test(href)) continue
+    if (/^https:\/\/chatgpt\.com\/auth\/logout/i.test(href)) continue
+    try {
+      const kind = await exec(tab.id, 'authPageKind')
+      if (kind === 'email-code') await exec(tab.id, 'openPasswordLogin')
+      else if (kind === 'password' && mailbox?.gptPassword) await exec(tab.id, 'submitAuthPassword', mailbox.gptPassword)
+    } catch { /* tab navigated or script world not ready */ }
+  }
+}
+
+async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceTabId, mailbox) {
   const existing = await findLoggedInTab(email)
   if (existing) return existing
   const session = await findLoggedInTab()
@@ -597,7 +610,7 @@ async function submitEmailChangeAuth(tabId, mailbox) {
       continue
     }
     const kind = await exec(tabId, 'authPageKind').catch(() => 'other')
-    if (url.startsWith('https://chatgpt.com/') && kind !== 'email-code' && kind !== 'password') return true
+    if (url.startsWith('https://chatgpt.com/') && !['email-code', 'password', 'totp', 'totp-wait', 'error'].includes(kind)) return true
     if (kind === 'error') {
       passwordSent = false
       await exec(tabId, 'clickTryAgain').catch(() => {})
