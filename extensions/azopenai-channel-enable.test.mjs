@@ -48,6 +48,7 @@ async function runFixture(functionSource, pageUrl, mobile) {
   const autoInfo = { status_reason: '认证失败 (private-account@example.invalid) sk-fixture-only', status_time: 1796544000 };
   const clicks = [];
   const queries = [];
+  const openedStatuses = [];
   let discardUpdate = false;
   let asyncUpdate = false;
   let duplicateId = false;
@@ -105,14 +106,24 @@ async function runFixture(functionSource, pageUrl, mobile) {
     const request = new XMLHttpRequest();
     const endpoint = '/api/third-party/channel';
     const suffix = '?p=' + page + '&page_size=2';
-    const requestURL = keyword
+    const requestURL = (keyword
       ? endpoint + '/search' + suffix + '&keyword=' + encodeURIComponent(outcome === 'wrong-keyword' ? '99' : keyword)
-      : endpoint + '/' + suffix;
+      : endpoint + '/' + suffix) + '&status=enabled';
     request.open('GET', requestURL);
+    openedStatuses.push(new URL(request.responseURL, location.href).searchParams.get('status'));
     setTimeout(() => {
       const id = Number(keyword);
-      const ids = !keyword ? [[41, 42], [43, 44]][page - 1] || []
+      const statusFilter = new URL(request.responseURL, location.href).searchParams.get('status');
+      let ids = !keyword ? [[41, 42], [43, 44]][page - 1] || []
         : stored.has(id) ? [41, id, ...(duplicateId ? [id] : [])] : [41];
+      const allowed = value => {
+        const status = stored.get(value);
+        if (statusFilter === 'enabled' || statusFilter === '1') return status === 1;
+        if (statusFilter === 'disabled' || statusFilter === '2') return status === 2;
+        if (statusFilter === 'auto_disabled' || statusFilter === '3') return status === 3;
+        return true;
+      };
+      ids = ids.filter(allowed);
       const items = ids.map(id => ({ id, status: stored.get(id), other_info: mobile ? autoInfo : JSON.stringify(autoInfo) }));
       if (outcome === 'interrupted') input.value = 'user edit';
       if (outcome === 'redirect') request.responseURL = location.origin + endpoint + '/search?p=1&keyword=88';
@@ -182,7 +193,7 @@ async function runFixture(functionSource, pageUrl, mobile) {
   const interrupted = await operate(['42', '43'], true);
   const preservedEdit = input.value;
   document.querySelector('output').textContent = JSON.stringify({
-    activated, restored, lookups, alreadyEnabled, alreadyEnabledLookups, locked, ambiguous, delayed, unconfirmed, clicks,
+    activated, restored, lookups, openedStatuses, alreadyEnabled, alreadyEnabledLookups, locked, ambiguous, delayed, unconfirmed, clicks,
     automatic, afterEnable, afterEnabledRead, pairDuration, laterReview, reviewClicks,
     failedQueries, stale, clean: XMLHttpRequest.prototype.open === nativeOpen,
     summary, summaryQueries, summaryLists, failedSummary, interrupted, preservedEdit,
@@ -207,6 +218,7 @@ for (const mobile of [false, true]) test(`verifies exact ID after delayed update
   t.after(() => { delete globalThis.chrome; });
   await enableChannel(5, 42);
   const page = `<meta charset="utf-8"><div class="console-channel-workspace">
+    <div role="dialog" class="semi-popover-wrapper" style="position:fixed;inset:0">全部 已启用 已禁用 自动禁用</div>
     <form><input id="searchKeyword"><button type="button">${mobile ? 'Query' : '查询'}</button></form><table>
     <thead><tr><th>名称</th><th>ID</th><th>状态</th><th>操作</th></tr></thead><tbody></tbody>
     </table><article></article><ul><li role="button" aria-label="Next" class="semi-page-next">Next</li></ul></div><output></output>
@@ -242,6 +254,8 @@ for (const mobile of [false, true]) test(`verifies exact ID after delayed update
   assert.equal(result.clean, true);
   assert.deepEqual(result.clicks, [42, 42, 42, 46]);
   assert.deepEqual(result.lookups, ['42', '42', 'original']);
+  assert.deepEqual(result.openedStatuses.slice(0, 2), ['all', 'all']);
+  assert.equal(result.openedStatuses[2], 'enabled');
   assert.deepEqual(result.alreadyEnabledLookups, ['43', 'original']);
   assert.equal(result.restored, 'original');
   assert.deepEqual(Object.keys(result.summary).sort(), ['42', '43', '44', '99', '9999']);

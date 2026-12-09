@@ -10,7 +10,8 @@ async function operateOnPage(ids, audit = false) {
   const workspace = document.querySelector('.console-channel-workspace');
   const visible = node => !!node?.getClientRects().length && getComputedStyle(node).visibility !== 'hidden';
   const text = node => node?.textContent.trim() || '';
-  const openDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(visible);
+  const openDialog = () => [...document.querySelectorAll('[role="dialog"]')].some(node =>
+    visible(node) && node.closest('.semi-sidesheet, .semi-modal'));
   const usable = button => visible(button) && !button.matches(':disabled, [aria-disabled="true"]');
   const buttons = (node, labels) => [...node.querySelectorAll('button')]
     .filter(button => visible(button) && labels.includes(text(button)));
@@ -92,6 +93,23 @@ async function operateOnPage(ids, audit = false) {
     } catch { return null; }
   }
 
+  // The channel page keeps 状态筛选, often 已启用. New channels are created disabled, so
+  // the form GET would return an empty list and the enable button would never appear.
+  function withAllStatuses(url) {
+    try {
+      const source = String(url);
+      const target = new URL(source, location.href);
+      if (target.origin !== location.origin) return url;
+      const path = target.pathname.replace(/\/$/, '');
+      if (path !== '/api/third-party/channel' && path !== '/api/third-party/channel/search') return url;
+      if (target.searchParams.get('status') !== 'all') target.searchParams.set('status', 'all');
+      const relative = target.pathname + target.search + target.hash;
+      return /^[a-zA-Z][a-zA-Z+\-.]*:/.test(source) ? target.href : relative;
+    } catch {
+      return url;
+    }
+  }
+
   function readSearch(start, keyword, page, requested) {
     return new Promise(resolve => {
       const prototype = XMLHttpRequest.prototype;
@@ -128,6 +146,13 @@ async function operateOnPage(ids, audit = false) {
         } catch { finish(null); }
       }
       function onOpen(method, url) {
+        if (watching && String(method).toUpperCase() === 'GET') {
+          const rewritten = withAllStatuses(url);
+          if (rewritten !== url) {
+            arguments[1] = rewritten;
+            url = rewritten;
+          }
+        }
         const result = originalOpen.apply(this, arguments);
         if (watching && String(method).toUpperCase() === 'GET' && queryURL(url, keyword, page)) {
           request = this;
