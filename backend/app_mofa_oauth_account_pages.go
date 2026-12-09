@@ -74,7 +74,7 @@ func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(str
 	switch {
 	case p.path == "/log-in" || p.path == "/log-in/password":
 		p.phase = mofaOAuthLoginRequiredPhase
-		if p.manualLogin {
+		if p.manualLogin && !(p.path == "/log-in/password" && p.password != "") {
 			return p.phase, nil
 		}
 	case p.path == "/choose-an-account":

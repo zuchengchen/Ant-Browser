@@ -269,6 +269,22 @@ test('submits a stored password without reading the field', async () => {
   assert.equal(p.sendCode.clicks, 0)
 })
 
+test('a password visibility control over the field still submits a stored password', async () => {
+  const p = fixture('/log-in/password')
+  p.scope.innerText = 'Enter your password\n' + email + '\nprivacy@openai.com'
+  p.button.value = 'password'
+  p.button.innerText = 'Continue\n'
+  p.sendCode.innerText = 'Continue'
+  p.overlay = new p.Element({tagName: 'BUTTON', parentElement: p.form})
+  p.button.disabled = true
+  p.field.onEvent = () => { p.button.disabled = false }
+  assert.equal(await p.run(undefined, ' stored-pass '), 'submitted')
+  assert.equal(p.field.storedPassword, ' stored-pass ')
+  assert.equal(p.passwordReads, 0)
+  assert.equal(p.button.clicks, 1)
+  assert.equal(p.sendCode.clicks, 0)
+})
+
 test('continues only with a browser-autofilled password and one identified account', async () => {
   for (const [identity, autofilled] of [['label', true], ['label', false], ['text', true]]) {
     const p = fixture('/log-in/password')

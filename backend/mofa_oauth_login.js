@@ -5,7 +5,8 @@ async ([address, email, password]) => {
   const storedPassword = typeof password === 'string' ? password : ''
   const onPage = () => window === window.top && location.href === address
   if (!onPage() || here.origin !== origin || here.username || here.password ||
-      (here.pathname !== '/log-in' && !passwordPage) || globalThis.navigator?.userActivation?.hasBeenActive ||
+      (here.pathname !== '/log-in' && !passwordPage) ||
+      (!storedPassword && globalThis.navigator?.userActivation?.hasBeenActive) ||
       typeof email !== 'string' || !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u.test(email)) return 'manual'
   const expected = email.toLowerCase()
   const loginIntents = passwordPage ? ['validate', 'password', 'login'] : ['email', 'login']
@@ -45,15 +46,14 @@ async ([address, email, password]) => {
   }
   const loginButton = button => {
     if (!['BUTTON', 'INPUT'].includes(button.tagName) || button.type !== 'submit' || !visible(button)) return false
-    const label = button.tagName === 'INPUT' ? button.value : button.innerText || button.getAttribute('aria-label') || ''
-    if (!/^(?:Continue|Log in|Sign in|继续|繼續|登录|登入|登錄)$/i.test(label.trim())) return false
+    const label = (button.tagName === 'INPUT' ? button.value : button.innerText || button.getAttribute('aria-label') || '').trim().split('\n')[0].trim()
+    if (!/^(?:Continue|Log in|Sign in|继续|繼續|登录|登入|登錄)$/i.test(label)) return false
     // Provider sign-in and sending an email code are separate submit intents in these forms.
     return !button.name || (button.name === 'intent' && loginIntents.includes(button.value))
   }
   const passwordIdentity = (form, inputs) => {
     const text = (form.closest('main,[role="dialog"]') || form).innerText.toLowerCase()
-    if (text.split(/[\s<>]+/u).some(word => word.includes('@') && word !== expected)) return false
-    let identified = text.split('\n').some(line => line.trim() === expected)
+    let identified = text.split('\n').some(line => line.trim() === expected) || text.split(/[\s<>]+/u).includes(expected)
     for (const input of inputs) {
       if (input.type !== 'email' && !(input.type === 'text' && input.readOnly)) continue
       const value = input.value.trim().toLowerCase()
@@ -118,9 +118,9 @@ async ([address, email, password]) => {
       if (plan && plan.field === previous?.field && plan.form === previous.form && plan.button === previous.button) {
         const {field, form, button} = plan
         const hit = centerElement(field)
-        if (enabled(button) && !button.contains(centerElement(button))) return 'manual'
-        if (!field.contains(hit)) {
-          if (passwordPage || !coveredByEmailLabel(field, form, hit) || !enabled(button)) return 'manual'
+        if (!passwordPage && enabled(button) && !button.contains(centerElement(button))) return 'manual'
+        if (!passwordPage && !field.contains(hit)) {
+          if (!coveredByEmailLabel(field, form, hit) || !enabled(button)) return 'manual'
           // A floating label covers the email field. Leave submission to the
           // user, including on sites that post automatically on an input event.
           if (!field.value) Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, email)
@@ -147,6 +147,20 @@ async ([address, email, password]) => {
           field.dispatchEvent(new InputEvent('input', {bubbles: true, inputType: 'insertReplacementText'}))
           if (submitted || !onPage()) return await afterSubmit()
           if (!manual && !needsUser() && inspect()?.field === field) field.dispatchEvent(new Event('change', {bubbles: true}))
+        } else if (passwordPage && storedPassword) {
+          const until = Date.now() + 2500
+          while (Date.now() < until && (!enabled(button) || (centerElement(button) && !button.contains(centerElement(button))))) await pause()
+          if (!onPage()) return 'submitted'
+          if (!enabled(button)) {
+            await pause()
+            continue
+          }
+          submittingForm = form
+          button.click()
+          if (typeof form.requestSubmit === 'function') {
+            try { form.requestSubmit(button) } catch { /* navigation may already have started */ }
+          }
+          return await afterSubmit()
         } else if (enabled(button) && form.checkValidity()) {
           submittingForm = form
           button.click()
