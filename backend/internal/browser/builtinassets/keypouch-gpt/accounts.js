@@ -6,7 +6,6 @@ import { localKey, localVault, requestedGPTLogin } from './local.js'
 
 const el = id => document.getElementById(id)
 const search = el('query')
-const requestPage = globalThis.location?.hash === '#keypouch-login'
 let site = ''
 let offset = 0
 let searchTimer
@@ -18,6 +17,21 @@ let useWebSession = false
 let pairingVault
 let requestUsed = false
 let recordRevision = 0
+
+function isRequestPage() {
+  const loc = globalThis.location
+  if (!loc) return false
+  if (loc.hash === '#keypouch-login') return true
+  if (typeof loc.search === 'string' && new URLSearchParams(loc.search).has('keypouch-login')) return true
+  const href = loc.href
+  if (typeof href !== 'string' || href === '') return false
+  try {
+    const url = new URL(href, 'chrome-extension://fixture/accounts.html')
+    return url.searchParams.has('keypouch-login') || url.hash === '#keypouch-login'
+  } catch {
+    return false
+  }
+}
 
 function showSection(section, message = '', isError = false) {
   for (const name of ['connect', 'pairing', 'bound', 'picker', 'login']) el(name).hidden = name !== section
@@ -64,7 +78,7 @@ function newRead() {
 }
 
 async function connect(fromToolbar = false) {
-  if (login || requestPage) return
+  if (login || isRequestPage()) return
   const signal = newRead()
   el('accounts').replaceChildren()
   el('bound-account').replaceChildren()
@@ -190,7 +204,7 @@ async function list(start) {
 // The desktop invokes this only in a fresh, verified extension tab. A reload
 // or ordinary toolbar click cannot recover the account for a previous request.
 export function startRequestedLogin(ticket, entry) {
-  if (!requestPage || requestUsed || login) return false
+  if (!isRequestPage() || requestUsed || login) return false
   const { record, vault } = requestedGPTLogin(ticket, entry)
   requestUsed = true
   el('site').textContent = record.site
@@ -240,7 +254,7 @@ async function clearLoginEmailOverride() {
 
 async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
   if (login) return
-  const local = requestPage || vault === localVault
+  const local = isRequestPage() || vault === localVault
   newRead()
   login = new AbortController()
   const signal = login.signal
@@ -287,7 +301,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         return { value: code, expires }
       } : undefined
       const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, {
-        useAccountSwitcher: requestPage,
+        useAccountSwitcher: isRequestPage(),
         reauthenticateSameAccount,
         onRedirectStalled: waitForRedirectRetry,
       })
@@ -311,14 +325,14 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
     })
   } catch (error) {
     if (!signal.aborted) {
-      if (error instanceof VaultError && requestPage) showSection('login', error.message, true)
+      if (error instanceof VaultError && isRequestPage()) showSection('login', error.message, true)
       else if (error instanceof VaultError) reportReadError(error)
       else showSection('login', '无法完成登录。请检查实例中的 ChatGPT 标签页后重试。', true)
     }
   } finally {
     login = undefined
     el('cancel').hidden = true
-    el('choose-again').hidden = requestPage
+    el('choose-again').hidden = isRequestPage()
   }
 }
 
@@ -334,7 +348,7 @@ async function ownedPasswordTab(target, passwordOnly) {
 
 // Only this extension's one-use toolbar permit can select an existing password document.
 async function startPasswordPageLogin(target) {
-  if (requestPage || login) return
+  if (isRequestPage() || login) return
   newRead()
   const controller = new AbortController()
   login = controller
@@ -471,12 +485,12 @@ async function handleToolbarClick(expectedTabId) {
 }
 
 chrome.runtime.onMessage.addListener((message, sender) => {
-  if (!requestPage && message?.type === 'toolbar-click' && sender.id === chrome.runtime.id && !sender.tab) {
+  if (!isRequestPage() && message?.type === 'toolbar-click' && sender.id === chrome.runtime.id && !sender.tab) {
     void handleToolbarClick(message.tabId)
   }
 })
 chrome.storage.onChanged.addListener((changes, area) => {
-  if (requestPage || area !== 'session' || !Object.hasOwn(changes, localKey)) return
+  if (isRequestPage() || area !== 'session' || !Object.hasOwn(changes, localKey)) return
   recordRevision++
   if (login) {
     login.abort()
@@ -485,5 +499,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
     void connect()
   }
 })
-if (requestPage) showSection(null, '请从 KeyPouch 发起登录请求。')
+if (isRequestPage()) showSection(null, '请从 KeyPouch 发起登录请求。')
 else void handleToolbarClick()

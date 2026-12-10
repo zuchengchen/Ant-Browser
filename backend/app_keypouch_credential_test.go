@@ -192,7 +192,16 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 							}
 							result["result"] = map[string]any{"value": filepath.Join(dir, "Default")}
 						} else {
-							if !strings.Contains(expr, page) || !strings.Contains(expr, extID) {
+							if !strings.Contains(expr, extID) {
+								t.Error("expected the handoff document to match the verified extension")
+								return
+							}
+							if tc.launch {
+								if !strings.Contains(expr, "accounts.html") {
+									t.Error("expected the request tab to wait for the login page")
+									return
+								}
+							} else if !strings.Contains(expr, page) {
 								t.Error("expected the handoff document to match the verified extension")
 								return
 							}

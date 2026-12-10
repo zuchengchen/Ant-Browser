@@ -73,6 +73,26 @@ func logManagedLaunchArgOverrides(log *logger.Logger, profileId string, source s
 	)
 }
 
+func appendChromeDisableFeatureFlag(args []string, feature string) []string {
+	if feature == "" {
+		return args
+	}
+	for i, arg := range args {
+		rest, ok := strings.CutPrefix(arg, "--disable-features=")
+		if !ok {
+			continue
+		}
+		for _, item := range strings.Split(rest, ",") {
+			if item == feature {
+				return args
+			}
+		}
+		args[i] = arg + "," + feature
+		return args
+	}
+	return append(args, "--disable-features="+feature)
+}
+
 func appendUniqueString(items []string, value string) []string {
 	for _, item := range items {
 		if strings.EqualFold(item, value) {

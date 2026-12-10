@@ -453,6 +453,7 @@ func buildBrowserLaunchArgs(userDataDir string, debugPort int, effectiveProxy st
 		fmt.Sprintf("--user-data-dir=%s", userDataDir),
 		fmt.Sprintf("--remote-debugging-port=%d", debugPort),
 		"--disable-session-crashed-bubble",
+		"--enable-unsafe-extension-debugging",
 	}
 	if restoreLastSession {
 		args = append(args, "--restore-last-session")
@@ -470,5 +471,6 @@ func buildBrowserLaunchArgs(userDataDir string, debugPort int, effectiveProxy st
 	args = append(args, normalizeNonEmptyStrings(fingerprintLaunchArgs)...)
 	args = append(args, sanitizedProfileLaunchArgs...)
 	args = append(args, sanitizedExtraLaunchArgs...)
+	args = appendChromeDisableFeatureFlag(args, "DisableLoadExtensionCommandLineSwitch")
 	return browser.BuildLaunchArgs(browserPasswordAutosaveLaunchArgs(args), launchTargets)
 }

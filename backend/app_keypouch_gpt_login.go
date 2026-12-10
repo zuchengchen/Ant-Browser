@@ -83,6 +83,11 @@ func (a *App) keyPouchGPTLoginTargetAvailable(id string) bool {
 	return err == nil && saved != nil && saved.DeletedAt == ""
 }
 
+const (
+	gptLoginDebugWait    = 20 * time.Second
+	gptLoginStartTimeout = 45 * time.Second
+)
+
 func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, ticket string, credential localGPTCredential) error {
 	m := a.browserMgr
 	m.Mutex.Lock()
@@ -94,11 +99,20 @@ func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, ticket string, cred
 	port := p.DebugPort
 	profileDir := m.ResolveUserDataDir(p)
 	m.Mutex.Unlock()
+	if snapshot, _ := a.waitForBrowserDebugReady(id, port, gptLoginDebugWait); snapshot == nil || !snapshot.DebugReady || snapshot.DebugPort != port {
+		return errGPTCredentialTarget
+	}
 	extDir := a.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory))
 	if err := browser.VerifyKeyPouchGPTFiles(extDir); err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	if warning := a.ensureProfileExtensionsLoaded(id, port, []string{extDir}); warning != "" {
+		logger.New("KeyPouch").Warn("目标实例补加载「登录 GPT」扩展未完成",
+			logger.F("profile_id", id),
+			logger.F("warning", warning),
+		)
+	}
+	ctx, cancel := context.WithTimeout(ctx, gptLoginStartTimeout)
 	defer cancel()
 	return launchGPTSession(ctx, port, profileDir, extDir, ticket, credential)
 }

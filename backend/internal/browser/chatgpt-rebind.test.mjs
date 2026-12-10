@@ -68,6 +68,7 @@ test('login assist leaves password and totp to 登录 GPT while its picker is op
 test('login GPT picker pages are the accounts tab, not ChatGPT itself', () => {
   assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html'), true)
   assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html#keypouch-login'), true)
+  assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html?keypouch-login=1'), true)
   assert.equal(isLoginGPTPickerURL('https://chatgpt.com/'), false)
   assert.equal(isLoginGPTPickerURL('https://chatgpt.com/settings/account'), false)
 })

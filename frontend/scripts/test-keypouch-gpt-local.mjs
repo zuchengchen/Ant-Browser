@@ -262,7 +262,9 @@ async function picker(t, options = {}) {
     } },
   })
   replaceGlobal(t, 'document', { getElementById: element, createElement: uiElement, addEventListener() {} })
-  replaceGlobal(t, 'location', { hash: options.requestPage ? '#keypouch-login' : '' })
+  replaceGlobal(t, 'location', options.requestPageSearch
+    ? { hash: '', search: options.requestPageSearch, href: 'chrome-extension://fixture/accounts.html' + options.requestPageSearch }
+    : { hash: options.requestPage ? '#keypouch-login' : '', search: '', href: options.requestPage ? 'chrome-extension://fixture/accounts.html#keypouch-login' : 'chrome-extension://fixture/accounts.html' })
   replaceGlobal(t, 'window', { addEventListener() {} })
   replaceGlobal(t, 'navigator', { locks: { request: (_name, _options, task) => task({}) } })
   replaceGlobal(t, 'fetch', async url => {
@@ -317,6 +319,18 @@ test('only an explicit trusted click on the locally bound account opens a fresh 
   assert.equal(state.targets[0].url, 'https://chatgpt.com/')
   assert(state.injections.some(action => action.reauthenticateSameAccount === true))
   assert.deepEqual(state.tabUpdates, [])
+})
+
+test('a desktop request still starts when the request marker is a query string or appears after the picker module loads', async t => {
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
+  const late = await picker(t, { entry: source })
+  assert.equal(late.accounts.startRequestedLogin(ticket, entry), false)
+  globalThis.location.hash = '#keypouch-login'
+  assert.equal(await late.accounts.startRequestedLogin(ticket, entry), true)
+  const queried = await picker(t, { entry: source, requestPageSearch: '?keypouch-login=1' })
+  assert.equal(await queried.accounts.startRequestedLogin(ticket, entry), true)
+  assert.equal(queried.state.targets.length, 1)
 })
 
 test('a dedicated page consumes the requested account once and leaves the saved account alone', async t => {

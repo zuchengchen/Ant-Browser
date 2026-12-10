@@ -17,7 +17,7 @@ type gptSessionCall = func(string, map[string]any) (map[string]any, error)
 var chromiumExtensionID = regexp.MustCompile("^[a-p]{32}$")
 var errGPTSessionWrite = errors.New("实例的内置扩展未能接收 GPT 登录凭据")
 
-const gptRequestPage = "accounts.html#keypouch-login"
+const gptRequestPage = "accounts.html?keypouch-login=1"
 
 // Use Chromium's actual unpacked extension path: the runtime ID depends on
 // the installation directory and is different from Ant's catalog ID.
@@ -71,6 +71,13 @@ func gptCredentialFields(credential localGPTCredential) map[string]any {
 func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, credential localGPTCredential) error {
 	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, nil, func(page gptSessionCall, objectID, _ string) error {
 		launch := `async function (ticket, record) {
+			try {
+				const url = new URL(location.href)
+				if (!url.searchParams.has('keypouch-login') && url.hash !== '#keypouch-login') {
+					url.searchParams.set('keypouch-login', '1')
+					history.replaceState(null, '', url.pathname + url.search + url.hash)
+				}
+			} catch {}
 			const {startRequestedLogin} = await import(chrome.runtime.getURL('accounts.js'))
 			return await startRequestedLogin(ticket, record) === true
 		}`
@@ -210,6 +217,9 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 	// Tie the command to this exact extension document. A navigation
 	// between inspection and delivery invalidates objectId.
 	expr := fmt.Sprintf(`location.href === %q && document.readyState !== 'loading' && globalThis.chrome?.runtime?.id === %q && chrome.storage?.session || null`, handoff, extID)
+	if pagePath == gptRequestPage {
+		expr = fmt.Sprintf(`document.readyState !== 'loading' && globalThis.chrome?.runtime?.id === %q && String(location.pathname).toLowerCase().endsWith('/accounts.html') && chrome.storage?.session || null`, extID)
+	}
 	storage, err := waitGPTSessionValue(ctx, page, expr, false)
 	objectID, _ := storage["objectId"].(string)
 	if err != nil || objectID == "" {
