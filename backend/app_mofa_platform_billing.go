@@ -2,6 +2,8 @@ package backend
 
 import (
 	"context"
+	"errors"
+	"net"
 	"net/url"
 	"strings"
 	"time"
@@ -10,6 +12,7 @@ import (
 const (
 	mofaPlatformBillingURL           = "https://platform.openai.com/settings/organization/billing/overview"
 	mofaPlatformBillingTimeout       = 90 * time.Second
+	mofaPlatformBillingSettle        = 3 * time.Second
 	mofaPlatformBillingOpened        = "opened"
 	mofaPlatformBillingLoginRequired = "login_required"
 	mofaPlatformBillingOpeningPhase  = "opening_billing"
@@ -23,6 +26,18 @@ func mofaPlatformBillingPage(address string) bool {
 	}
 	path := u.EscapedPath()
 	return path == "/settings/organization/billing" || strings.HasPrefix(path, "/settings/organization/billing/")
+}
+
+func mofaPlatformAuthNavigation(address string) bool {
+	return mofaPlatformLoginURL(address) != nil || mofaOpenAIAuthURL(address) != nil
+}
+
+func mofaBillingSettleTimedOut(err error, settleUntil time.Time) bool {
+	if err == nil || settleUntil.IsZero() {
+		return false
+	}
+	var netErr net.Error
+	return errors.As(err, &netErr) && netErr.Timeout()
 }
 
 func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, password, totpSecret string, opened func(show func(context.Context) error), progress func(string)) (string, error) {
@@ -117,10 +132,26 @@ func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, passwor
 	focused := make(map[string]bool)
 	phase := mofaPlatformBillingOpeningPhase
 	lastURL := ""
+	sawAuth := false
+	var settleUntil time.Time
+	setReadDeadline := func() {
+		deadline, ok := ctx.Deadline()
+		if !settleUntil.IsZero() && (!ok || settleUntil.Before(deadline)) {
+			_ = conn.SetReadDeadline(settleUntil)
+			return
+		}
+		if ok {
+			_ = conn.SetReadDeadline(deadline)
+			return
+		}
+		_ = conn.SetReadDeadline(time.Time{})
+	}
 	for {
+		setReadDeadline()
 		var msg mofaOAuthCDPEvent
 		if err := conn.ReadJSON(&msg); err != nil {
-			if mofaPlatformBillingPage(lastURL) {
+			if mofaPlatformBillingPage(lastURL) && (sawAuth || mofaBillingSettleTimedOut(err, settleUntil)) {
+				_ = showBilling(ctx)
 				return mofaPlatformBillingOpened, nil
 			}
 			return mofaPlatformBillingLoginRequired, nil
@@ -130,9 +161,16 @@ func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, passwor
 		}
 		if address, _, ok := mofaOAuthMainNavigation(msg, frameID); ok {
 			lastURL = address
+			if mofaPlatformAuthNavigation(address) {
+				sawAuth = true
+				settleUntil = time.Time{}
+			}
 			if mofaPlatformBillingPage(address) {
 				_ = showBilling(ctx)
-				return mofaPlatformBillingOpened, nil
+				if sawAuth {
+					return mofaPlatformBillingOpened, nil
+				}
+				settleUntil = time.Now().Add(mofaPlatformBillingSettle)
 			}
 		}
 		next := page.observe(msg)
