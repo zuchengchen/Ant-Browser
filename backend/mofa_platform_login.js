@@ -45,7 +45,7 @@ async ([address, email, password]) => {
   const firstLine = text => text.split('\n')[0].trim()
   const exactEmail = /^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/u
   const otherAccount = /(?:another|different|other) account|其他(?:账户|账号|帳戶|帳號)|换个账号|更換帳號/i
-  const loginCaption = /^(?:Log in|Continue|Sign in|Next|Continue with (?:ChatGPT|e-?mail)|使用邮箱(?:继续|繼續)?|下一步|登录|登入|登錄|繼續|继续)(?:\b|$)/i
+  const loginCaption = /^(?:Log in|Sign in|Next|Continue(?: with (?:ChatGPT|e-?mail))?|使用邮箱(?:继续|繼續)?|下一步|登录|登入|登錄|繼續|继续)$/i
   const serviceEmail = value => value.endsWith('@openai.com') && !expected.endsWith('@openai.com')
   const pageEmails = () => new Set((document.body?.innerText || '').split(/[\s<>]+/u)
     .map(value => value.trim().toLowerCase()).filter(value => exactEmail.test(value)))
@@ -108,7 +108,9 @@ async ([address, email, password]) => {
   }
   const continueButton = () => {
     const buttons = controls().filter(el => !otherAccount.test(caption(el)) && loginCaption.test(firstLine(caption(el))))
-    return buttons.length === 1 ? buttons[0] : null
+    if (buttons.length === 1) return buttons[0]
+    const submit = buttons.filter(el => el.tagName === 'BUTTON' && (el.type === 'submit' || el.type === ''))
+    return submit.length === 1 ? submit[0] : null
   }
   const submitContinue = async (form, button) => {
     const until = Date.now() + 2500

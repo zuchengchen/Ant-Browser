@@ -9,7 +9,7 @@ const email = 'laberhuard8332@outlook.com'
 const loginURL = origin + '/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview'
 
 function fixture({
-  url = loginURL, emailText = email, loginText = 'Log in', extra, password, emailInput, otherEmail, hit, next,
+  url = loginURL, emailText = email, loginText = 'Log in', extra, extras = [], password, emailInput, otherEmail, hit, next,
 } = {}) {
   const location = new URL(url)
   const listeners = new Map()
@@ -62,6 +62,7 @@ function fixture({
   const login = new Element({tagName: 'BUTTON', type: 'submit', innerText: loginText})
   const controls = [login]
   if (extra) controls.push(new Element({tagName: 'BUTTON', type: 'button', innerText: extra}))
+  for (const text of extras) controls.push(new Element({tagName: 'BUTTON', type: 'button', innerText: text}))
   const form = {}
   const secret = password ? new Input({tagName: 'INPUT', type: 'password', autocomplete: 'current-password', form, events: []}) : null
   const mailbox = emailInput ? new Input({tagName: 'INPUT', type: 'email', name: 'username', autocomplete: 'username', form, events: []}) : null
@@ -116,6 +117,20 @@ test('fills the instance email then clicks Continue', async () => {
   assert.equal(page.mailbox.value, email)
   assert.equal(page.login.clicks, 1)
   assert.equal(page.location.pathname, '/settings/organization/billing/overview')
+})
+
+test('clicks the email Continue and ignores Continue with Google', async () => {
+  const page = fixture({
+    emailText: '',
+    emailInput: true,
+    loginText: 'Continue',
+    extra: 'Continue with Google',
+    extras: ['Continue with Apple', 'Continue with Microsoft', 'Continue with phone'],
+  })
+  assert.equal(await page.run(), 'submitted')
+  assert.equal(page.mailbox.value, email)
+  assert.equal(page.login.clicks, 1)
+  assert.ok(page.controls.slice(1).every(button => button.clicks === 0))
 })
 
 test('fills a placeholder email field even if the login URL gains extra query', async () => {
