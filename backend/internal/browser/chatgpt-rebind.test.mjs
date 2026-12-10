@@ -20,7 +20,7 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
   assert.equal(manifest.background.service_worker, 'worker-1.0.15.js')
-  assert.equal(manifest.version, '1.0.32')
+  assert.equal(manifest.version, '1.0.33')
   assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
@@ -801,4 +801,93 @@ test('sign-in app count reads the trailing number on the long ChatGPT row', () =
   assert.equal(signInAppCount(), 0)
   delete globalThis.document
   delete globalThis.getComputedStyle
+})
+
+function signInAppsElement(innerText, properties = {}) {
+  return {
+    innerText,
+    getAttribute: () => null,
+    getBoundingClientRect: () => ({ width: 160, height: 24 }),
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    ...properties,
+  }
+}
+
+function signInAppsDocument(t, main, buttons, dialogs = []) {
+  globalThis.document = {
+    querySelector: sel => sel === 'main' ? main : null,
+    querySelectorAll: sel => sel.includes('dialog') ? dialogs : sel.includes('button') ? buttons : [],
+  }
+  globalThis.getComputedStyle = () => ({ visibility: 'visible' })
+  t.after(() => {
+    delete globalThis.document
+    delete globalThis.getComputedStyle
+  })
+}
+
+test('sign-in app count uses the security text fallback and preserves an unknown count', t => {
+  const row = signInAppsElement('Sign in with ChatGPT\nReview apps')
+  const main = signInAppsElement('Security and login\nSign in with ChatGPT\nReview apps\n2')
+  signInAppsDocument(t, main, [row])
+  assert.equal(signInAppCount(), 2)
+
+  main.innerText = 'Security and login'
+  assert.equal(signInAppCount(), -1)
+  globalThis.document.querySelectorAll = () => []
+  assert.equal(signInAppCount(), -1)
+})
+
+test('sign-in app cleanup revokes one app at a time and confirms only app revocation', t => {
+  const clicks = []
+  const button = (label, name) => signInAppsElement(label, { click: () => clicks.push(name) })
+  const dialog = (copy, contents) => signInAppsElement(copy, {
+    querySelectorAll: sel => sel.includes('button') ? contents : [],
+    contains: node => contents.includes(node),
+  })
+  const entry = button('Sign in with ChatGPT\nReview apps\n2', 'open apps')
+  const first = button('Revoke access', 'first app')
+  const second = button('Revoke access', 'second app')
+  const unrelated = button('Disconnect', 'outside apps')
+  const logout = button('Log out', 'confirm logout')
+  const confirm = button('Revoke access', 'confirm app revoke')
+  const apps = dialog('Sign in with ChatGPT\nApp A\nRevoke access\nApp B\nRevoke access', [first, second])
+  const session = dialog('Log out of session?\nLog out', [logout])
+  const revocation = dialog('Revoke access?\nApp A\nRevoke access', [confirm])
+  const dialogs = []
+  signInAppsDocument(t, null, [unrelated, entry, first, second, logout, confirm], dialogs)
+
+  assert.equal(pageCall('updateSignInApps').action, 'open')
+  dialogs.push(session, apps)
+  assert.equal(pageCall('updateSignInApps', 'open').action, 'revoke')
+  assert.equal(pageCall('updateSignInApps', 'revoke').action, 'wait')
+  dialogs.push(revocation)
+  assert.equal(pageCall('updateSignInApps', 'revoke').action, 'confirm')
+  assert.equal(pageCall('updateSignInApps', 'confirm').action, 'wait')
+  assert.deepEqual(clicks, ['open apps', 'first app', 'confirm app revoke'])
+
+  dialogs.splice(0, dialogs.length, dialog('Sign in with ChatGPT\nNo apps or sites are connected', []))
+  assert.equal(signInAppCount(), 0)
+})
+
+test('sign-in app cleanup reads the All tab count and leaves other groups untouched', t => {
+  const clicks = []
+  const filtered = signInAppsElement('Other\n0', { getAttribute: name => name === 'aria-selected' ? 'true' : null })
+  const all = signInAppsElement('All\n1')
+  const disconnect = signInAppsElement('Disconnect', { click: () => clicks.push('app') })
+  const unrelated = signInAppsElement('Disconnect', { click: () => clicks.push('device') })
+  const group = (label, button) => signInAppsElement(label, {
+    getAttribute: name => name === 'aria-label' ? label : null,
+    querySelectorAll: sel => sel.includes('role="tab"') ? [filtered, all] : sel.includes('button') ? [button] : [],
+  })
+  signInAppsDocument(t, null, [])
+  globalThis.document.querySelectorAll = sel => sel.includes('role="group"')
+    ? [group('Devices', unrelated), group('Sign in with ChatGPT', disconnect)]
+    : []
+
+  assert.deepEqual(pageCall('updateSignInApps'), { action: 'revoke', count: 1 })
+  assert.deepEqual(pageCall('updateSignInApps', 'revoke'), { action: 'wait', count: 1 })
+  all.innerText = 'All\n0'
+  assert.deepEqual(pageCall('updateSignInApps', 'revoke'), { action: 'wait', count: 0 })
+  assert.deepEqual(clicks, ['app'])
 })

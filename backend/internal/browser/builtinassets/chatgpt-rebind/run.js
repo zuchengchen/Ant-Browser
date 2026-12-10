@@ -136,6 +136,43 @@ async function waitFor(tabId, action, arg, timeout, ok) {
   return last
 }
 
+async function clearSignInApps(tabId) {
+  const progressTimeout = 15000
+  let deadline = Date.now() + progressTimeout
+  let remaining = -1
+  let previousAction
+  let acted = false
+  while (Date.now() < deadline) {
+    const state = await waitFor(tabId, 'updateSignInApps', previousAction, 3000, value => !!value)
+    if (!state) continue
+    if (state.count === 0) {
+      if (!acted) return
+      break
+    }
+    if (state.count > 0) {
+      if (state.count < remaining) {
+        previousAction = undefined
+        deadline = Date.now() + progressTimeout
+      }
+      remaining = state.count
+    }
+    if (state.action !== 'wait') {
+      previousAction = state.action
+      acted = true
+      deadline = Date.now() + progressTimeout
+    }
+    await sleep(400)
+  }
+  if (acted) {
+    await chrome.tabs.update(tabId, { url: securityURL })
+    await waitLoaded(tabId)
+    remaining = await waitFor(tabId, 'signInAppCount', undefined, progressTimeout, value => value === 0)
+    if (remaining === 0) return
+  }
+  if (remaining > 0) throw new Error(`Sign in with ChatGPT 仍有 ${remaining} 个已授权应用，请在安全设置中检查撤销结果。`)
+  throw new Error('未能读取 Sign in with ChatGPT 的授权应用数量，请在安全设置中确认。')
+}
+
 export function isChatGPTRebindTab(url) {
   try {
     const href = new URL(url)
@@ -408,17 +445,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourc
   await chrome.tabs.update(chatTab, { url: securityURL })
   await waitLoaded(chatTab)
   await waitFor(chatTab, 'settingsReady', undefined, 20000, value => value === true)
-  let apps = await waitFor(chatTab, 'signInAppCount', undefined, 8000, value => value >= 0)
-  if (apps > 0) {
-    await exec(chatTab, 'openSignInApps')
-    await sleep(800)
-    await waitFor(chatTab, 'revokeSignInApps', undefined, 8000, value => value > 0)
-    await exec(chatTab, 'confirmSessionLogout')
-    await chrome.tabs.update(chatTab, { url: securityURL })
-    await waitLoaded(chatTab)
-    apps = await waitFor(chatTab, 'signInAppCount', undefined, 8000, value => value === 0)
-  }
-  if (apps > 0) throw new Error('Sign in with ChatGPT 仍有已授权应用。')
+  await clearSignInApps(chatTab)
 
   await closeDisposableTabs(windowId, [chatTab], mailbox.emailCodeURL, true)
   say('done', `已完成。账号和账单邮箱为 ${mailbox.outlookEmail}，其他会话已退出，Sign in with ChatGPT 为 0。${vaultNote ? ` ${vaultNote}` : ''}`)
