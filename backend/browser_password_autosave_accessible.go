@@ -97,6 +97,17 @@ func browserPasswordAXState(states []uint32, index uint) bool {
 func browserPasswordAXVisible(states []uint32) bool {
 	return browserPasswordAXState(states, 25) && browserPasswordAXState(states, 30) && !browserPasswordAXState(states, 6)
 }
+
+func browserPasswordActivateAction(actions []string) (int32, bool) {
+	for _, want := range []string{"press", "click", "activate", "open"} {
+		for index, action := range actions {
+			if action == want {
+				return int32(index), true
+			}
+		}
+	}
+	return 0, false
+}
 func browserPasswordAXPruned(role uint32) bool {
 	switch role {
 	case 0, 40, 60, 61, 78, 79, 82, 92, 93, 94, 95, 96:
@@ -180,11 +191,8 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 			if len(actions) > 16 {
 				return nil, fmt.Errorf("native action limit exceeded")
 			}
-			for index, action := range actions {
-				if action == "press" {
-					byDialog[item.dialog] = append(byDialog[item.dialog], browserPasswordAccessibleButton{Ref: item.ref, Dialog: item.dialog, Title: item.title, Label: label, Action: int32(index)})
-					break
-				}
+			if index, ok := browserPasswordActivateAction(actions); ok {
+				byDialog[item.dialog] = append(byDialog[item.dialog], browserPasswordAccessibleButton{Ref: item.ref, Dialog: item.dialog, Title: item.title, Label: label, Action: index})
 			}
 			continue
 		}

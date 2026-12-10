@@ -165,11 +165,13 @@ func TestBrowserPasswordHiddenCommandLineRequiresOwnedSingleton(t *testing.T) {
 func TestBrowserPasswordAccessibilityLaunchFlags(t *testing.T) {
 	args := []string{"--lang=zh-CN", "--enable-features=KeepThis"}
 	got := browserPasswordAutosaveLaunchArgs(args)
-	if !reflect.DeepEqual(got, []string{"--lang=zh-CN", "--enable-features=KeepThis", "--force-renderer-accessibility=basic"}) {
+	if !reflect.DeepEqual(got, []string{"--lang=zh-CN", "--enable-features=KeepThis,EnableAutomaticPasswordSaving", "--force-renderer-accessibility=basic"}) {
 		t.Fatalf("args=%#v", got)
 	}
 	for _, flag := range []string{"--force-renderer-accessibility=complete", "--disable-renderer-accessibility"} {
-		if got := browserPasswordAutosaveLaunchArgs([]string{flag}); !reflect.DeepEqual(got, []string{flag}) {
+		got := browserPasswordAutosaveLaunchArgs([]string{flag})
+		want := []string{flag, "--enable-features=EnableAutomaticPasswordSaving"}
+		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("overrode user setting: %#v", got)
 		}
 	}

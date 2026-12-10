@@ -49,8 +49,20 @@ func (r *passwordAXTestReader) Children(ref browserPasswordAccessible) ([]browse
 	return r.nodes[ref].children, nil
 }
 
+func TestBrowserPasswordActivateActionPrefersPressThenOpen(t *testing.T) {
+	if index, ok := browserPasswordActivateAction([]string{"open", "showContextMenu"}); !ok || index != 0 {
+		t.Fatalf("open=%v ok=%v", index, ok)
+	}
+	if index, ok := browserPasswordActivateAction([]string{"open", "press"}); !ok || index != 1 {
+		t.Fatalf("press=%v ok=%v", index, ok)
+	}
+	if _, ok := browserPasswordActivateAction([]string{"showContextMenu"}); ok {
+		t.Fatal("accepted a non-activate action")
+	}
+}
+
 func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
-	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "panel", "wrong_title", "never", "disabled", "ambiguous"} {
+	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "panel", "open_action", "wrong_title", "never", "disabled", "ambiguous"} {
 		t.Run(variant, func(t *testing.T) {
 			ref := func(path string) browserPasswordAccessible {
 				return browserPasswordAccessible{Bus: ":1.22", Path: path}
@@ -78,6 +90,8 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 				r.nodes[dialog].role = 39
 				r.nodes[dialog].name = "Save this password?"
 				r.nodes[dialog].children = []browserPasswordAccessible{button}
+			case "open_action":
+				r.nodes[button].actions = []string{"open", "showContextMenu"}
 			case "wrong_title":
 				r.nodes[dialog].name = "Delete saved password?"
 			case "never":
@@ -92,7 +106,7 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := variant == "save" || variant == "update" || variant == "cross_origin" || variant == "duplicate_reference" || variant == "missing_password" || variant == "panel"
+			want := variant == "save" || variant == "update" || variant == "cross_origin" || variant == "duplicate_reference" || variant == "missing_password" || variant == "panel" || variant == "open_action"
 			if (len(buttons) == 1) != want {
 				t.Fatalf("buttons=%#v", buttons)
 			}

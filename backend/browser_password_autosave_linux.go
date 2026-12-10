@@ -15,7 +15,11 @@ import (
 )
 
 func browserPasswordAutosaveSupported() bool { return true }
+
+const browserPasswordAutomaticSaveFeature = "EnableAutomaticPasswordSaving"
+
 func browserPasswordAutosaveLaunchArgs(args []string) []string {
+	args = appendChromeFeatureFlag(args, browserPasswordAutomaticSaveFeature)
 	// Do not override an explicit accessibility choice or enable screen-reader mode.
 	for _, arg := range args {
 		if arg == "--disable-renderer-accessibility" || strings.HasPrefix(arg, "--force-renderer-accessibility") {
@@ -23,6 +27,26 @@ func browserPasswordAutosaveLaunchArgs(args []string) []string {
 		}
 	}
 	return append(args, "--force-renderer-accessibility=basic")
+}
+
+func appendChromeFeatureFlag(args []string, feature string) []string {
+	if feature == "" {
+		return args
+	}
+	for i, arg := range args {
+		rest, ok := strings.CutPrefix(arg, "--enable-features=")
+		if !ok {
+			continue
+		}
+		for _, item := range strings.Split(rest, ",") {
+			if item == feature {
+				return args
+			}
+		}
+		args[i] = arg + "," + feature
+		return args
+	}
+	return append(args, "--enable-features="+feature)
 }
 
 type browserPasswordTarget struct {
