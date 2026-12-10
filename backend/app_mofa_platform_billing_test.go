@@ -218,6 +218,86 @@ func TestMofaPlatformBillingClicksSessionAfterBillingRedirect(t *testing.T) {
 	}
 }
 
+func TestMofaPlatformBillingClicksSessionAfterDelayedBillingRedirect(t *testing.T) {
+	const targetID = "11223344556677889900aabbccddeeff"
+	const email = "cureypizzella9802@outlook.com"
+	loginURL := "https://platform.openai.com/login?next=%2Fsettings%2Forganization%2Fbilling%2Foverview"
+	evaluated := make(chan string, 1)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upgrader := websocket.Upgrader{}
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.Close()
+		_ = conn.SetReadDeadline(time.Now().Add(12 * time.Second))
+		respond := func(call cdpMessage, result map[string]any) {
+			if err := conn.WriteJSON(cdpResponse{Id: call.Id, Result: result}); err != nil {
+				t.Error(err)
+			}
+		}
+		navigateFrame := func(loader, address string) {
+			if err := conn.WriteJSON(map[string]any{"method": "Page.frameNavigated", "params": map[string]any{
+				"frame": map[string]any{"id": "root", "parentId": "", "loaderId": loader, "url": address},
+			}}); err != nil {
+				t.Error(err)
+			}
+		}
+		for {
+			var call cdpMessage
+			if conn.ReadJSON(&call) != nil {
+				return
+			}
+			switch call.Method {
+			case "Target.createTarget":
+				respond(call, map[string]any{"targetId": targetID})
+			case "Target.getTargetInfo":
+				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
+			case "Target.activateTarget":
+				respond(call, nil)
+			case "Page.getFrameTree":
+				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
+			case "Page.enable", "Network.enable":
+				respond(call, nil)
+			case "Page.navigate":
+				respond(call, nil)
+				navigateFrame("billing", mofaPlatformBillingURL)
+				time.Sleep(5 * time.Second)
+				navigateFrame("login", loginURL)
+			case "Page.createIsolatedWorld":
+				respond(call, map[string]any{"executionContextId": 44})
+			case "Runtime.evaluate":
+				expression, _ := call.Params["expression"].(string)
+				if !strings.Contains(expression, `"`+email+`"`) {
+					t.Errorf("platform session script arguments = %s", expression)
+				}
+				evaluated <- expression
+				respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
+				navigateFrame("billing-ready", mofaPlatformBillingURL)
+			case "Target.closeTarget":
+				t.Error("billing tab was closed after the delayed login")
+				respond(call, nil)
+			default:
+				t.Errorf("unexpected CDP method %s", call.Method)
+				return
+			}
+		}
+	}))
+	defer server.Close()
+	addr := strings.TrimPrefix(server.URL, "http://")
+	browser := mofaBrowser{address: addr, socket: "ws://" + addr + "/devtools/browser/test"}
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Second)
+	defer cancel()
+	status, err := browser.openMofaPlatformBilling(ctx, email, "", "", nil, nil)
+	if err != nil || status != mofaPlatformBillingOpened {
+		t.Fatalf("billing status = %q, err = %v", status, err)
+	}
+	if len(evaluated) != 1 {
+		t.Fatal("the signed-in platform account was not clicked after a delayed login redirect")
+	}
+}
+
 func TestMofaPlatformBillingWaitsWhenAlreadyOnBilling(t *testing.T) {
 	const targetID = "0123456789abcdef0123456789abcdef"
 	evaluated := make(chan string, 1)

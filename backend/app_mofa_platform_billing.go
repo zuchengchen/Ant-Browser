@@ -12,7 +12,7 @@ import (
 const (
 	mofaPlatformBillingURL           = "https://platform.openai.com/settings/organization/billing/overview"
 	mofaPlatformBillingTimeout       = 90 * time.Second
-	mofaPlatformBillingSettle        = 3 * time.Second
+	mofaPlatformBillingSettle        = 15 * time.Second
 	mofaPlatformBillingOpened        = "opened"
 	mofaPlatformBillingLoginRequired = "login_required"
 	mofaPlatformBillingOpeningPhase  = "opening_billing"
