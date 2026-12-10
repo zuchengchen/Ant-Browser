@@ -34,6 +34,7 @@ function fixture({
     checkVisibility() { return !this.hidden }
     getBoundingClientRect() { return {x: 20, y: 0, width: 80, height: 24} }
     contains(node) { return node === this || node === this.hit }
+    dispatchEvent() {}
     click() {
       this.clicks++
       if (this.navigate !== false) location.href = next || origin + '/settings/organization/billing/overview'
@@ -85,7 +86,8 @@ function fixture({
   }
   let time = 100_000
   const run = (pass = '') => runInNewContext(source, {
-    URL, Event, InputEvent: Event, document, window, location, HTMLInputElement: Input,
+    URL, Event, InputEvent: Event, PointerEvent: Event, MouseEvent: Event, KeyboardEvent: Event,
+    document, window, location, HTMLInputElement: Input,
     Date: {now: () => time},
     setTimeout(resolve) { time += 250; resolve() },
   })([url, email, pass])

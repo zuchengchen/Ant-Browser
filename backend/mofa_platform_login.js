@@ -51,18 +51,12 @@ async ([address, email, password]) => {
     .map(value => value.trim().toLowerCase()).filter(value => exactEmail.test(value)))
   const hasExpected = () => pageEmails().has(expected)
   const hasOtherUser = () => [...pageEmails()].some(value => value !== expected && !serviceEmail(value))
-  const writeValue = (input, value, inputType = 'insertReplacementText', sensitive = false) => {
+  const writeValue = (input, value, inputType = 'insertReplacementText') => {
     input.focus()
     try { input.select() } catch { /* some password widgets reject select() */ }
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
     try { input._valueTracker?.setValue('') } catch { /* page-world React tracker */ }
-    setter?.call(input, '')
-    let inserted = false
-    try { inserted = !sensitive && document.execCommand('insertText', false, value) } catch { inserted = false }
-    if (!inserted) setter ? setter.call(input, value) : (input.value = value)
-    if (!sensitive && (input.value || '').trim().toLowerCase() !== value.trim().toLowerCase()) {
-      setter ? setter.call(input, value) : (input.value = value)
-    }
+    setter ? setter.call(input, value) : (input.value = value)
     input.dispatchEvent(new InputEvent('input', {bubbles: true, composed: true, inputType, data: value}))
     input.dispatchEvent(new Event('change', {bubbles: true}))
   }
@@ -72,9 +66,9 @@ async ([address, email, password]) => {
     return hit && button.contains(hit)
   }
   const waitLeave = async () => {
-    const wait = Date.now() + 4500
+    const wait = Date.now() + 8000
     while (onLogin() && Date.now() < wait) await pause()
-    return onLogin() ? 'manual' : 'submitted'
+    return onLogin() ? '' : 'submitted'
   }
   const clickControl = async button => {
     if (!enabled(button) || !hitTest(button)) return null
@@ -117,6 +111,11 @@ async ([address, email, password]) => {
     while (Date.now() < until && !enabled(button)) await pause()
     if (!onLogin()) return 'submitted'
     if (!enabled(button)) return null
+    button.focus()
+    button.dispatchEvent(new PointerEvent('pointerdown', {bubbles: true, cancelable: true, composed: true}))
+    button.dispatchEvent(new MouseEvent('mousedown', {bubbles: true, cancelable: true}))
+    button.dispatchEvent(new PointerEvent('pointerup', {bubbles: true, cancelable: true, composed: true}))
+    button.dispatchEvent(new MouseEvent('mouseup', {bubbles: true, cancelable: true}))
     button.click()
     if (typeof form?.requestSubmit === 'function') {
       try { form.requestSubmit(button) } catch { /* navigation may already have started */ }
@@ -125,11 +124,11 @@ async ([address, email, password]) => {
   }
 
   let manual = false, writtenEmail, writtenPassword
-  const stopOnInput = event => { if (event.isTrusted) manual = true }
-  for (const event of ['pointerdown', 'keydown', 'paste', 'input']) window.addEventListener(event, stopOnInput, true)
+  const stopOnInput = event => { if (event.isTrusted && (event.type === 'pointerdown' || event.type === 'keydown')) manual = true }
+  for (const event of ['pointerdown', 'keydown']) window.addEventListener(event, stopOnInput, true)
   try {
     let previous
-    const deadline = Date.now() + 25_000
+    const deadline = Date.now() + 40_000
     while (Date.now() < deadline) {
       if (manual || !onLogin()) return onLogin() ? 'manual' : 'submitted'
       if (document.readyState !== 'loading') {
@@ -140,6 +139,7 @@ async ([address, email, password]) => {
           if (!writtenEmail) {
             writtenEmail = mail
             writeValue(mail, expected, 'insertText')
+            mail.dispatchEvent(new KeyboardEvent('keydown', {key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true}))
             if (!onLogin()) return 'submitted'
           }
         } else if (field && storedPassword && !hasOtherUser()) {
