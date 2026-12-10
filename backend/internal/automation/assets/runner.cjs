@@ -44,8 +44,9 @@ function normalizeComparableURL(value) {
 function isOpenAIAnalyticsURL(value) {
   try {
     const url = new URL(value);
+    const pathname = url.pathname.replace(/\/$/, '');
     return url.origin === 'https://platform.openai.com' &&
-      url.pathname.replace(/\/$/, '') === '/settings/organization/analytics/overview';
+      (pathname === '/settings/organization/analytics/overview' || pathname === '/settings/organization/usage');
   } catch {
     return false;
   }

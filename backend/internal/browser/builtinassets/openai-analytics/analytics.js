@@ -1,4 +1,5 @@
 const analyticsURL = new URL('https://platform.openai.com/settings/organization/analytics/overview');
+const usagePath = '/settings/organization/usage';
 const alarmName = 'refreshAnalytics';
 const refreshMinutes = 5;
 const selectedTabKey = 'analyticsTabId';
@@ -11,16 +12,33 @@ function enqueue(operation) {
   });
 }
 
-function isAnalyticsTab(tab) {
-  const address = tab?.pendingUrl || tab?.url;
-  if (!address) return false;
+function platformURL(address, base) {
+  if (!address) return null;
   try {
-    const url = new URL(address);
-    return url.origin === analyticsURL.origin &&
-      (url.pathname === analyticsURL.pathname || url.pathname === analyticsURL.pathname + '/');
+    const url = new URL(address, base);
+    return url.origin === analyticsURL.origin && !url.username && !url.password ? url : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+function pagePath(url) {
+  return url?.pathname.replace(/\/$/, '') || '';
+}
+
+function tabURL(tab) {
+  return platformURL(tab?.pendingUrl || tab?.url);
+}
+
+function isDashboardPath(path) {
+  return path === analyticsURL.pathname || path === usagePath;
+}
+
+function isAnalyticsLogin(tab) {
+  const url = tabURL(tab);
+  if (pagePath(url) !== '/login') return false;
+  const next = platformURL(url.searchParams.get('next'), analyticsURL.origin);
+  return isDashboardPath(pagePath(next));
 }
 
 async function normalWindows() {
@@ -46,12 +64,18 @@ async function maintainAnalyticsTab(refresh = false) {
   const { [selectedTabKey]: selectedId } = await chrome.storage.session.get(selectedTabKey);
   const tabs = await chrome.tabs.query({ windowType: 'normal' });
   const selected = tabs.find(tab => tab.id === selectedId);
-  const target = isAnalyticsTab(selected) ? selected : tabs.find(isAnalyticsTab);
+  const candidates = [selected, ...tabs];
+  // Some organizations redirect the Analytics overview to Usage.
+  const dashboard = candidates.find(tab => pagePath(tabURL(tab)) === analyticsURL.pathname) ||
+    candidates.find(tab => pagePath(tabURL(tab)) === usagePath);
+  const target = dashboard || candidates.find(isAnalyticsLogin);
   if (target) {
     if (target.id !== selectedId) await chrome.storage.session.set({ [selectedTabKey]: target.id });
-    if (refresh) {
+    if (refresh && dashboard) {
       const current = await chrome.tabs.get(target.id).catch(() => null);
-      if (isAnalyticsTab(current) && current.status !== 'loading') await chrome.tabs.reload(current.id);
+      if (isDashboardPath(pagePath(tabURL(current))) && current.status !== 'loading') {
+        await chrome.tabs.reload(current.id);
+      }
     }
     return;
   }

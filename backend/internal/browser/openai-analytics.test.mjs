@@ -7,9 +7,14 @@ const assets = new URL('./builtinassets/openai-analytics/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
 const source = await readFile(new URL(manifest.background.service_worker, assets), 'utf8')
 const analytics = 'https://platform.openai.com/settings/organization/analytics/overview'
+const usage = 'https://platform.openai.com/settings/organization/usage'
 const signIn = 'https://auth.openai.com/log-in'
 const alarmName = 'refreshAnalytics'
 const browserWindow = { id: 4, type: 'normal', focused: true, incognito: false }
+
+function platformSignIn(next) {
+  return 'https://platform.openai.com/login?next=' + encodeURIComponent(next)
+}
 
 function tab(id, url, options = {}) {
   return { id, url, windowId: browserWindow.id, status: 'complete', ...options }
@@ -143,7 +148,13 @@ test('reuses a restored Analytics tab on install and browser startup', async () 
 })
 
 test('opens the missing Analytics tab in the background and refreshes it on the five-minute alarm', async () => {
-  const fixture = browserFixture([tab(1, analytics + '-other')])
+  const fixture = browserFixture([
+    tab(1, analytics + '-other'),
+    tab(2, usage + '-other'),
+    tab(3, 'https://example.test' + new URL(usage).pathname),
+    tab(4, platformSignIn('https://example.test' + new URL(analytics).pathname)),
+    tab(5, platformSignIn(analytics + '-other')),
+  ])
   fixture.chrome.runtime.onInstalled.emit()
   await fixture.finishStartup()
 
@@ -161,6 +172,44 @@ test('opens the missing Analytics tab in the background and refreshes it on the 
   fixture.alarm()
   await fixture.settle()
   assert.deepEqual(fixture.reloaded, [created.id])
+})
+
+test('reuses the Usage fallback and prefers Overview when both are open', async () => {
+  const fixture = browserFixture([tab(1, usage + '?range=7d')])
+  fixture.chrome.runtime.onInstalled.emit()
+  await fixture.finishStartup()
+
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.reloaded, [1])
+
+  fixture.tabs.set(2, tab(2, analytics))
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.reloaded, [1, 2])
+
+  fixture.tabs.delete(2)
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.reloaded, [1, 2, 1])
+  assert.deepEqual(fixture.created, [])
+})
+
+test('reuses the existing Analytics sign-in tab and resumes after it reaches Usage', async () => {
+  const fixture = browserFixture([tab(1, platformSignIn(new URL(analytics).pathname))])
+  fixture.chrome.runtime.onStartup.emit()
+  await fixture.finishStartup()
+
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.created, [])
+  assert.deepEqual(fixture.reloaded, [])
+
+  fixture.tabs.set(1, tab(1, usage))
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.created, [])
+  assert.deepEqual(fixture.reloaded, [1])
 })
 
 test('keeps a sign-in redirect and clears the alarm when only a popup remains', async () => {
