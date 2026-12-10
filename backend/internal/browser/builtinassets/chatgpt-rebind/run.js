@@ -570,11 +570,19 @@ async function switchVisibleInboxToPassword(mailbox, pickerOpen = false) {
   }
 }
 
+async function finishLoginTabs(tabId, windowId, mailbox) {
+  await closeAuthTabs()
+  await closeSignupAndLoginTabs(windowId)
+  await closeLoginGPTPickerTabs(windowId)
+  await closeDisposableTabs(windowId, [tabId], mailbox?.emailCodeURL, true)
+  return tabId
+}
+
 async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceTabId, mailbox) {
   const existing = await findLoggedInTab(email)
-  if (existing) return existing
+  if (existing) return finishLoginTabs(existing, windowId, mailbox)
   const session = await findLoggedInTab()
-  if (session && await confirmLoggedInEmail(session, email)) return session
+  if (session && await confirmLoggedInEmail(session, email)) return finishLoginTabs(session, windowId, mailbox)
   await closeSignupAndLoginTabs(windowId)
   await closeLoginGPTPickerTabs(windowId)
   await sleep(400)
@@ -595,11 +603,11 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceT
   let lastNotice = Date.now()
   while (Date.now() < deadline) {
     const logged = await findLoggedInTab(email)
-    if (logged) return logged
+    if (logged) return finishLoginTabs(logged, windowId, mailbox)
     if (Date.now() - inspected > 3000) {
       inspected = Date.now()
       const any = await findLoggedInTab()
-      if (any && await confirmLoggedInEmail(any, email)) return any
+      if (any && await confirmLoggedInEmail(any, email)) return finishLoginTabs(any, windowId, mailbox)
     }
     const pickerOpen = await loginGPTPickerOpen(windowId)
     await switchVisibleInboxToPassword(mailbox, pickerOpen)
@@ -634,6 +642,10 @@ export function isDisposableRebindURL(url, inboxURL) {
   if (href.startsWith('https://auth.openai.com/')) return true
   if (/^https:\/\/chatgpt\.com\/(?:auth|logout)(?:\/|$|\?)/i.test(href)) return true
   if (href.startsWith('ant-browser://chatgpt-rebind/')) return true
+  try {
+    const parsed = new URL(href)
+    if (parsed.protocol === 'chrome-extension:' && /\/handoff\.html$/i.test(parsed.pathname)) return true
+  } catch { /* keep checking the inbox origin */ }
   if (!inboxURL) return false
   try {
     return new URL(href).origin === new URL(inboxURL).origin

@@ -41,7 +41,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!loginOrigins.has(sender.origin)) return
   const email = typeof message.email === 'string' ? message.email.trim() : ''
   void (async () => {
-    if (email) await chrome.storage.session.set({ [rebindEmailKey]: { email, at: Date.now() } })
+    if (email) await chrome.storage.session.set({ [rebindEmailKey]: { email, at: Date.now(), tabId: sender.tab.id } })
     await showPicker(sender.tab, { skipPasswordPage: true })
     reply(true)
   })().catch(() => reply(false))
