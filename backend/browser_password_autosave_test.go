@@ -62,7 +62,7 @@ func TestBrowserPasswordActivateActionPrefersPressThenOpen(t *testing.T) {
 }
 
 func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
-	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "panel", "open_action", "wrong_title", "never", "disabled", "ambiguous"} {
+	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "panel", "open_action", "window_frame", "wrong_title", "never", "disabled", "ambiguous"} {
 		t.Run(variant, func(t *testing.T) {
 			ref := func(path string) browserPasswordAccessible {
 				return browserPasswordAccessible{Bus: ":1.22", Path: path}
@@ -92,6 +92,10 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 				r.nodes[dialog].children = []browserPasswordAccessible{button}
 			case "open_action":
 				r.nodes[button].actions = []string{"open", "showContextMenu"}
+			case "window_frame":
+				frame := ref("/frame")
+				r.nodes[frame] = &passwordAXTestNode{role: 23, name: "Settings - Chromium", states: states, children: []browserPasswordAccessible{dialog}}
+				r.nodes[root].children = []browserPasswordAccessible{frame}
 			case "wrong_title":
 				r.nodes[dialog].name = "Delete saved password?"
 			case "never":
@@ -106,7 +110,7 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := variant == "save" || variant == "update" || variant == "cross_origin" || variant == "duplicate_reference" || variant == "missing_password" || variant == "panel" || variant == "open_action"
+			want := variant == "save" || variant == "update" || variant == "cross_origin" || variant == "duplicate_reference" || variant == "missing_password" || variant == "panel" || variant == "open_action" || variant == "window_frame"
 			if (len(buttons) == 1) != want {
 				t.Fatalf("buttons=%#v", buttons)
 			}

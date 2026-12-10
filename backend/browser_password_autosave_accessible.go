@@ -134,8 +134,8 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 		if seen[item.ref] || item.ref.Bus != root.Bus || item.ref.Path == "" || item.ref.Path == "/org/a11y/atspi/null" {
 			continue
 		}
-		if len(seen) >= 4000 || item.depth > 60 {
-			return nil, fmt.Errorf("native accessibility tree limit exceeded")
+		if len(seen) >= 12000 || item.depth > 60 {
+			continue
 		}
 		seen[item.ref] = true
 		role, err := reader.Role(item.ref)
@@ -150,18 +150,15 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 			if err != nil {
 				return nil, err
 			}
-			labels := browserPasswordDialogLabels(title)
-			if len(labels) == 0 {
-				continue
+			if labels := browserPasswordDialogLabels(title); len(labels) > 0 {
+				states, err := reader.State(item.ref)
+				if err != nil {
+					return nil, err
+				}
+				if browserPasswordAXVisible(states) {
+					item.dialog, item.title, item.labels = item.ref, title, labels
+				}
 			}
-			states, err := reader.State(item.ref)
-			if err != nil {
-				return nil, err
-			}
-			if !browserPasswordAXVisible(states) {
-				continue
-			}
-			item.dialog, item.title, item.labels = item.ref, title, labels
 		}
 		if role == 43 && item.dialog.Path != "" {
 			label, err := reader.Name(item.ref)
@@ -200,9 +197,27 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 		if err != nil {
 			return nil, err
 		}
+		var first, rest []entry
 		for _, child := range children {
-			queue = append(queue, entry{ref: child, dialog: item.dialog, title: item.title, labels: item.labels, depth: item.depth + 1})
+			next := entry{ref: child, dialog: item.dialog, title: item.title, labels: item.labels, depth: item.depth + 1}
+			childRole, err := reader.Role(child)
+			if err != nil {
+				return nil, err
+			}
+			if childRole == 2 || childRole == 16 || childRole == 101 || childRole == 102 {
+				name, err := reader.Name(child)
+				if err != nil {
+					return nil, err
+				}
+				if len(browserPasswordDialogLabels(name)) > 0 {
+					first = append(first, next)
+					continue
+				}
+			}
+			rest = append(rest, next)
 		}
+		queue = append(queue, rest...)
+		queue = append(queue, first...)
 	}
 	var buttons []browserPasswordAccessibleButton
 	for _, candidates := range byDialog {
