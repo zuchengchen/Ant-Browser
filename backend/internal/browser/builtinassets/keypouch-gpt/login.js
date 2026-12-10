@@ -1,5 +1,9 @@
+export const deviceLimitMessage = 'OpenAI 已接受登录，当前设备数已达上限。'
+
 const messages = {
   success: ['success', '已确认此实例登录的是所选 ChatGPT 账号。'],
+  deviceLimit: ['success', deviceLimitMessage],
+  deviceLimitUnverified: ['manual', 'OpenAI 显示设备数已达上限，请在登录标签页核对账号。'],
   mismatch: ['mismatch', '页面上的邮箱与所选账号不同，已保留当前登录状态。'],
   accountLimit: ['manual', '此实例已登录两个 ChatGPT 账号。请在登录标签页选择一个账号退出，再从 KeyPouch 重试。'],
   reauthAccountSelection: ['manual', '请在 ChatGPT 官网核对当前账号后继续登录。'],
@@ -197,7 +201,10 @@ function loginPage(request) {
     || shown(document, 'iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"]').length) return 'challenge'
   if (redirect) return humanPrompt.test((document.querySelector('main') || document.body)?.innerText || '') ? 'challenge' : 'signInRedirect'
   if (!request.receiptOnly && !chat && /^\/create-account(?:\/|$)/.test(here.pathname)) return 'signup'
-  if (!request.receiptOnly && !chat && here.pathname === '/device-limit' && /^Session ended\b/i.test(document.title)) return 'sessionEnded'
+  if (!chat && here.pathname === '/device-limit') {
+    if (/^Session ended\b/i.test(document.title)) return 'sessionEnded'
+    return shown(document, 'h1').some(el => /^Device limit reached$/i.test(label(el))) ? 'deviceLimit' : 'waiting'
+  }
   if (unsafePath(here.pathname)) return 'unknown'
   if (logoutPage) return 'returnFromSignOut'
   if (chat && !settings && !request.receiptOnly && !/^\/(?:auth\/login\/?|auth\/login-or-create-account\/?)?$/.test(here.pathname)) return 'unknown'
@@ -881,6 +888,12 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   let usedSavedCredential = false
   let verifiedReauthCurrent = false, reauthEntryDocument
   const finishResult = reason => {
+    if (reason === 'deviceLimit') {
+      if (!confirmedEmail && !usedSavedCredential && !submitted.has('selectAccount') && !submitted.has('switchAccount')) {
+        return result('deviceLimitUnverified')
+      }
+      return { ...result(reason), verdict: 'success' }
+    }
     const outcome = result(reason === 'credentialRejected' ? 'rejected' : reason)
     if (reauthenticateSameAccount && reason === 'success') {
       outcome.message = usedSavedCredential ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : 'ChatGPT 官网沿用了现有会话，已核对绑定账号邮箱。'
@@ -1011,7 +1024,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
       if (reauthenticateSameAccount && openedLogin && stage && !['waiting', 'signInRedirect', 'credentialRejected'].includes(stage)
-        && (stage === 'success' || !Object.hasOwn(messages, stage))) {
+        && (stage === 'success' || stage === 'deviceLimit' || !Object.hasOwn(messages, stage))) {
         // The original homepage may show an email dialog in place. Only a
         // different committed document can confirm the resulting session.
         if (documentId === reauthEntryDocument && stage !== 'email' && stage !== 'anotherAccount' && stage !== 'selectAccount') continue
@@ -1068,6 +1081,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         }
         return finishResult('success')
       }
+      if (stage === 'deviceLimit' && (tab.pendingUrl || tab.status === 'loading')) continue
       if (stage === 'signupPassword' && documentId === restartDocumentId
         && (tab.pendingUrl || tab.status === 'loading' || Date.now() - submitted.get('restartLogin') < 4000)) continue
       if (stage === 'credentialRejected' || Object.hasOwn(messages, stage)) return finishResult(stage)
@@ -1176,16 +1190,24 @@ export async function verifyAfterChallenge(tabId, email, signal) {
       await pause(signal, 1200)
       if (signal.aborted) break
       const tab = await chrome.tabs.get(tabId)
-      const address = tab.pendingUrl || tab.url
+      if (tab.pendingUrl) continue
+      const address = tab.url
       if (!officialTab(address)) return
       const url = new URL(address)
-      if (url.origin !== 'https://chatgpt.com' || url.pathname.startsWith('/auth/')) continue
+      const deviceLimit = url.origin === 'https://auth.openai.com' && url.pathname === '/device-limit'
+      if (!deviceLimit && (url.origin !== 'https://chatgpt.com' || url.pathname.startsWith('/auth/'))) continue
       const inspect = async id => {
         const [answer] = await chrome.scripting.executeScript({
           target: { tabId: id, frameIds: [0] }, world: 'ISOLATED',
           func: loginPage, args: [{ id: 'receipt', receiptOnly: true, email, redirectPages: [] }],
         }).catch(() => [])
         return answer?.frameId === 0 ? answer.result : undefined
+      }
+      if (deviceLimit) {
+        const terminal = await inspect(tabId)
+        if (signal.aborted || terminal === 'sessionEnded') return
+        if (terminal === 'deviceLimit') return terminal
+        continue
       }
       if (!settingsTab) {
         const landing = await inspect(tabId)

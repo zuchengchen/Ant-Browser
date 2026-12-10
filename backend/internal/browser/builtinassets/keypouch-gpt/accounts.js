@@ -1,5 +1,5 @@
 import { getVaultAccount, getVaultSession, listVaultAccounts, normalizeVaultSite, VAULT_PAGE_SIZE, VaultError } from './vault.js'
-import { loginToChatGPT, verifyAfterChallenge } from './login.js'
+import { deviceLimitMessage, loginToChatGPT, verifyAfterChallenge } from './login.js'
 import { sendLoginResult } from './receipt.js'
 import { openPairedVault } from './paired.js'
 import { localKey, localVault, requestedGPTLogin } from './local.js'
@@ -254,12 +254,14 @@ async function clearLoginEmailOverride() {
 
 async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
   if (login) return
-  const local = isRequestPage() || vault === localVault
+  const requested = isRequestPage()
+  const local = requested || vault === localVault
   newRead()
   login = new AbortController()
   const signal = login.signal
   targetTabId = undefined
-  const overrideEmail = await loginEmailOverride()
+  const overrideEmail = requested ? '' : await loginEmailOverride()
+  let pickerTabId, completed = false
   el('login-email').textContent = overrideEmail || record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
@@ -272,6 +274,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
     await navigator.locks.request('keypouch-gpt-login', { ifAvailable: true }, async lock => {
       if (!lock) {
         showSection('login', '此实例的另一个窗口正在登录 GPT，请在那个窗口继续。')
+        onStarted?.('busy')
         return
       }
       if (!local && await configuredSite(signal) !== site) {
@@ -285,6 +288,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         return
       }
       const tab = await chrome.tabs.getCurrent()
+      pickerTabId = tab?.id
       if (signal.aborted) return
       const create = { url: chatgptLoginURL(account.email), active: false }
       if (Number.isInteger(tab?.windowId)) create.windowId = tab.windowId
@@ -301,7 +305,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         return { value: code, expires }
       } : undefined
       const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, {
-        useAccountSwitcher: isRequestPage(),
+        useAccountSwitcher: requested,
         reauthenticateSameAccount,
         onRedirectStalled: waitForRedirectRetry,
       })
@@ -311,16 +315,21 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       let verdict = result.verdict
       if (result.waitForIdentity) {
         showSection('login', message)
-        verdict = await verifyAfterChallenge(target.id, account.email, signal)
+        const verification = await verifyAfterChallenge(target.id, account.email, signal)
         if (signal.aborted) return
-        if (verdict === 'success') message = reauthenticateSameAccount ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : '已确认此实例登录的是所选 ChatGPT 账号。'
+        if (verification) {
+          verdict = 'success'
+          message = verification === 'deviceLimit' ? deviceLimitMessage : reauthenticateSameAccount
+            ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : '已确认此实例登录的是所选 ChatGPT 账号。'
+        }
       }
       if (verdict && account.attempt) {
         const reported = await sendLoginResult(local ? record.site : site, account.attempt, record.email, verdict, signal)
         if (signal.aborted) return
         message += reported ? ' 已回填到 KeyPouch。' : ' 本次结果未能回填到 KeyPouch。'
       }
-      if (verdict === 'success' || result.status === 'success') await clearLoginEmailOverride()
+      completed = verdict === 'success' || result.status === 'success'
+      if (completed && !requested) await clearLoginEmailOverride()
       showSection('login', message, needsAttention)
     })
   } catch (error) {
@@ -333,6 +342,9 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
     login = undefined
     el('cancel').hidden = true
     el('choose-again').hidden = isRequestPage()
+  }
+  if (completed && !signal.aborted && Number.isInteger(pickerTabId)) {
+    await chrome.tabs.remove(pickerTabId).catch(() => {})
   }
 }
 

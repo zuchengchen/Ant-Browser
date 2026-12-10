@@ -157,6 +157,7 @@ function browser(t, spec) {
     document.baseURI = url; document.visibilityState = options.hidden ? 'hidden' : 'visible'; document.hasFocus = () => !options.background
     document.body = document.append('body')
     const main = document.body.append('main', { innerText: options.conversation ? '' : options.text || '' })
+    if (options.heading) main.append('h1', { innerText: options.heading })
     if (options.conversation) main.append('article', { 'data-message-author-role': 'user', innerText: options.text })
     if (options.composer) main.append('div', { contenteditable: 'true', innerText: options.composer })
     if (options.alert) main.append('div', { role: 'alert', innerText: options.alert })
@@ -218,6 +219,36 @@ function browser(t, spec) {
 }
 
 const verified = { kind: 'settings', text: 'Account\nEmail\n' + email }
+
+test('the official device limit page completes the selected login and keeps the OpenAI tab', async t => {
+  const limit = { url: auth + '/device-limit?auth_page=fixture', heading: 'Device limit reached' }
+  const b = browser(t, { kind: 'password', text: email, next: limit })
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.verdict, 'success')
+  assert.match(outcome.message, /设备数已达上限/)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
+  assert.deepEqual(b.urls, [auth + '/log-in/password', limit.url])
+  assert.equal(await verifyAfterChallenge(tabId, email, b.controller.signal), 'deviceLimit')
+})
+
+test('a device limit address alone cannot confirm a login', async t => {
+  const limit = { url: auth + '/device-limit?auth_page=fixture', heading: 'Device limit reached' }
+  const b = browser(t, limit)
+  const unverified = await b.run()
+  assert.equal(unverified.status, 'manual')
+  assert.equal(unverified.verdict, undefined)
+  for (const page of [
+    { ...limit, title: 'Session ended' },
+    { ...limit, heading: 'Another message' },
+    { ...limit, url: 'https://auth.openai.com.example.test/device-limit' },
+  ]) {
+    b.navigate({ kind: 'password', text: email, next: page })
+    const outcome = await b.run()
+    assert.equal(outcome.status, 'manual')
+    assert.equal(outcome.verdict, undefined)
+  }
+})
 
 function readonlyPasswordEmail(page, address = email) {
   const caption = page.form.append('label', { id: 'email-label', innerText: 'Email' })

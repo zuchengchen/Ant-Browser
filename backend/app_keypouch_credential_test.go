@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ed25519"
 	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -103,8 +104,8 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
 	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
-		name, mismatch                  string
-		launch, rejectLaunch, loadLater bool
+		name, mismatch                        string
+		launch, rejectLaunch, loadLater, busy bool
 	}{
 		{name: "credential delivery"},
 		{name: "credential delivery/wrong profile", mismatch: "profile"},
@@ -114,6 +115,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 		{name: "login launch/wrong profile", launch: true, mismatch: "profile"},
 		{name: "login launch/wrong extension", launch: true, mismatch: "extension"},
 		{name: "login launch/extension refused", launch: true, rejectLaunch: true},
+		{name: "login launch/instance busy", launch: true, busy: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profileDir, ext := t.TempDir(), t.TempDir()
@@ -238,6 +240,9 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 						}
 						applied.Add(1)
 						result["result"] = map[string]any{"value": !tc.rejectLaunch}
+						if tc.busy {
+							result["result"] = map[string]any{"value": "busy"}
+						}
 					}
 					if conn.WriteJSON(map[string]any{"id": command.Id, "result": result}) != nil {
 						return
@@ -254,8 +259,11 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			} else {
 				err = installGPTSession(ctx, port, profileDir, ext, &sample)
 			}
-			if wantErr := tc.mismatch != "" || tc.rejectLaunch; (err != nil) != wantErr {
+			if wantErr := tc.mismatch != "" || tc.rejectLaunch || tc.busy; (err != nil) != wantErr {
 				t.Fatalf("handoff error = %v, expected error: %t", err, wantErr)
+			}
+			if tc.busy && !errors.Is(err, errGPTLoginBusy) {
+				t.Fatalf("handoff error = %v, want instance busy", err)
 			}
 			var wantApplied int32 = 1
 			if tc.mismatch != "" {
@@ -264,7 +272,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			if calls := applied.Load(); calls != wantApplied {
 				t.Fatalf("handoff calls = %d, want %d", calls, wantApplied)
 			}
-			if tc.launch && err == nil {
+			if tc.launch && (err == nil || tc.busy) {
 				if closed.Load() != 0 || activated.Load() != 1 {
 					t.Fatal("expected the request tab to remain open and be activated")
 				}

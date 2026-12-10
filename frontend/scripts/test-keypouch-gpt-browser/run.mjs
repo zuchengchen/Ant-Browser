@@ -17,7 +17,6 @@ assert(/^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536, '需要�
 const signupPasswordRecovery = scenario === '--signup-password-recovery'
 assert(scenario === undefined || signupPasswordRecovery, '未知的登录测试场景')
 const pickerURL = /^chrome-extension:\/\/[a-p]{32}\/accounts\.html$/
-const success = '已确认此实例登录的是所选 ChatGPT 账号。'
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
 const fixture = JSON.parse(Buffer.concat(chunks).toString('utf8'))
@@ -380,27 +379,30 @@ try {
   await stub.bringToFront()
   await clickAction()
   const deadline = Date.now() + 65_000
-  let status = ''
+  let picker
   while (!failure && Date.now() < deadline) {
-    for (const page of context.pages()) {
-      if (!pickerURL.test(page.url())) continue
-      const email = await page.locator('#login-email').textContent({ timeout: 500 }).catch(() => '')
-      if (email !== fixture.email) continue
-      status = await page.locator('#status').textContent({ timeout: 500 }).catch(() => '')
-      if (status === success && counts.verified) break
+    if (!picker) {
+      for (const page of context.pages()) {
+        if (!pickerURL.test(page.url())) continue
+        const email = await page.locator('#login-email').textContent({ timeout: 500 }).catch(() => '')
+        if (email === fixture.email) {
+          picker = page
+          break
+        }
+      }
     }
-    if (status === success && counts.verified) break
+    if (counts.verified && picker?.isClosed()) break
     await new Promise(resolve => setTimeout(resolve, 150))
   }
   if (failure) throw failure
-  assert.equal(status, success, '扩展未确认登录成功 ' + JSON.stringify(counts))
+  assert(picker?.isClosed(), '核对登录账号后应关闭本次插件页面 ' + JSON.stringify(counts))
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
   assert.deepEqual(counts, {
     home: 1, logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
     passwordChoices: signupPasswordRecovery ? 0 : 1, freshLogins: signupPasswordRecovery ? 1 : 0,
     passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, keyRequests: 0,
   })
-  console.log(JSON.stringify({ nativeToolbarClicks: 1, ...counts, selectedAccountMatched: true }))
+  console.log(JSON.stringify({ nativeToolbarClicks: 1, ...counts, selectedAccountMatched: true, pickerClosed: true }))
 } finally {
   for (const page of context.pages()) {
     if (!initialPages.has(page)) await page.close().catch(() => {})

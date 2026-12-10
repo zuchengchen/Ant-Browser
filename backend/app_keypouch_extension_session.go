@@ -16,6 +16,7 @@ type gptSessionCall = func(string, map[string]any) (map[string]any, error)
 
 var chromiumExtensionID = regexp.MustCompile("^[a-p]{32}$")
 var errGPTSessionWrite = errors.New("实例的内置扩展未能接收 GPT 登录凭据")
+var errGPTLoginBusy = errors.New("目标实例已有 GPT 登录正在进行")
 
 const gptRequestPage = "accounts.html?keypouch-login=1"
 
@@ -79,13 +80,17 @@ func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, t
 				}
 			} catch {}
 			const {startRequestedLogin} = await import(chrome.runtime.getURL('accounts.js'))
-			return await startRequestedLogin(ticket, record) === true
+			return await startRequestedLogin(ticket, record)
 		}`
 		args := []map[string]any{{"value": ticket}, {"value": gptCredentialFields(credential)}}
-		if !callExtensionHandoff(page, objectID, launch, args) {
+		switch extensionHandoffValue(page, objectID, launch, args) {
+		case true:
+			return nil
+		case "busy":
+			return errGPTLoginBusy
+		default:
 			return errors.New("实例的内置扩展未能开始 GPT 登录")
 		}
-		return nil
 	})
 }
 
@@ -225,23 +230,28 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 	if err != nil || objectID == "" {
 		return errGPTCredentialTarget
 	}
-	if err := apply(page, objectID, extensionRoot); err != nil {
-		return err
-	}
-	if activateOnSuccess {
-		keepTab = true // The requested login runs in this page after CDP disconnects.
+	err = apply(page, objectID, extensionRoot)
+	if activateOnSuccess && (err == nil || errors.Is(err, errGPTLoginBusy)) {
+		keepTab = true // Keep the login or its explanation that the instance is busy.
 		_, _ = browser("Target.activateTarget", map[string]any{"targetId": id})
 	}
-	return nil
+	return err
 }
 
 func callExtensionHandoff(page gptSessionCall, objectID, command string, args []map[string]any) bool {
+	return extensionHandoffValue(page, objectID, command, args) == true
+}
+
+func extensionHandoffValue(page gptSessionCall, objectID, command string, args []map[string]any) any {
 	result, err := page("Runtime.callFunctionOn", map[string]any{
 		"objectId": objectID, "functionDeclaration": command,
 		"arguments": args, "awaitPromise": true, "returnByValue": true,
 	})
+	if err != nil {
+		return nil
+	}
 	ret, _ := result["result"].(map[string]any)
-	return err == nil && ret["value"] == true
+	return ret["value"]
 }
 
 func readBrowserExtensionPaths(ctx context.Context, page gptSessionCall) (any, error) {

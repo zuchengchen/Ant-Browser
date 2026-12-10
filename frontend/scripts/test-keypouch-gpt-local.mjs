@@ -235,7 +235,7 @@ async function picker(t, options = {}) {
   }
   const state = {
     entry: options.entry, clicked: options.clicked ?? false, keyReads: 0, storageReads: 0, permissionChecks: 0,
-    targets: [], tabUpdates: [], injections: [], storageEvents: event(), runtime,
+    targets: [], tabUpdates: [], removedTabs: [], injections: [], storageEvents: event(), runtime,
     targetURL: options.targetURL || 'https://chatgpt.com/', targetWindowId: options.targetWindowId ?? 2,
     pickerActive: options.pickerActive ?? true, outcome: options.outcome || 'success',
   }
@@ -243,7 +243,7 @@ async function picker(t, options = {}) {
     runtime,
     storage: { session: { get: async keys => {
       const names = Array.isArray(keys) ? keys : [keys]
-      if (names.length === 1 && names[0] === 'antRebindLoginEmail') return {}
+      if (names.length === 1 && names[0] === 'antRebindLoginEmail') return { antRebindLoginEmail: options.rebindEmail }
       state.storageReads++
       return { [localKey]: state.entry }
     } }, onChanged: state.storageEvents },
@@ -253,6 +253,7 @@ async function picker(t, options = {}) {
       onRemoved: event(), onActivated: event(), onDetached: event(),
       create: async args => { state.targets.push(args); return { id: 38 } },
       update: async (...args) => state.tabUpdates.push(args),
+      remove: async tabId => state.removedTabs.push(tabId),
     },
     scripting: { executeScript: async ({ args }) => {
       const [action] = args
@@ -266,7 +267,7 @@ async function picker(t, options = {}) {
     ? { hash: '', search: options.requestPageSearch, href: 'chrome-extension://fixture/accounts.html' + options.requestPageSearch }
     : { hash: options.requestPage ? '#keypouch-login' : '', search: '', href: options.requestPage ? 'chrome-extension://fixture/accounts.html#keypouch-login' : 'chrome-extension://fixture/accounts.html' })
   replaceGlobal(t, 'window', { addEventListener() {} })
-  replaceGlobal(t, 'navigator', { locks: { request: (_name, _options, task) => task({}) } })
+  replaceGlobal(t, 'navigator', { locks: { request: (_name, _options, task) => task(options.busy ? null : {}) } })
   replaceGlobal(t, 'fetch', async url => {
     state.keyReads++
     return { ok: true, json: async () => url.endsWith('/local-login-attempt') ? { attempt: options.attempt } : { site: source.site } }
@@ -299,6 +300,7 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
   assert(state.injections.every(action => !action.reauthenticateSameAccount))
   assert.equal(element('status').textContent, '已确认此实例登录的是所选 ChatGPT 账号。')
   assert.deepEqual(state.tabUpdates, [])
+  assert.deepEqual(state.removedTabs, [23])
   await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
   await nextTurn()
   assert.equal(state.targets.length, 1)
@@ -336,7 +338,10 @@ test('a desktop request still starts when the request marker is a query string o
 test('a dedicated page consumes the requested account once and leaves the saved account alone', async t => {
   const ticket = 'b'.repeat(32)
   const entry = { ...source, recordId: 178, email: 'requested@example.test', loginBinding: ticket + '.' + 'c'.repeat(43) }
-  const { state, element, accounts } = await picker(t, { requestPage: true, entry: source, attempt: 'a'.repeat(32) })
+  const { state, element, accounts } = await picker(t, {
+    requestPage: true, entry: source, attempt: 'a'.repeat(32),
+    rebindEmail: { email: 'rebind@example.test', at: Date.now() },
+  })
   assert.equal(state.targets.length, 0)
   assert.equal(state.storageReads, 0)
   await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
@@ -349,8 +354,20 @@ test('a dedicated page consumes the requested account once and leaves the saved 
   assert.equal(state.storageReads, 0)
   assert.equal(state.entry, source)
   await nextTurn()
+  assert.deepEqual(state.removedTabs, [23])
   assert.equal(accounts.startRequestedLogin(ticket, entry), false)
   assert.equal(state.targets.length, 1)
+})
+
+test('a desktop handoff reports a busy instance and shows why no login tab was opened', async t => {
+  const ticket = 'b'.repeat(32)
+  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
+  const { state, element, accounts } = await picker(t, { requestPage: true, busy: true })
+  assert.equal(await accounts.startRequestedLogin(ticket, entry), 'busy')
+  assert.match(element('status').textContent, /另一个窗口正在登录 GPT/)
+  assert.deepEqual(state.targets, [])
+  assert.deepEqual(state.removedTabs, [])
+  assert.equal(state.keyReads, 0)
 })
 
 test('a password-page click uses the existing OpenAI tab and makes no KeyPouch receipt or network request', async t => {
@@ -425,6 +442,7 @@ test('a background login result leaves the current tab selected until the user o
   const { state, element } = await picker(t, { clicked: true, entry: source, outcome: 'mismatch' })
   assert.match(element('status').textContent, /邮箱与所选账号不同/)
   assert.deepEqual(state.tabUpdates, [])
+  assert.deepEqual(state.removedTabs, [])
   await element('show-gpt').events.click()
   assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
 })
