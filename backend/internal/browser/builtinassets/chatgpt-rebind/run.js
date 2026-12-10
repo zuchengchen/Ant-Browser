@@ -617,7 +617,7 @@ async function loginWithGPT(tabId, email, windowId, say, step = 'login', sourceT
     } else {
       signupSince = 0
     }
-    if (Date.now() - requestedAt > 15000 && !pickerOpen && !await findLoggedInTab()) {
+    if (Date.now() - requestedAt > 15000 && !await findLoggedInTab()) {
       await requestKeyPouchLogin(target, email)
       requestedAt = Date.now()
     }

@@ -227,10 +227,10 @@ async function loginEmailOverride() {
   try {
     const stored = (await chrome.storage.session.get('antRebindLoginEmail')).antRebindLoginEmail
     const email = typeof stored?.email === 'string' ? stored.email.trim() : ''
-    if (!email || !/^[^\s@]+@[^\s@]+$/.test(email) || Date.now() - stored.at > 120_000) return { email: '', tabId: 0 }
-    return { email, tabId: Number.isInteger(stored.tabId) ? stored.tabId : 0 }
+    if (!email || !/^[^\s@]+@[^\s@]+$/.test(email) || Date.now() - stored.at > 120_000) return ''
+    return email
   } catch {
-    return { email: '', tabId: 0 }
+    return ''
   }
 }
 
@@ -245,8 +245,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
   login = new AbortController()
   const signal = login.signal
   targetTabId = undefined
-  const override = await loginEmailOverride()
-  const overrideEmail = override.email
+  const overrideEmail = await loginEmailOverride()
   el('login-email').textContent = overrideEmail || record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
@@ -273,21 +272,9 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       }
       const tab = await chrome.tabs.getCurrent()
       if (signal.aborted) return
-      const loginURL = chatgptLoginURL(account.email)
-      const create = { url: loginURL, active: false }
+      const create = { url: chatgptLoginURL(account.email), active: false }
       if (Number.isInteger(tab?.windowId)) create.windowId = tab.windowId
-      let target
-      if (override.tabId) {
-        try {
-          const existing = await chrome.tabs.get(override.tabId)
-          if (existing?.id && existing.incognito === false
-              && (!Number.isInteger(tab?.windowId) || existing.windowId === tab.windowId)) {
-            await chrome.tabs.update(existing.id, { url: loginURL })
-            target = existing
-          }
-        } catch { /* open a ChatGPT tab */ }
-      }
-      if (!target) target = await chrome.tabs.create(create)
+      const target = await chrome.tabs.create(create)
       targetTabId = target.id
       if (signal.aborted) return
       el('show-gpt').hidden = false
