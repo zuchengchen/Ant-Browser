@@ -33,6 +33,9 @@ const MofaImportExtensionID = "ahgeagcnemihfgepigpindnndfbckbbg"
 // OpenAIAPIKeysExtensionID identifies the bundled package in Ant's extension catalog.
 const OpenAIAPIKeysExtensionID = "jdmhgghofocpcolbgbiooahllecnfmcg"
 
+// OpenAIAnalyticsExtensionID identifies the bundled Analytics tab refresher.
+const OpenAIAnalyticsExtensionID = "oiganfclihjnjfmgnkooopppdblnlokg"
+
 // OutlookLoginExtensionID identifies the bundled Outlook sign-in extension.
 const OutlookLoginExtensionID = "mecapnmjhdjjejihnodlphneknhhenka"
 
@@ -161,6 +164,7 @@ var builtinExtensionSpecs = []builtinExtensionSpec{
 	{ID: KeyPouchGPTExtensionID, Dir: "keypouch-gpt", DefaultInstall: true},
 	{ID: MofaImportExtensionID, Dir: "mofa-import", DefaultInstall: true},
 	{ID: OpenAIAPIKeysExtensionID, Dir: "openai-api-keys", DefaultInstall: true},
+	{ID: OpenAIAnalyticsExtensionID, Dir: "openai-analytics", DefaultInstall: true},
 	{ID: OutlookLoginExtensionID, Dir: "outlook-login", DefaultInstall: true},
 	{ID: ChatGPTRebindExtensionID, Dir: "chatgpt-rebind", DefaultInstall: true},
 }
@@ -330,6 +334,8 @@ func (m *Manager) SyncBuiltinExtensions() error {
 			needsWrite = VerifyKeyPouchGPTFiles(targetDir) != nil
 		case MofaImportExtensionID:
 			needsWrite = VerifyMofaImportFiles(targetDir) != nil
+		case OpenAIAnalyticsExtensionID:
+			needsWrite = verifyBuiltinExtensionFiles(targetDir, sourceDir, manifest.Name) != nil
 		default:
 			needsWrite = m.builtinExtensionNeedsWrite(targetDir, manifest.Version)
 			writeFiles = writeBuiltinExtensionFiles
@@ -349,7 +355,11 @@ func (m *Manager) SyncBuiltinExtensions() error {
 		}
 		now := time.Now().Format(time.RFC3339)
 		if err == sql.ErrNoRows {
-			if err := m.ExtensionDAO.Upsert(Extension{
+			register := m.ExtensionDAO.Upsert
+			if dao, ok := m.ExtensionDAO.(*SQLiteExtensionDAO); ok && spec.ID == OpenAIAnalyticsExtensionID {
+				register = dao.registerAnalyticsDefault
+			}
+			if err := register(Extension{
 				ExtensionID:    spec.ID,
 				Name:           manifest.Name,
 				Version:        manifest.Version,

@@ -41,6 +41,16 @@ function normalizeComparableURL(value) {
   }
 }
 
+function isOpenAIAnalyticsURL(value) {
+  try {
+    const url = new URL(value);
+    return url.origin === 'https://platform.openai.com' &&
+      url.pathname.replace(/\/$/, '') === '/settings/organization/analytics/overview';
+  } catch {
+    return false;
+  }
+}
+
 function shouldReuseExistingPageByDefault(page, targetURL) {
   const currentURL = normalizeComparableURL(getPageURL(page));
   if (!currentURL || currentURL === 'about:blank') {
@@ -193,7 +203,8 @@ async function runScriptTask(payload, chromium) {
           });
           connectedBrowsers.add(browser);
           const context = browser.contexts()[0] || null;
-          const page = context && context.pages().length > 0 ? context.pages()[0] : null;
+          const pages = context ? context.pages() : [];
+          const page = pages.find(candidate => !isOpenAIAnalyticsURL(getPageURL(candidate))) || pages[0] || null;
           return {
             browser,
             context,
@@ -323,10 +334,13 @@ async function runScriptTask(payload, chromium) {
 
     let page = null;
     const currentPage = connection && connection.page ? connection.page : null;
+    const preserveAnalyticsPage = targetURL !== '' &&
+      isOpenAIAnalyticsURL(getPageURL(currentPage)) && !isOpenAIAnalyticsURL(targetURL);
     if (
       currentPage &&
       typeof currentPage.isClosed === 'function' &&
       !currentPage.isClosed() &&
+      !preserveAnalyticsPage &&
       (shouldReuseCurrentPage ||
         (!hasReuseCurrentPageOption && shouldReuseExistingPageByDefault(currentPage, targetURL)))
     ) {

@@ -33,6 +33,8 @@ type browserProcessMonitor struct {
 	// Captured under the manager lock when this process is first registered.
 	userDataDir string
 
+	skipAnalyticsExtension bool
+
 	mu        sync.Mutex
 	result    browserProcessExitResult
 	debugPort int

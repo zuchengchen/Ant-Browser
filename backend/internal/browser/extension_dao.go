@@ -73,12 +73,20 @@ func (d *SQLiteExtensionDAO) Get(extensionID string) (Extension, error) {
 }
 
 func (d *SQLiteExtensionDAO) Upsert(extension Extension) error {
+	return upsertExtension(d.db, extension)
+}
+
+type extensionExecer interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func upsertExtension(execer extensionExecer, extension Extension) error {
 	now := time.Now().Format(time.RFC3339)
 	if strings.TrimSpace(extension.InstalledAt) == "" {
 		extension.InstalledAt = now
 	}
 	extension.UpdatedAt = now
-	_, err := d.db.Exec(`
+	_, err := execer.Exec(`
 		INSERT INTO browser_extensions (extension_id, name, version, description, icon_data_url, manifest_json, source_url, install_dir, install_mode, package_path, package_hash, enabled, default_install, installed_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT(extension_id) DO UPDATE SET
@@ -113,6 +121,27 @@ func (d *SQLiteExtensionDAO) Upsert(extension Extension) error {
 		return fmt.Errorf("保存插件失败: %w", err)
 	}
 	return nil
+}
+
+// registerAnalyticsDefault adds Analytics to existing explicit selections on first install.
+func (d *SQLiteExtensionDAO) registerAnalyticsDefault(extension Extension) error {
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := upsertExtension(tx, extension); err != nil {
+		return err
+	}
+	now := time.Now().Format(time.RFC3339)
+	if _, err := tx.Exec(`
+		INSERT OR IGNORE INTO browser_profile_extensions (profile_id, extension_id, enabled, created_at, updated_at)
+		SELECT profile_id, ?, 1, ?, ? FROM browser_profile_extension_settings WHERE configured <> 0`,
+		extension.ExtensionID, now, now,
+	); err != nil {
+		return fmt.Errorf("更新现有实例的 Analytics 插件配置失败: %w", err)
+	}
+	return tx.Commit()
 }
 
 func (d *SQLiteExtensionDAO) SetEnabled(extensionID string, enabled bool) error {
@@ -240,7 +269,6 @@ func (d *SQLiteExtensionDAO) GetProfileSettings(profileID string) (ProfileExtens
 	}
 	return settings, rows.Err()
 }
-
 
 func (d *SQLiteExtensionDAO) SetProfileSettings(profileID string, extensionIDs []string, configured bool) (ProfileExtensionSettings, error) {
 	profileID = strings.TrimSpace(profileID)

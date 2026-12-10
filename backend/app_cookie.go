@@ -45,6 +45,7 @@ type CookieInfo struct {
 type cdpTarget struct {
 	WebSocketDebuggerUrl string `json:"webSocketDebuggerUrl"`
 	Type                 string `json:"type"`
+	URL                  string `json:"url"`
 }
 
 type cdpBrowserVersion struct {
@@ -97,6 +98,10 @@ func cdpDialWebSocket(wsURL string) (*websocket.Conn, error) {
 
 // cdpCall 向指定 debugPort 发送单次 CDP 命令并返回 result 字段
 func cdpCall(debugPort int, method string, params map[string]any) (map[string]any, error) {
+	return cdpCallOnPage(debugPort, "", method, params)
+}
+
+func cdpCallOnPage(debugPort int, pageURL string, method string, params map[string]any) (map[string]any, error) {
 	// 1. 获取 WebSocket 调试地址
 	body, err := cdpGetEndpointBody(debugPort, "/json")
 	if err != nil {
@@ -110,12 +115,12 @@ func cdpCall(debugPort int, method string, params map[string]any) (map[string]an
 
 	wsURL := ""
 	for _, t := range targets {
-		if t.Type == "page" && t.WebSocketDebuggerUrl != "" {
+		if t.Type == "page" && t.WebSocketDebuggerUrl != "" && (pageURL == "" || t.URL == pageURL) {
 			wsURL = t.WebSocketDebuggerUrl
 			break
 		}
 	}
-	if wsURL == "" && targets[0].WebSocketDebuggerUrl != "" {
+	if wsURL == "" && pageURL == "" {
 		wsURL = targets[0].WebSocketDebuggerUrl
 	}
 	if wsURL == "" {

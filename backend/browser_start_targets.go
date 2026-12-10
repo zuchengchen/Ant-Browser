@@ -158,7 +158,7 @@ func openBrowserStartTargets(debugPort int, targets []string) error {
 		return nil
 	}
 
-	_, navigateErr := cdpCall(debugPort, "Page.navigate", map[string]any{
+	_, navigateErr := cdpCallOnPage(debugPort, "about:blank", "Page.navigate", map[string]any{
 		"url": normalized[0],
 	})
 	if navigateErr == nil {

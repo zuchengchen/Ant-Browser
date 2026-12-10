@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "OpenAI Analytics",
+  "version": "1.0.0",
+  "description": "打开当前实例的 OpenAI Analytics 页面，每五分钟刷新一次。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1SKj6cs7NHhou6Fy1qetlYYcBngiPD90aXsWZd9ZlYKqYSlbI3mi5QRgoQOROkIiqYv36MSNXjG9oOGmWdlbyMZY7fh7qfkXFIs7y/sBe4BYjlgp+LpLiHEdcyXw0L3OKMj+CxcBrCCDtOg9CX0x9rfldY/aI0YZpIL3NoPymasttl9MaLXsJuCK8BfO1XjCsuLWu0ePt46gtzHgH2ThcW9HjSA3FGfW8WxTbFcr4HpQcEtnJNpjGpacbYqSFq7Rc86f1owaFX0jgzd24sWtXlZycH558fxxz0yEbeEcNuU8uzzYVt5wuAIytcVJ1G54fEs/JlDl1qGp4dlVsGp3CQIDAQAB",
+  "permissions": ["alarms", "storage"],
+  "host_permissions": ["https://platform.openai.com/*"],
+  "background": { "service_worker": "analytics.js" },
+  "incognito": "not_allowed"
+}

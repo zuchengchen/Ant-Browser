@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -65,6 +66,16 @@ func newBrowserStartInput(profileID string, extraLaunchArgs []string, startURLs 
 
 func (input browserStartInput) hasTemporaryProxy() bool {
 	return strings.TrimSpace(input.TemporaryProxyID) != "" || strings.TrimSpace(input.TemporaryProxyConfig) != ""
+}
+
+func (a *App) profileStartExtensionPaths(profile *BrowserProfile, skipAnalytics bool) []string {
+	paths := a.browserMgr.ProfileExtensionLoadPaths(profile)
+	if skipAnalytics {
+		paths = slices.DeleteFunc(paths, func(path string) bool {
+			return filepath.Base(path) == browser.OpenAIAnalyticsExtensionID
+		})
+	}
+	return paths
 }
 
 func (plan *browserStartPlan) releaseBridgeIfNeeded(a *App) {
@@ -181,7 +192,8 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 
 	// 插件通过启动参数加载未打包目录：只对本次启动生效，不写注册表、
 	// 不写 Chrome 的 Secure Preferences，宿主机与其他实例都不受影响。
-	extensionPaths := a.browserMgr.ProfileExtensionLoadPaths(profile)
+	// 登录态迁移使用临时直连实例，只加载原有插件。
+	extensionPaths := a.profileStartExtensionPaths(profile, input.RejectExistingRuntime)
 	instanceArgs := buildBrowserLaunchArgs(userDataDir, assignedDebugPort, effectiveProxy, fingerprintLaunchArgs, sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs, extensionPaths, launchTargets, restoreLastSession)
 	extensionWarning := ""
 	if err := a.prepareChatGPTRebindToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {

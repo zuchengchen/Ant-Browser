@@ -207,11 +207,14 @@ func TestSyncBuiltinExtensionsUpdatesOpenAIAPIKeysDescription(t *testing.T) {
 	}
 }
 
-func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
+func TestBuiltinExtensionDefaultsAndProfileOverrides(t *testing.T) {
 	m := newIsolationManager(t)
 	dao := m.ExtensionDAO
-	// An existing instance that explicitly chose no extensions must stay empty after upgrading.
+	// First install adds Analytics to both kinds of existing explicit selection.
 	if _, err := dao.SetProfileSettings("empty", nil, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dao.SetProfileSettings("configured", []string{OutlookLoginExtensionID}, true); err != nil {
 		t.Fatal(err)
 	}
 	if err := m.SyncBuiltinExtensions(); err != nil {
@@ -228,6 +231,13 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	apiKeys, err := dao.Get(OpenAIAPIKeysExtensionID)
 	if err != nil || !apiKeys.Enabled || !apiKeys.DefaultInstall || apiKeys.Name != "OpenAI API Keys" {
 		t.Fatalf("unexpected built-in OpenAI API Keys extension: %+v, %v", apiKeys, err)
+	}
+	analytics, err := dao.Get(OpenAIAnalyticsExtensionID)
+	if err != nil || !analytics.Enabled || !analytics.DefaultInstall || analytics.SourceURL != "builtin://openai-analytics" {
+		t.Fatalf("unexpected built-in OpenAI Analytics extension: %+v, %v", analytics, err)
+	}
+	if runtimeID, err := UnpackedExtensionID(analytics.InstallDir); err != nil || runtimeID != OpenAIAnalyticsExtensionID {
+		t.Fatalf("OpenAI Analytics extension ID = %q, %v", runtimeID, err)
 	}
 	outlook, err := dao.Get(OutlookLoginExtensionID)
 	if err != nil || !outlook.Enabled || !outlook.DefaultInstall || outlook.Name != "Outlook 登录" || outlook.SourceURL != "builtin://outlook-login" {
@@ -286,8 +296,12 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 			t.Fatalf("%s loads %v, want %v", profile, got, want)
 		}
 	}
-	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir)
-	check("empty")
+	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir, analytics.InstallDir)
+	check("empty", analytics.InstallDir)
+	check("configured", outlook.InstallDir, analytics.InstallDir)
+	if _, err := dao.SetProfileSettings("empty", nil, true); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := dao.SetProfileSettings("explicit", []string{KeyPouchGPTExtensionID}, true); err != nil {
 		t.Fatal(err)
 	}
@@ -300,7 +314,8 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir)
+	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir, analytics.InstallDir)
+	check("empty")
 	check("explicit", gpt.InstallDir)
 	if err := dao.SetEnabled(KeyPouchGPTExtensionID, false); err != nil {
 		t.Fatal(err)
@@ -317,7 +332,7 @@ func TestKeyPouchExtensionFollowsDefaultAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir)
+	check("inherit", mofa.InstallDir, analytics.InstallDir)
 	check("explicit")
 	check("explicit-outlook", outlook.InstallDir)
 }

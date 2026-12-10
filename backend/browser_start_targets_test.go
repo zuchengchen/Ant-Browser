@@ -1,11 +1,17 @@
 package backend
 
 import (
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
 	"slices"
 	"testing"
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
+
+	"github.com/gorilla/websocket"
 )
 
 func TestBuildBrowserLaunchTargetsRestoresSessionThenDefersStartPages(t *testing.T) {
@@ -59,6 +65,42 @@ func TestBuildBrowserLaunchTargetsLightStartDefersWithoutNewTabs(t *testing.T) {
 	}
 	if deferredNewTabs {
 		t.Fatal("deferredNewTabs = true, want false so light start can replace about:blank")
+	}
+}
+
+func TestOpenBrowserStartTargetsNavigatesTheStartupPlaceholder(t *testing.T) {
+	const startupURL = "https://example.com"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/json":
+			ws := "ws://" + r.Host
+			_ = json.NewEncoder(w).Encode([]cdpTarget{
+				{Type: "page", URL: "https://platform.openai.com/settings/organization/analytics/overview", WebSocketDebuggerUrl: ws + "/analytics"},
+				{Type: "page", URL: "about:blank", WebSocketDebuggerUrl: ws + "/placeholder"},
+			})
+		case "/placeholder":
+			upgrader := websocket.Upgrader{}
+			conn, err := upgrader.Upgrade(w, r, nil)
+			if err != nil {
+				return
+			}
+			defer conn.Close()
+			var command cdpMessage
+			if err := conn.ReadJSON(&command); err != nil {
+				t.Error(err)
+				return
+			}
+			if command.Method != "Page.navigate" || command.Params["url"] != startupURL {
+				t.Errorf("unexpected CDP command: %+v", command)
+			}
+			_ = conn.WriteJSON(cdpResponse{Id: command.Id})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	if err := openBrowserStartTargets(server.Listener.Addr().(*net.TCPAddr).Port, []string{startupURL}); err != nil {
+		t.Fatalf("startup placeholder was not selected: %v", err)
 	}
 }
 

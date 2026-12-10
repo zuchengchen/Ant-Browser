@@ -33,6 +33,7 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 		profile.LastError = startErr.Error()
 		return profile, startErr
 	}
+	monitor.skipAnalyticsExtension = input.RejectExistingRuntime
 	if err := cmd.Start(); err != nil {
 		startErr := fmt.Errorf("%s", describeChromeProcessStartError(plan.chromeBinaryPath, err))
 		log.Error("浏览器进程启动失败",

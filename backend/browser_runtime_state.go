@@ -161,7 +161,9 @@ func (a *App) markProfileDebugReadyLocked(profile *BrowserProfile, debugPort int
 	profile.LastError = ""
 	// Slow launches may reach the debugging port after the synchronous startup
 	// window. Newer kernels may need the same unpacked-extension load at this point.
-	a.loadProfileExtensionsLocked(profile, a.browserMgr.ProfileExtensionLoadPaths(profile))
+	monitor := a.browserProcessMonitors[profile.ProfileId]
+	skipAnalytics := monitor != nil && monitor.skipAnalyticsExtension
+	a.loadProfileExtensionsLocked(profile, a.profileStartExtensionPaths(profile, skipAnalytics))
 }
 
 func (a *App) setProfileDebugReady(profileId string, debugPort int) (*BrowserProfile, bool) {
