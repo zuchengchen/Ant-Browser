@@ -116,6 +116,10 @@ function loginPage(request) {
     for (const event of boundPassword ? ['pointerdown', 'keydown', 'input', 'paste'] : ['pointerdown', 'keydown', 'input']) {
       window.addEventListener(event, e => { if (e.isTrusted) stop() }, { capture: true, signal: guard.events.signal })
     }
+    window.addEventListener('pagehide', () => {
+      const fill = guard.fill
+      if (fill?.edited && !guard.submitted.has(fill.stage) && (fill.stage !== 'totp' || !fill.complete)) guard.interrupted ||= 'interrupted'
+    }, { signal: guard.events.signal })
     window.addEventListener('submit', event => {
       const fill = guard.fill
       if (fill?.complete && fill.form === event.target) {
@@ -907,7 +911,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
     return outcome
   }
   let interrupted = false, documentId, confirmedEmail = false, currentCode
-  let typing, delay = 0
+  let typing, delay = 0, workerCanTimeInput = true
   let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
   let passwordRetries = 0, passwordRetryAfter = 0, retrySequence = 0, confirmedRetry = 0, pendingRetry
   let retryStages = passwordRetryStages, restartDocumentId
@@ -967,10 +971,11 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         redirectDeadline = 0
         delay = 0
       }
-      if (delay && typing) {
+      if (delay && typing && workerCanTimeInput) {
         // The surrounding AbortSignal lives in the extension. Ending the run
         // also cancels the document's pending timer through the existing guard.
-        let onAbort
+        const waitLimit = AbortSignal.timeout(delay + 300)
+        let onAbort, onWaitLimit
         try {
           const wait = executeLoginScript(tabId, { documentIds: [typing.documentId] }, { id, delay }, waitForInput)
             .then(answer => answer.result, () => 'changed')
@@ -979,12 +984,22 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
             signal?.addEventListener('abort', onAbort, { once: true })
             if (stopped()) onAbort()
           })
-          const outcome = await Promise.race([wait, aborted])
+          const workerTimeout = new Promise(resolve => {
+            onWaitLimit = () => resolve('delayFallback')
+            waitLimit.addEventListener('abort', onWaitLimit, { once: true })
+          })
+          const outcome = await Promise.race([wait, aborted, workerTimeout])
           if (stopped()) return stoppedResult()
-          if (Object.hasOwn(messages, outcome)) return result(outcome)
+          if (outcome === 'delayFallback' || outcome === 'unavailable') {
+            // Chrome may not start the worker for an unpacked extension loaded on demand.
+            // The next inspection still checks the same document and its input guard.
+            workerCanTimeInput = false
+            if (outcome === 'unavailable') await pause(signal, delay)
+          } else if (Object.hasOwn(messages, outcome)) return result(outcome)
           if (outcome === 'changed' && typing && !typing.codeEntered) return result('interrupted')
         } finally {
           signal?.removeEventListener('abort', onAbort)
+          waitLimit.removeEventListener('abort', onWaitLimit)
         }
       } else if (delay) await pause(signal, delay)
       delay = 400

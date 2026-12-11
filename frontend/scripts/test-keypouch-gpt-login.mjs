@@ -1291,6 +1291,61 @@ test('leaving the pinned document stops its edit even while the worker wait is p
   assert.deepEqual(b.clicks, [])
 })
 
+test('a worker that never replies to the first email wait keeps login bounded', async t => {
+  for (const [name, navigateDuringWait] of [['same document continues', false], ['replaced document stays untouched', true]]) {
+    await t.test(name, async t => {
+      const emailPage = { kind: 'email', url: auth + '/log-in-or-create-account', hidden: true, background: true }
+      let waits = 0, firstTimeout
+      const b = browser(t, { ...emailPage, onInputWait: () => ++waits !== 1, next: {
+        kind: 'password', hidden: true, background: true, text: email, next: verified,
+      } })
+      t.mock.method(AbortSignal, 'timeout', milliseconds => {
+        const expiry = new AbortController()
+        if (firstTimeout === undefined) {
+          firstTimeout = milliseconds
+          setImmediate(() => {
+            if (navigateDuringWait) b.navigate(emailPage)
+            expiry.abort(new DOMException('The wait timed out', 'TimeoutError'))
+          })
+        }
+        return expiry.signal
+      })
+
+      const outcome = await b.run()
+      assert.ok(firstTimeout > b.workerDelays[0] && firstTimeout < 1000)
+      if (navigateDuringWait) {
+        assert.equal(outcome.status, 'manual')
+        assert.match(outcome.message, /停止/)
+        assert.deepEqual(b.edits.map(edit => edit.value), [email[0]])
+        assert.equal(b.page.field.value, '')
+        assert.deepEqual(b.clicks, [])
+      } else {
+        assert.equal(outcome.status, 'success', outcome.message)
+        assert.deepEqual(b.clicks.map(click => click.value), [email, password])
+        assert.deepEqual(b.edits.filter(edit => edit.kind === 'email').map(edit => edit.data), [...email])
+      }
+    })
+  }
+})
+
+test('an unavailable input worker falls back to a local pause and continues in the pinned page', async t => {
+  const b = browser(t, { kind: 'email', hidden: true, background: true, next: { kind: 'password', text: email, next: verified } })
+  const sendMessage = globalThis.chrome.runtime.sendMessage
+  let unavailable = false
+  globalThis.chrome.runtime.sendMessage = message => {
+    if (message.type !== 'keypouch-login-delay' || unavailable) return sendMessage(message)
+    unavailable = true
+    return Promise.resolve(undefined)
+  }
+
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success', outcome.message)
+  assert.ok(unavailable)
+  assert.ok(b.delays.some(milliseconds => milliseconds >= 80 && milliseconds <= 140))
+  assert.deepEqual(b.clicks.map(click => click.value), [email, password])
+  assert.deepEqual(b.edits.filter(edit => edit.kind === 'email').map(edit => edit.data), [...email])
+})
+
 test('cancelling the background picker wakes a pinned document wait without another edit', async t => {
   const b = browser(t, { kind: 'password', text: email, onInputWait: () => {
     b.controller.abort()
