@@ -2,7 +2,7 @@ import { EventsOn } from '../../../wailsjs/runtime/runtime'
 import { getBindings, getGoApp } from './runtime'
 
 const importStatuses = ['skipped', 'imported', 'reauthorized', 'group_added'] as const
-const importPhases = ['checking', 'waiting_for_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required', 'saving', 'opening_billing', 'billing_ready'] as const
+const importPhases = ['checking', 'waiting_for_oauth', 'retrying_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required', 'saving', 'opening_billing', 'billing_ready'] as const
 const billingStatuses = ['opened', 'login_required'] as const
 
 export type MofaImportPhase = typeof importPhases[number]

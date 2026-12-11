@@ -21,6 +21,7 @@ var (
 
 const (
 	mofaOAuthWaitingPhase              = "waiting_for_oauth"
+	mofaOAuthRetryingPhase             = "retrying_oauth"
 	mofaOAuthLoggingInPhase            = "logging_in"
 	mofaOAuthEmailEnteredPhase         = "email_entered"
 	mofaOAuthLoginRequiredPhase        = "login_required"
@@ -49,12 +50,17 @@ type mofaOAuthCDPEvent struct {
 		} `json:"request"`
 		Response struct {
 			URL     string         `json:"url"`
+			Status  int            `json:"status"`
 			Headers map[string]any `json:"headers"`
 		} `json:"response"`
 	} `json:"params"`
 }
 
-func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, email, password, totpSecret string, opened func(show func(context.Context) error), progress func(string)) (code, state string, err error) {
+func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, email, password, totpSecret string, opened func(show func(context.Context) error), progress func(string)) (string, string, error) {
+	return b.waitMofaOAuthWithRetry(ctx, flow, email, password, totpSecret, opened, progress, 30*time.Second)
+}
+
+func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockOAuth, email, password, totpSecret string, opened func(show func(context.Context) error), progress func(string), retryDelay time.Duration) (code, state string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
 	tab, closeTab, err := b.openBackgroundTab(ctx)
 	if err != nil {
@@ -75,6 +81,21 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 	conn.SetReadLimit(2 << 20)
 	deadline, _ := ctx.Deadline()
 	_ = conn.SetReadDeadline(deadline)
+	events := make(chan mofaOAuthCDPEvent, 32)
+	go func() {
+		defer close(events)
+		for {
+			var msg mofaOAuthCDPEvent
+			if conn.ReadJSON(&msg) != nil {
+				return
+			}
+			select {
+			case events <- msg:
+			case <-ctx.Done():
+				return
+			}
+		}
+	}()
 
 	var nextID int
 	send := func(method string, params map[string]any) (int, error) {
@@ -83,11 +104,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		return nextID, conn.WriteJSON(cdpMessage{Id: nextID, Method: method, Params: params})
 	}
 	readResult := func(id int) (map[string]any, error) {
-		for {
-			var msg mofaOAuthCDPEvent
-			if err := conn.ReadJSON(&msg); err != nil {
-				return nil, err
-			}
+		for msg := range events {
 			if msg.Id == id {
 				if msg.Error != nil {
 					return nil, errMofaOAuthPage
@@ -95,6 +112,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 				return msg.Result, nil
 			}
 		}
+		return nil, errMofaOAuthClosed
 	}
 	frameCommand, err := send("Page.getFrameTree", nil)
 	if err != nil {
@@ -120,21 +138,19 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		return "", "", errMofaOAuthPage
 	}
 	accountPages := mofaOAuthAccountPages{frameID: frameID, email: mofaStockEmail(email), password: password, totpSecret: totpSecret, state: flow.State}
-	if accountPages.email != "" || progress != nil {
-		observe, err := send("Page.enable", nil)
+	observe, err := send("Page.enable", nil)
+	if err != nil {
+		return "", "", errMofaOAuthPage
+	}
+	_, err = readResult(observe)
+	accountPages.observing = err == nil && accountPages.email != ""
+	if err == nil {
+		network, err := send("Network.enable", map[string]any{"maxPostDataSize": 0})
 		if err != nil {
 			return "", "", errMofaOAuthPage
 		}
-		_, err = readResult(observe)
-		accountPages.observing = err == nil && accountPages.email != ""
-		if err == nil {
-			network, err := send("Network.enable", map[string]any{"maxPostDataSize": 0})
-			if err != nil {
-				return "", "", errMofaOAuthPage
-			}
-			// Progress falls back to the page URL if network observation is unavailable.
-			_, _ = readResult(network)
-		}
+		// OAuth can still finish without network events. Recovery then has no proof of a safe GET.
+		_, _ = readResult(network)
 	}
 	navigate, err := send("Page.navigate", map[string]any{"url": flow.AuthURL})
 	if err != nil {
@@ -154,14 +170,47 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		opened(showAuthorization)
 	}
 	page := mofaOAuthPageProgress{frameID: frameID}
+	recovery := mofaOAuthRecovery{frameID: frameID, initialURL: flow.AuthURL, state: flow.State}
+	retryTimer := time.NewTicker(retryDelay)
+	defer retryTimer.Stop()
 	focused := make(map[string]bool)
 	phase := mofaOAuthWaitingPhase
+	retrying := false
+	reportRetry := func() {
+		retrying = true
+		if progress != nil {
+			progress(mofaOAuthRetryingPhase)
+		}
+	}
 	if progress != nil {
 		progress(phase)
 	}
 	for {
 		var msg mofaOAuthCDPEvent
-		if err := conn.ReadJSON(&msg); err != nil {
+		var ok bool
+		// Drain browser events before considering a retry so a queued navigation
+		// or callback wins over the timer.
+		select {
+		case msg, ok = <-events:
+		default:
+			select {
+			case msg, ok = <-events:
+			case <-ctx.Done():
+			case <-retryTimer.C:
+				if ctx.Err() == nil && page.challengeLoader == "" {
+					id, started, err := recovery.inspect(send)
+					if err != nil {
+						return "", "", errMofaOAuthClosed
+					}
+					if started {
+						navigate = id
+						reportRetry()
+					}
+				}
+				continue
+			}
+		}
+		if !ok {
 			if !time.Now().Before(deadline) {
 				switch phase {
 				case mofaOAuthEmailEnteredPhase:
@@ -178,6 +227,21 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 		}
 		if msg.Method != "Fetch.requestPaused" || msg.Params.RequestID == "" {
 			next := page.observe(msg)
+			if restarted := recovery.observe(msg); restarted != "" {
+				delete(accountPages.attempted, restarted)
+			}
+			if page.challengeLoader != "" {
+				recovery.probe = 0
+			}
+			if recovery.probe != 0 && msg.Id == recovery.probe {
+				started, err := recovery.resume(msg, send)
+				if err != nil {
+					return "", "", errMofaOAuthClosed
+				}
+				if started {
+					reportRetry()
+				}
+			}
 			loginPhase, err := accountPages.handle(msg, page.challengeLoader != "", send)
 			if err != nil {
 				return "", "", errMofaOAuthClosed
@@ -198,8 +262,9 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 			if next == "" {
 				continue
 			}
-			if next != phase {
+			if next != phase || retrying {
 				phase = next
+				retrying = false
 				if progress != nil {
 					progress(phase)
 				}

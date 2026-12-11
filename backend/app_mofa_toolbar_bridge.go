@@ -23,7 +23,7 @@ import (
 
 const (
 	mofaToolbarPath        = "/mofa/import"
-	mofaToolbarVersion     = "1.0.15"
+	mofaToolbarVersion     = "1.0.16"
 	mofaToolbarStream      = "application/x-ndjson"
 	mofaToolbarFocusAction = "focus_oauth"
 )
@@ -185,7 +185,7 @@ func serveMofaToolbarImport(w http.ResponseWriter, stream bool, run func(func(st
 		}
 		progress = func(phase string) {
 			switch phase {
-			case "checking", mofaOAuthWaitingPhase, mofaOAuthLoggingInPhase, mofaOAuthLoginRequiredPhase, mofaOAuthEmailEnteredPhase, mofaOAuthVerificationRequiredPhase, "saving", mofaPlatformBillingOpeningPhase, mofaPlatformBillingReadyPhase:
+			case "checking", mofaOAuthWaitingPhase, mofaOAuthRetryingPhase, mofaOAuthLoggingInPhase, mofaOAuthLoginRequiredPhase, mofaOAuthEmailEnteredPhase, mofaOAuthVerificationRequiredPhase, "saving", mofaPlatformBillingOpeningPhase, mofaPlatformBillingReadyPhase:
 				send(mofaToolbarReply{Phase: phase})
 			}
 		}

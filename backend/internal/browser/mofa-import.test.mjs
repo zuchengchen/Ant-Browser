@@ -58,7 +58,8 @@ function mockPermitStorage(t, permit) {
 test('the import page and toolbar show the plugin version', async () => {
   const html = await readFile(new URL('import.html', extensionDir), 'utf8')
   assert.match(html, /<h1>导入到 MOFA <span id="version"><\/span><\/h1>/)
-  assert.equal(pluginManifest.version, '1.0.15')
+  assert.equal(pluginManifest.version, '1.0.16')
+  assert.equal(pluginManifest.background.service_worker, 'toolbar-v1-0-16.js')
   assert.equal(pluginManifest.action.default_title, '导入到 MOFA')
 })
 
@@ -334,6 +335,9 @@ test('only an explicit click during this import can focus its authorization tab'
   assert.equal(button.hidden, false)
   await phase('verification_required')
   assert.match(labels.status.textContent, /完成 OpenAI 安全验证/)
+  assert.equal(button.hidden, false)
+  await phase('retrying_oauth')
+  assert.match(labels.status.textContent, /正在重试 OpenAI 授权/)
   assert.equal(button.hidden, false)
   click()
   await setImmediate()
