@@ -480,6 +480,62 @@ function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, cur
   return actions
 }
 
+test('signup recovery can reopen Add account after a fresh login redirects to the signed-in homepage', async t => {
+  const home = 'https://chatgpt.com/'
+  const current = 'current@example.test'
+  const spare = 'spare@example.test'
+  const prompt = loginEntry + '?next=' + encodeURIComponent('/?account_switch=true')
+  const verification = {
+    kind: 'totp', url: auth + '/email-verification?auth_page=initial',
+    text: 'Check your inbox\nEnter the verification code to create your account', loseSubmit: true,
+  }
+  let restarts = 0, logouts = 0, recoveryActions
+  const b = browser(t, {
+    url: home,
+    accountSettings: () => ({ kind: 'settings', text: 'Email\n' + (b.clicks.some(click => click.kind === 'password') ? email : current) }),
+    restartLogin() {
+      restarts++
+      b.navigate({ url: loginEntry, onTabPoll() {
+        b.navigate({ url: home })
+        recoveryActions = sameAccountSwitcher(b, [current], () => {
+          b.navigate({ kind: 'email', url: prompt, next: { kind: 'password', text: email, next: verified } })
+        })
+      } })
+    },
+  })
+  const actions = sameAccountSwitcher(b, [current, spare], () => {
+    const dialog = b.page.main.append('div', { role: 'dialog', innerText: 'Choose an account to log out' })
+    const active = dialog.append('button', { innerText: `Current account\n${current}`, 'aria-pressed': 'true' })
+    active.onClick = () => assert.fail('selected the current account for logout')
+    const inactive = dialog.append('button', { innerText: `Spare account\n${spare}`, 'aria-pressed': 'false' })
+    inactive.onClick = () => {
+      inactive['aria-pressed'] = 'true'
+      active['aria-pressed'] = 'false'
+    }
+    dialog.append('button', { innerText: 'Log out and continue' }).onClick = () => {
+      assert.equal(inactive['aria-pressed'], 'true')
+      logouts++
+      b.navigate({ kind: 'email', url: prompt, next: verification })
+    }
+  })
+  const sendMessage = globalThis.chrome.runtime.sendMessage
+  globalThis.chrome.runtime.sendMessage = async message => {
+    if (message.stage !== 'restartLogin') return sendMessage(message)
+  }
+
+  const outcome = await b.run(account, undefined, { useAccountSwitcher: true })
+  assert.equal(outcome.status, 'success', outcome.message)
+  assert.equal(outcome.verdict, 'success')
+  assert.equal(restarts, 1)
+  assert.equal(logouts, 1)
+  assert.deepEqual(actions, ['add'])
+  assert.deepEqual(recoveryActions, ['add'])
+  assert.deepEqual(b.clicks.map(({ value }) => value), [email, email, password])
+  assert.deepEqual(b.urls, [home, prompt, verification.url, loginEntry, home, prompt, auth + '/log-in/password', settings, home])
+  assert.ok(!b.calls.some(call => call.url === loginEntry), 'the fresh public login entry redirected before inspection')
+  assert.ok(!b.calls.some(call => call.url === verification.url && call.value !== undefined))
+})
+
 test('an explicit first-party re-login waits for Add account navigation to commit before submitting email, password and authenticator once', async t => {
   const home = 'https://chatgpt.com/'
   const menus = []

@@ -38,7 +38,7 @@ const redirectRetryWindow = 120_000
 const passwordRetryLimit = 2
 const passwordRetryDelay = 2000
 const passwordRetryStages = ['email', 'usePassword', 'openPasswordLogin', 'password']
-const loginRestartStages = ['login', 'selectAccount', 'anotherAccount', ...passwordRetryStages]
+const loginRestartStages = ['login', 'addAccount', 'selectAccount', 'anotherAccount', ...passwordRetryStages]
 
 function result(reason) {
   const [status, message] = messages[reason]
@@ -157,6 +157,7 @@ function loginPage(request) {
     // The browser can restore an earlier form with its isolated world intact.
     for (const step of request.retryStages) guard.submitted.delete(step)
     if (request.retryStages.includes(guard.fill?.stage)) guard.fill = undefined
+    if (request.retryStages.includes('addAccount')) delete guard.menuClicks
     delete guard.passwordOptionDeadline
     delete guard.passwordIdentityDeadline
     guard.retry = request.retry
@@ -352,6 +353,7 @@ function loginPage(request) {
     if (limitDialogs.length) {
       if (limitDialogs.length !== 1 || !guard.submitted.has('addAccount') || !guard.logoutAccount) return 'accountLimit'
       if (guard.submitted.has('confirmSignOut')) return 'waiting'
+      if (request.confirmedSignOut) return 'accountLimit'
       const actions = shown(limitDialogs[0], 'button,[role="button"]').filter(el => !el.closest(userContent))
       const choices = actions.map(el => ({ el, email: loginAccountEmail(el) })).filter(choice => choice.email)
       const active = choices.filter(choice => choice.email === guard.logoutAccount.current)
@@ -918,13 +920,11 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
   const confirmRetry = retry => {
     if (!pendingRetry || pendingRetry.retry !== retry) return
     const restarting = pendingRetry.stage === 'restartLogin'
-    for (const step of restarting ? loginRestartStages : passwordRetryStages) {
+    retryStages = restarting ? loginRestartStages : passwordRetryStages
+    for (const step of retryStages) {
       if (submitted.get(step) <= pendingRetry.startedAt) submitted.delete(step)
     }
-    if (restarting) {
-      confirmedEmail = false
-      retryStages = loginRestartStages
-    }
+    if (restarting) confirmedEmail = false
     confirmedRetry = retry
     pendingRetry = undefined
   }
@@ -1012,7 +1012,9 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         return result('external')
       }
       const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
-      const openedLogin = submitted.has('login') || submitted.has('addAccount') && !submitted.has('returnFromSignOut')
+      const addAccountAt = submitted.get('addAccount')
+      const returnedFromSignOutAt = submitted.get('returnFromSignOut') ?? -Infinity
+      const openedLogin = submitted.has('login') || addAccountAt !== undefined && addAccountAt > returnedFromSignOutAt
         || reauthenticateSameAccount && submitted.has('email')
       // Add account can start loading the email page while the old homepage
       // still handles injections. Leave that navigation to ChatGPT.
@@ -1050,8 +1052,9 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         if (stopped()) return stoppedResult()
         if (current.pendingUrl || current.status === 'loading' || current.url !== tab.url) continue
       }
-      if (pendingRetry?.stage === 'restartLogin' && documentId !== pendingRetry.documentId && tab.url === loginEntry && !tab.pendingUrl) {
-        // The committed public entry can confirm a restart whose script reply was lost.
+      if (pendingRetry?.stage === 'restartLogin' && documentId !== pendingRetry.documentId && !tab.pendingUrl && tab.status === 'complete'
+        && (tab.url === loginEntry || tab.url === 'https://chatgpt.com/')) {
+        // An existing session can send the public login entry straight to ChatGPT's homepage.
         confirmRetry(pendingRetry.retry)
       }
       if (info.retry !== confirmedRetry) continue
