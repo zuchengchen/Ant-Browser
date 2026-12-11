@@ -22,10 +22,11 @@ import (
 )
 
 const (
-	mofaToolbarPath        = "/mofa/import"
-	mofaToolbarVersion     = "1.0.16"
-	mofaToolbarStream      = "application/x-ndjson"
-	mofaToolbarFocusAction = "focus_oauth"
+	mofaToolbarPath            = "/mofa/import"
+	mofaToolbarVersion         = "1.0.16"
+	mofaToolbarPreviousVersion = "1.0.15"
+	mofaToolbarStream          = "application/x-ndjson"
+	mofaToolbarFocusAction     = "focus_oauth"
 )
 
 type mofaToolbarSource struct {
@@ -366,9 +367,11 @@ func (b *mofaToolbarBridge) claimDocument(ctx context.Context, instance mofaBrow
 		return false
 	}
 	defer closePage()
+	// An open Chromium instance retains the previous manifest after Ant updates.
+	// Both versions use the same toolbar permit and one-time browser challenge.
 	expr := fmt.Sprintf(`window === window.top && location.href === %q && chrome.runtime?.id === %q &&
-		chrome.runtime.getManifest().version === %q && chrome.extension?.inIncognitoContext === false &&
-		globalThis.antMofaClaimBridge?.(%q) === true`, tabURL, b.extensionID, mofaToolbarVersion, digest)
+		[%q, %q].includes(chrome.runtime.getManifest().version) && chrome.extension?.inIncognitoContext === false &&
+		globalThis.antMofaClaimBridge?.(%q) === true`, tabURL, b.extensionID, mofaToolbarVersion, mofaToolbarPreviousVersion, digest)
 	response, err := page("Runtime.evaluate", map[string]any{"expression": expr, "returnByValue": true})
 	value, _ := response["result"].(map[string]any)
 	return err == nil && value["value"] == true

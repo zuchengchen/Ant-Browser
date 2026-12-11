@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -15,6 +16,7 @@ import (
 	"testing"
 
 	"ant-chrome/backend/internal/browser"
+	"github.com/gorilla/websocket"
 )
 
 func TestMofaToolbarBridgeRequestBoundary(t *testing.T) {
@@ -146,6 +148,107 @@ func TestMofaToolbarBridgeFocusOnlyItsActiveJob(t *testing.T) {
 	requestFocus(site, proof, bridge.origin, http.StatusConflict)
 	if shown != 2 {
 		t.Fatalf("opened the authorization page %d times, want 2", shown)
+	}
+}
+
+func TestMofaToolbarBridgeClaimsOnlyCompatibleActiveDocuments(t *testing.T) {
+	const target = "11223344556677889900112233445566"
+	bridge := mofaToolbarBridge{extensionID: strings.Repeat("a", 32), extensionDir: t.TempDir()}
+	bridge.origin = "chrome-extension://" + bridge.extensionID
+	digest := strings.Repeat("ab", 32)
+	tabURL := bridge.origin + "/import.html#ant-mofa-" + digest
+	wantExpression := fmt.Sprintf(`window === window.top && location.href === %q && chrome.runtime?.id === %q &&
+		["1.0.16", "1.0.15"].includes(chrome.runtime.getManifest().version) && chrome.extension?.inIncognitoContext === false &&
+		globalThis.antMofaClaimBridge?.(%q) === true`, tabURL, bridge.extensionID, digest)
+	compact := func(source string) string { return strings.Join(strings.Fields(source), " ") }
+	for _, scenario := range []struct {
+		name, version  string
+		wrongTargetURL bool
+		wrongPath      bool
+		wrongFrame     bool
+		incognito      bool
+		want           bool
+	}{
+		{name: "current active extension", version: "1.0.16", want: true},
+		{name: "previous active extension", version: "1.0.15", want: true},
+		{name: "older active extension", version: "1.0.14"},
+		{name: "unknown future extension", version: "1.0.17"},
+		{name: "wrong URL for the target", version: "1.0.15", wrongTargetURL: true},
+		{name: "extension from another directory", version: "1.0.15", wrongPath: true},
+		{name: "nested claim document", version: "1.0.15", wrongFrame: true},
+		{name: "incognito extension", version: "1.0.15", incognito: true},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			permit := make(chan struct{}, 1)
+			permit <- struct{}{}
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upgrader := websocket.Upgrader{}
+				conn, err := upgrader.Upgrade(w, r, nil)
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				defer conn.Close()
+				for {
+					var call cdpMessage
+					if conn.ReadJSON(&call) != nil {
+						return
+					}
+					var result map[string]any
+					switch call.Method {
+					case "Target.getTargetInfo":
+						if call.Params["targetId"] != target {
+							t.Error("target lookup used the wrong target")
+						}
+						address := tabURL
+						if scenario.wrongTargetURL {
+							address = bridge.origin + "/import.html#ant-mofa-another-proof"
+						}
+						result = map[string]any{"targetInfo": map[string]any{"targetId": target, "url": address, "type": "page"}}
+					case cdpMethodExtensionsGet:
+						path := bridge.extensionDir
+						if scenario.wrongPath {
+							path = filepath.Join(path, "unrelated")
+						}
+						result = map[string]any{"extensions": []map[string]any{{"id": bridge.extensionID, "path": path}}}
+					case "Runtime.evaluate":
+						if r.URL.Path != "/devtools/page/"+target || scenario.wrongPath || scenario.wrongTargetURL {
+							t.Error("an unverified target reached the document claim")
+						}
+						expression, _ := call.Params["expression"].(string)
+						if compact(expression) != compact(wantExpression) {
+							t.Error("document claim omitted or changed an authorization predicate")
+						}
+						claimed := false
+						if !scenario.wrongFrame && !scenario.incognito && (scenario.version == "1.0.16" || scenario.version == "1.0.15") {
+							select {
+							case <-permit:
+								claimed = true
+							default:
+							}
+						}
+						result = map[string]any{"result": map[string]any{"value": claimed}}
+					default:
+						t.Errorf("unexpected CDP method %q", call.Method)
+						return
+					}
+					if err := conn.WriteJSON(cdpResponse{Id: call.Id, Result: result}); err != nil {
+						t.Error(err)
+						return
+					}
+				}
+			}))
+			defer server.Close()
+			address := strings.TrimPrefix(server.URL, "http://")
+			instance := mofaBrowser{address: address, socket: "ws://" + address + "/devtools/browser/fixture"}
+			ctx := context.Background()
+			if got := bridge.claimDocument(ctx, instance, target, tabURL, digest); got != scenario.want {
+				t.Fatalf("document claim = %t, want %t", got, scenario.want)
+			}
+			if scenario.want && bridge.claimDocument(ctx, instance, target, tabURL, digest) {
+				t.Error("already consumed permit was accepted again")
+			}
+		})
 	}
 }
 
