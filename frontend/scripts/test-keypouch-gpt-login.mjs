@@ -1261,18 +1261,20 @@ test('background input inserts one character at a time with Unicode, whitespace 
   assert.equal((await b.run(selected)).status, 'success')
   assert.equal(b.urls.at(-1), 'https://chatgpt.com/')
   assert.ok(b.calls.every(call => !call.foreground))
+  assert.deepEqual(b.clicks.map(item => item.kind), ['email', 'password', 'totp'])
   for (const { kind, value, at } of b.clicks) {
     const entries = b.edits.filter(edit => edit.kind === kind)
     assert.deepEqual(entries.map(edit => edit.data), [...value])
     assert.deepEqual(entries.map(edit => edit.value), [...value].map((_, i, chars) => chars.slice(0, i + 1).join('')))
     assert.ok(entries.every(edit => edit.inputType === 'insertText' && edit.focused))
     const intervals = entries.slice(1).map((edit, i) => edit.at - entries[i].at)
-    assert.ok(intervals.every(n => n >= 80 && n <= 140))
+    const [minimum, maximum] = kind === 'totp' ? [15, 25] : [25, 45]
+    assert.ok(intervals.every(n => n >= minimum && n <= maximum))
     assert.ok(new Set(intervals).size > 1)
-    assert.ok(at - entries.at(-1).at >= 350 && at - entries.at(-1).at <= 500)
+    assert.ok(at - entries.at(-1).at >= 180 && at - entries.at(-1).at <= 240)
   }
   assert.ok(b.delays.every(ms => ms === 400), 'the background picker must never time a character or pre-submit pause')
-  assert.ok(b.workerDelays.some(ms => ms <= 140) && b.workerDelays.some(ms => ms >= 350))
+  assert.ok(b.workerDelays.some(ms => ms <= 25) && b.workerDelays.some(ms => ms >= 180))
 })
 
 test('an expiring authenticator code is refreshed while other windows have focus', async t => {
@@ -1397,7 +1399,7 @@ test('an unavailable input worker falls back to a local pause and continues in t
   const outcome = await b.run()
   assert.equal(outcome.status, 'success', outcome.message)
   assert.ok(unavailable)
-  assert.ok(b.delays.some(milliseconds => milliseconds >= 80 && milliseconds <= 140))
+  assert.ok(b.delays.some(milliseconds => milliseconds >= 25 && milliseconds <= 45))
   assert.deepEqual(b.clicks.map(click => click.value), [email, password])
   assert.deepEqual(b.edits.filter(edit => edit.kind === 'email').map(edit => edit.data), [...email])
 })
@@ -1501,7 +1503,7 @@ test('a late password submit receipt cannot complete the authenticator step in t
       b.navigate(verified)
     }
     page.onInject = (outcome, payload) => {
-      if (outcome === 'ready' && payload.delay >= 350 && codeInputs === 6 && lateReceipt) {
+      if (outcome === 'ready' && payload.delay !== undefined && codeInputs === 6 && lateReceipt) {
         void deliver(lateReceipt)
         lateReceipt = undefined
       }

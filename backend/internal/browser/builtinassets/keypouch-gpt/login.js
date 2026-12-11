@@ -1185,9 +1185,14 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         submitted.delete(stage)
         if (outcome === 'typing' || outcome === 'filled') {
           typing = { stage, documentId, codeEntered: stage === 'totp' && outcome === 'filled' }
-          // Give each edit an interval, and leave time for the page's
-          // input validation to settle before moving on from a finished field.
-          delay = outcome === 'typing' ? 80 + Math.floor(Math.random() * 61) : 350 + Math.floor(Math.random() * 151)
+          if (outcome === 'filled') {
+            // Leave time for the page's input validation before submitting.
+            delay = 180 + Math.floor(Math.random() * 61)
+          } else if (stage === 'totp') {
+            delay = 15 + Math.floor(Math.random() * 11)
+          } else {
+            delay = 25 + Math.floor(Math.random() * 21)
+          }
         }
       }
     }
