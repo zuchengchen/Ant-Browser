@@ -461,8 +461,10 @@ function loginPage(request) {
   if (stage) {
     if (button && !enabled(button)) return 'waiting'
   } else if (emailVerification && signupCopy) {
-    if (request.restartedLogin) return 'signup'
-    stage = 'restartLogin'
+    // A fresh login can return to this copy even after the selected email was submitted.
+    if (!request.restartedLogin) stage = 'restartLogin'
+    else if (request.confirmedEmail && request.offerPassword && !request.openedPasswordLogin) stage = 'openPasswordLogin'
+    else return 'signup'
   } else if (password && (!chat || chatLoginSurface)) {
     const purposes = (password.autocomplete || '').split(/\s+/)
     const sharedEntry = /^\/log-in-or-create-account\/?$/.test(here.pathname) && purposes.includes('current-password')
@@ -1009,6 +1011,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
           email, confirmedEmail,
           offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher: useAccountSwitcher || reauthenticateSameAccount,
           restartedLogin: submitted.has('restartLogin'),
+          openedPasswordLogin: submitted.has('openPasswordLogin'),
           confirmedSignOut: useAccountSwitcher && !reauthenticateSameAccount && submitted.has('confirmSignOut'),
           verifyingSwitch: reauthenticateSameAccount ? openedLogin && !!reauthEntryDocument && documentId !== reauthEntryDocument
             : useAccountSwitcher && (switchedAt !== undefined || confirmedEmail),
@@ -1082,7 +1085,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         return finishResult('success')
       }
       if (stage === 'deviceLimit' && (tab.pendingUrl || tab.status === 'loading')) continue
-      if (stage === 'signupPassword' && documentId === restartDocumentId
+      if (['signup', 'signupPassword', 'openPasswordLogin'].includes(stage) && documentId === restartDocumentId
         && (tab.pendingUrl || tab.status === 'loading' || Date.now() - submitted.get('restartLogin') < 4000)) continue
       if (stage === 'credentialRejected' || Object.hasOwn(messages, stage)) return finishResult(stage)
       if (!stage || stage === 'waiting') continue

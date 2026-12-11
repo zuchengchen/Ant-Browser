@@ -968,6 +968,57 @@ test('create-your-account inbox copy restarts login once then reports signup', a
   assert.equal(b.page.url, verificationURL)
 })
 
+test('a repeated signup-code page tries the official password login once for the submitted account', async t => {
+  const firstVerificationURL = auth + '/email-verification?auth_page=initial'
+  const retryVerificationURL = auth + '/email-verification?auth_page=retry'
+  const passwordURL = auth + '/log-in/password?auth_page=retry'
+  const copy = `Enter the verification code we just sent to ${email} to create your account`
+  const passwordPage = (url, address) => ({ kind: 'password', url, text: address, next: verified })
+  const scenarios = [
+    ['matching password account continues', url => passwordPage(url, email), 'success'],
+    ['different password account receives no password', url => passwordPage(url, 'other@example.test'), 'mismatch'],
+    ['return to signup leaves the page for the user', (_url, verification) => verification, 'manual'],
+  ]
+  for (const [name, destination, status] of scenarios) {
+    await t.test(name, async t => {
+      let restarts = 0, registrationClicks = 0, codes = 0
+      const passwordOpenings = []
+      const retryVerification = {
+        kind: 'totp', url: retryVerificationURL, text: copy,
+        onTabPoll({ main }) {
+          if (main.querySelector('a')) return
+          main.append('a', {
+            innerText: 'Continue with password', href: auth + '/create-account/password?auth_page=retry',
+          }).onClick = () => { registrationClicks++ }
+        },
+      }
+      const b = browser(t, {
+        kind: 'email', url: auth + '/log-in-or-create-account',
+        next: { kind: 'totp', url: firstVerificationURL, text: copy },
+        restartLogin() {
+          restarts++
+          b.navigate({ kind: 'email', url: loginEntry, next: retryVerification })
+        },
+        openPasswordLogin(url) {
+          passwordOpenings.push(url)
+          b.navigate(destination(url, retryVerification))
+        },
+      })
+      const outcome = await b.run(account, async () => { codes++ })
+
+      assert.equal(outcome.status, status, outcome.message)
+      assert.equal(restarts, 1)
+      assert.deepEqual(passwordOpenings, [passwordURL])
+      assert.equal(registrationClicks, 0)
+      assert.equal(codes, 0)
+      assert.ok(!b.calls.some(call => call.url.includes('/email-verification') && call.value !== undefined))
+      assert.deepEqual(b.clicks.map(click => click.value), status === 'success' ? [email, email, password] : [email, email])
+      if (status === 'mismatch') assert.ok(!b.calls.some(call => call.value === password))
+      if (status === 'manual') assert.equal(b.page.url, retryVerificationURL)
+    })
+  }
+})
+
 test('a repeated registration password link keeps the verification page and prompts for manual login', async t => {
   const verificationURL = auth + '/email-verification?auth_page=fixture'
   let signupClicks = 0, restarts = 0
