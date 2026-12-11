@@ -49,10 +49,6 @@ func mofaOAuthMainNavigation(msg mofaOAuthCDPEvent, frameID string) (address, lo
 	return "", "", false
 }
 
-func (p *mofaOAuthAccountPages) startedLogin() bool {
-	return p.attempted["/log-in"] || p.attempted["/log-in/password"] || p.attempted["/login"]
-}
-
 func (p *mofaOAuthAccountPages) navigate(address, loaderID string, send func(string, map[string]any) (int, error)) (string, error) {
 	if address == "about:blank" && !p.committedAuth {
 		return "", nil

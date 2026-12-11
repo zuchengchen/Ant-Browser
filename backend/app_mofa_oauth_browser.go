@@ -173,7 +173,6 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 	recovery := mofaOAuthRecovery{frameID: frameID, initialURL: flow.AuthURL, state: flow.State}
 	retryTimer := time.NewTicker(retryDelay)
 	defer retryTimer.Stop()
-	focused := make(map[string]bool)
 	phase := mofaOAuthWaitingPhase
 	retrying := false
 	reportRetry := func() {
@@ -268,16 +267,6 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 				if progress != nil {
 					progress(phase)
 				}
-			}
-			needsFocus := next == mofaOAuthEmailEnteredPhase || next == mofaOAuthLoginRequiredPhase || next == mofaOAuthVerificationRequiredPhase
-			if next == mofaOAuthWaitingPhase && accountPages.startedLogin() && len(focused) == 0 {
-				address, _, _ := mofaOAuthMainNavigation(msg, frameID)
-				u := mofaOpenAIAuthURL(address)
-				needsFocus = u != nil && mofaOAuthConsentPath(u.EscapedPath())
-			}
-			if needsFocus && !focused[next] {
-				focused[next] = true
-				_ = showAuthorization(ctx)
 			}
 			continue
 		}

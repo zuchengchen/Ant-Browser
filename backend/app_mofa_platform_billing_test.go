@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -84,11 +85,10 @@ func TestMofaPlatformBillingClicksExistingSession(t *testing.T) {
 			}
 			switch call.Method {
 			case "Target.createTarget":
+				if call.Params["background"] != true {
+					t.Error("billing tab was opened in the foreground")
+				}
 				respond(call, map[string]any{"targetId": targetID})
-			case "Target.getTargetInfo":
-				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
-			case "Target.activateTarget":
-				respond(call, nil)
 			case "Page.getFrameTree":
 				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
 			case "Page.enable", "Network.enable":
@@ -166,11 +166,10 @@ func TestMofaPlatformBillingClicksSessionAfterBillingRedirect(t *testing.T) {
 			}
 			switch call.Method {
 			case "Target.createTarget":
+				if call.Params["background"] != true {
+					t.Error("billing tab was opened in the foreground")
+				}
 				respond(call, map[string]any{"targetId": targetID})
-			case "Target.getTargetInfo":
-				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
-			case "Target.activateTarget":
-				respond(call, nil)
 			case "Page.getFrameTree":
 				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
 			case "Page.enable", "Network.enable":
@@ -251,11 +250,10 @@ func TestMofaPlatformBillingClicksSessionAfterDelayedBillingRedirect(t *testing.
 			}
 			switch call.Method {
 			case "Target.createTarget":
+				if call.Params["background"] != true {
+					t.Error("billing tab was opened in the foreground")
+				}
 				respond(call, map[string]any{"targetId": targetID})
-			case "Target.getTargetInfo":
-				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
-			case "Target.activateTarget":
-				respond(call, nil)
 			case "Page.getFrameTree":
 				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
 			case "Page.enable", "Network.enable":
@@ -322,11 +320,10 @@ func TestMofaPlatformBillingWaitsWhenAlreadyOnBilling(t *testing.T) {
 			}
 			switch call.Method {
 			case "Target.createTarget":
+				if call.Params["background"] != true {
+					t.Error("billing tab was opened in the foreground")
+				}
 				respond(call, map[string]any{"targetId": targetID})
-			case "Target.getTargetInfo":
-				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
-			case "Target.activateTarget":
-				respond(call, nil)
 			case "Page.getFrameTree":
 				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
 			case "Page.enable", "Network.enable":
@@ -369,13 +366,17 @@ func TestMofaPlatformBillingWaitsWhenAlreadyOnBilling(t *testing.T) {
 	}
 }
 
-func TestMofaPlatformBillingLogsInThenKeepsTheTab(t *testing.T) {
+func TestMofaPlatformBillingLogsInAndKeepsTheTabInBackground(t *testing.T) {
 	const targetID = "aabbccddeeff00112233445566778899"
 	const email = "billing@example.invalid"
 	const password = "stored-pass"
+	const totpSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 	const loginURL = "https://auth.openai.com/log-in/password?state=platform-oauth"
+	const verificationURL = "https://auth.openai.com/mfa-challenge/totp"
 	closed := make(chan struct{}, 1)
-	evaluated := make(chan string, 1)
+	evaluated := make(chan int, 2)
+	activated := make(chan struct{}, 1)
+	var manualActivation atomic.Bool
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upgrader := websocket.Upgrader{}
 		conn, err := upgrader.Upgrade(w, r, nil)
@@ -415,6 +416,15 @@ func TestMofaPlatformBillingLogsInThenKeepsTheTab(t *testing.T) {
 			case "Target.getTargetInfo":
 				respond(call, map[string]any{"targetInfo": map[string]any{"targetId": targetID, "type": "page"}})
 			case "Target.activateTarget":
+				if !manualActivation.Load() || call.Params["targetId"] != targetID {
+					t.Error("billing tab activation was unexpected")
+				} else {
+					select {
+					case activated <- struct{}{}:
+					default:
+						t.Error("the billing tab was activated more than once")
+					}
+				}
 				respond(call, nil)
 			case "Page.getFrameTree":
 				respond(call, map[string]any{"frameTree": map[string]any{"frame": map[string]any{"id": "root"}}})
@@ -427,18 +437,39 @@ func TestMofaPlatformBillingLogsInThenKeepsTheTab(t *testing.T) {
 				respond(call, nil)
 				navigateFrame("login", loginURL)
 			case "Page.createIsolatedWorld":
-				if call.Params["frameId"] != "root" || call.Params["worldName"] != "ant-mofa-oauth-login" {
-					t.Error("login world was not created on the billing tab")
+				if call.Params["frameId"] != "root" {
+					t.Error("isolated world was not created on the billing tab")
 				}
-				respond(call, map[string]any{"executionContextId": 41})
+				switch call.Params["worldName"] {
+				case "ant-mofa-oauth-login":
+					respond(call, map[string]any{"executionContextId": 41})
+				case "ant-mofa-oauth-totp":
+					respond(call, map[string]any{"executionContextId": 42})
+				default:
+					t.Errorf("unexpected billing isolated world %v", call.Params["worldName"])
+					respond(call, nil)
+				}
 			case "Runtime.evaluate":
 				expression, _ := call.Params["expression"].(string)
-				if call.Params["contextId"] != float64(41) || !strings.Contains(expression, `"`+email+`"`) || !strings.Contains(expression, `"`+password+`"`) {
-					t.Errorf("login script arguments = %s", expression)
+				switch call.Params["contextId"] {
+				case float64(41):
+					if !strings.Contains(expression, `"`+email+`"`) || !strings.Contains(expression, `"`+password+`"`) {
+						t.Error("password script did not receive the expected account credentials")
+					}
+					evaluated <- 41
+					respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
+					navigateFrame("verification", verificationURL)
+				case float64(42):
+					if !strings.Contains(expression, `"`+verificationURL+`"`) || !strings.Contains(expression, `"`+totpSecret+`"`) {
+						t.Error("verification script did not receive the expected TOTP inputs")
+					}
+					evaluated <- 42
+					respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
+					navigateFrame("consent", "https://auth.openai.com/consent")
+					navigateFrame("billing", mofaPlatformBillingURL)
+				default:
+					t.Errorf("unexpected billing evaluation context %v", call.Params["contextId"])
 				}
-				evaluated <- expression
-				respond(call, map[string]any{"result": map[string]any{"value": "submitted"}})
-				navigateFrame("billing", mofaPlatformBillingURL)
 			case "Target.closeTarget":
 				t.Error("billing tab was closed after login")
 				respond(call, nil)
@@ -453,15 +484,32 @@ func TestMofaPlatformBillingLogsInThenKeepsTheTab(t *testing.T) {
 	browser := mofaBrowser{address: addr, socket: "ws://" + addr + "/devtools/browser/test"}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	var show func(context.Context) error
 	var phases []string
-	status, err := browser.openMofaPlatformBilling(ctx, email, password, "", func(func(context.Context) error) {}, func(phase string) {
+	status, err := browser.openMofaPlatformBilling(ctx, email, password, totpSecret, func(activate func(context.Context) error) {
+		show = activate
+	}, func(phase string) {
 		phases = append(phases, phase)
+		if phase == mofaOAuthWaitingPhase && len(activated) == 0 {
+			if show == nil {
+				t.Error("billing did not provide a manual activation callback")
+				return
+			}
+			manualActivation.Store(true)
+			defer manualActivation.Store(false)
+			if err := show(ctx); err != nil {
+				t.Errorf("could not show the billing tab on request: %v", err)
+			}
+		}
 	})
 	if err != nil || status != mofaPlatformBillingOpened {
 		t.Fatalf("billing status = %q, err = %v", status, err)
 	}
-	if len(evaluated) != 1 {
-		t.Fatal("stored password was not submitted on the platform login page")
+	if len(evaluated) != 2 || <-evaluated != 41 || <-evaluated != 42 {
+		t.Fatal("the billing tab did not submit the saved password and TOTP in order")
+	}
+	if len(activated) != 1 {
+		t.Fatal("the billing tab was not explicitly activated")
 	}
 	if len(phases) == 0 || phases[0] != mofaPlatformBillingOpeningPhase {
 		t.Fatalf("phases = %v", phases)

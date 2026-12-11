@@ -51,7 +51,7 @@ func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
 	testMofaOAuthBrowserFlow(t, "", "")
 }
 
-func TestMofaOAuthEmailEnteredFocusAndNavigation(t *testing.T) {
+func TestMofaOAuthEmailEnteredLeavesNavigationInBackground(t *testing.T) {
 	for name, destination := range map[string]string{
 		"unrecognized OpenAI page":   "https://auth.openai.com/fixture-sign-in-method",
 		"external identity provider": "https://identity.example.invalid/sign-in",
@@ -78,7 +78,8 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 	flow := mofaStockOAuth{AuthURL: "https://auth.openai.com/oauth/authorize?state=fixture-state", State: "fixture-state"}
 	closed := make(chan struct{}, 1)
 	wrongTarget := make(chan struct{}, 1)
-	activated := make(chan struct{}, 3)
+	requestedActivation := make(chan struct{}, 1)
+	activated := make(chan struct{}, 1)
 	expectedPages := []string{emailURL, passwordURL, chooserURL}
 	if afterEmailEntry != "" || timeoutPhase != "" {
 		expectedPages = []string{emailURL}
@@ -160,6 +161,11 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 			case "Target.activateTarget":
 				if !targetConfirmed || call.Params["targetId"] != targetID {
 					t.Error("attempted to activate a target before confirming that it belongs to this browser")
+				}
+				select {
+				case <-requestedActivation:
+				default:
+					t.Error("the authorization tab took focus without an explicit request")
 				}
 				select {
 				case activated <- struct{}{}:
@@ -304,17 +310,13 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 	defer cancel()
 	var show func(context.Context) error
 	var phases []string
-	checkedTarget, waitingAfterLogin := false, false
+	checkedTarget, activatedOnRequest := false, false
 	code, state, err := browser.waitMofaOAuth(ctx, flow, email, "", "", func(activate func(context.Context) error) {
 		show = activate
 	}, func(phase string) {
 		phases = append(phases, phase)
 		switch {
-		case len(phases) > 1 && phases[len(phases)-2] == "email_entered":
-			if got := len(activated); got != 1 {
-				t.Errorf("filled email prompt activated the owned tab %d times, want once", got)
-			}
-		case phase == "logging_in" && !checkedTarget:
+		case phase == mofaOAuthLoggingInPhase && !checkedTarget:
 			checkedTarget = true
 			if show == nil {
 				t.Error("the activation callback was not supplied when opening the tab")
@@ -323,19 +325,22 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 			if err := show(ctx); !errors.Is(err, errMofaOAuthClosed) || len(activated) != 0 {
 				t.Errorf("automatic login took focus or an unrelated target was activated: %v", err)
 			}
-		case phase == "login_required":
-			waitingAfterLogin = true
-		case phase == "waiting_for_oauth" && waitingAfterLogin:
-			waitingAfterLogin = false
-			if got := len(activated); got != 1 {
-				t.Errorf("the login handoff activated the tab %d times, want once", got)
+		case phase == mofaOAuthVerificationRequiredPhase && timeoutPhase == "" && !activatedOnRequest:
+			if show == nil {
+				t.Error("the activation callback was not available during verification")
+				return
 			}
+			activatedOnRequest = true
+			requestedActivation <- struct{}{}
 			if err := show(ctx); err != nil {
 				t.Errorf("could not activate the owned tab on request: %v", err)
 			}
 		}
 	})
 	if timeoutPhase != "" {
+		if len(activated) != 0 {
+			t.Error("authorization timeout moved focus to the browser")
+		}
 		want := map[string]string{
 			mofaOAuthEmailEnteredPhase:         "等待确认邮箱超时，请重新导入，在 OpenAI 授权页核对邮箱后点击 Continue（继续）。",
 			mofaOAuthVerificationRequiredPhase: "等待 OpenAI 安全验证超时，请重新导入并在授权页完成验证",
@@ -371,8 +376,8 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 	if !errors.Is(show(ctx), errMofaOAuthClosed) {
 		t.Error("the completed authorization tab could still be activated")
 	}
-	if got := len(activated); got != 3 {
-		t.Fatalf("the owned tab was activated %d times, want 3", got)
+	if got := len(activated); !activatedOnRequest || got != 1 {
+		t.Fatalf("the owned tab was activated %d times, want one explicit activation", got)
 	}
 	select {
 	case <-closed:

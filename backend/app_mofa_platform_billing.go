@@ -127,9 +127,7 @@ func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, passwor
 	if progress != nil {
 		progress(mofaPlatformBillingOpeningPhase)
 	}
-	_ = showBilling(ctx)
 	page := mofaOAuthPageProgress{frameID: frameID}
-	focused := make(map[string]bool)
 	phase := mofaPlatformBillingOpeningPhase
 	lastURL := ""
 	sawAuth := false
@@ -151,7 +149,6 @@ func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, passwor
 		var msg mofaOAuthCDPEvent
 		if err := conn.ReadJSON(&msg); err != nil {
 			if mofaPlatformBillingPage(lastURL) && (sawAuth || mofaBillingSettleTimedOut(err, settleUntil)) {
-				_ = showBilling(ctx)
 				return mofaPlatformBillingOpened, nil
 			}
 			return mofaPlatformBillingLoginRequired, nil
@@ -166,7 +163,6 @@ func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, passwor
 				settleUntil = time.Time{}
 			}
 			if mofaPlatformBillingPage(address) {
-				_ = showBilling(ctx)
 				if sawAuth {
 					return mofaPlatformBillingOpened, nil
 				}
@@ -185,24 +181,11 @@ func (b mofaBrowser) openMofaPlatformBilling(ctx context.Context, email, passwor
 				next = mofaOAuthLoginRequiredPhase
 			}
 		}
-		if next == "" {
-			continue
-		}
-		if next != phase {
+		if next != "" && next != phase {
 			phase = next
 			if progress != nil {
 				progress(phase)
 			}
-		}
-		needsFocus := next == mofaOAuthEmailEnteredPhase || next == mofaOAuthLoginRequiredPhase || next == mofaOAuthVerificationRequiredPhase
-		if next == mofaOAuthWaitingPhase && accountPages.startedLogin() {
-			address, _, _ := mofaOAuthMainNavigation(msg, frameID)
-			u := mofaOpenAIAuthURL(address)
-			needsFocus = u != nil && mofaOAuthConsentPath(u.EscapedPath())
-		}
-		if needsFocus && !focused[next] {
-			focused[next] = true
-			_ = showBilling(ctx)
 		}
 	}
 }
