@@ -151,7 +151,7 @@ func evaluateMofaEmail(page gptSessionCall) (map[string]any, error) {
 		return nil, errMofaBrowser
 	}
 	address, _ := frame["url"].(string)
-	if mofaAuthPagePhase(address) == mofaOAuthLoginRequiredPhase {
+	if mofaChatGPTLoginURL(address) || mofaAuthPagePhase(address) == mofaOAuthLoginRequiredPhase {
 		return nil, errMofaBrowserLoginRequired
 	}
 	world, err := page("Page.createIsolatedWorld", map[string]any{"frameId": frameID, "worldName": "ant-mofa-account"})
@@ -168,4 +168,13 @@ func evaluateMofaEmail(page gptSessionCall) (map[string]any, error) {
 	remote, _ := result["result"].(map[string]any)
 	value, _ := remote["value"].(map[string]any)
 	return value, err
+}
+
+func mofaChatGPTLoginURL(address string) bool {
+	u, err := url.Parse(address)
+	if err != nil || u.Scheme != "https" || u.Host != "chatgpt.com" || u.User != nil {
+		return false
+	}
+	path := u.EscapedPath()
+	return path == "/auth/login" || path == "/auth/login/"
 }

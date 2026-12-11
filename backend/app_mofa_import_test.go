@@ -189,7 +189,7 @@ func TestMofaUnsyncedImportStopsBeforeContactingSite(t *testing.T) {
 					return
 				}
 				loginPageChecks.Add(1)
-				result["frameTree"] = map[string]any{"frame": map[string]string{"id": "main", "url": "https://auth.openai.com/log-in"}}
+				result["frameTree"] = map[string]any{"frame": map[string]string{"id": "main", "url": "https://chatgpt.com/auth/login"}}
 			case "Target.closeTarget":
 				if command.Params["targetId"] != tabID {
 					t.Error("preflight closed an unrelated tab")

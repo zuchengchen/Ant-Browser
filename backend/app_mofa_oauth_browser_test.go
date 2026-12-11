@@ -396,7 +396,15 @@ func TestMofaOAuthPreflightObservesOnlyTheCommittedLoginPage(t *testing.T) {
 	}{
 		{"https://auth.openai.com/log-in?fixture=1", errMofaBrowserLoginRequired},
 		{"https://auth.openai.com/log-in/password", errMofaBrowserLoginRequired},
+		{"https://chatgpt.com/auth/login", errMofaBrowserLoginRequired},
+		{"https://chatgpt.com/auth/login/?next=%2Fsettings%2Faccount", errMofaBrowserLoginRequired},
 		{"https://chatgpt.com/settings/account", nil},
+		{"http://chatgpt.com/auth/login", nil},
+		{"https://chatgpt.com.example.invalid/auth/login", nil},
+		{"https://example.invalid@chatgpt.com/auth/login", nil},
+		{"https://chatgpt.com:444/auth/login", nil},
+		{"https://chatgpt.com/auth/log%69n", nil},
+		{"https://chatgpt.com/auth/login/other", nil},
 		{"http://auth.openai.com/log-in", nil},
 		{"https://auth.openai.com.example.invalid/log-in", nil},
 		{"https://example.invalid@auth.openai.com/log-in", nil},
@@ -412,9 +420,10 @@ func TestMofaOAuthPreflightObservesOnlyTheCommittedLoginPage(t *testing.T) {
 				case "Page.getFrameTree":
 					return map[string]any{"frameTree": map[string]any{
 						"frame": map[string]any{"id": "root", "url": tc.address},
-						"childFrames": []any{map[string]any{"frame": map[string]any{
-							"id": "child", "url": "https://auth.openai.com/log-in",
-						}}},
+						"childFrames": []any{
+							map[string]any{"frame": map[string]any{"id": "openai-login", "url": "https://auth.openai.com/log-in"}},
+							map[string]any{"frame": map[string]any{"id": "chatgpt-login", "url": "https://chatgpt.com/auth/login"}},
+						},
 					}}, nil
 				case "Page.createIsolatedWorld":
 					if params["frameId"] != "root" {
