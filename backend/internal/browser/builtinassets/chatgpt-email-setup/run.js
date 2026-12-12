@@ -118,7 +118,14 @@ async function loginWithEmail(tabId, email, say) {
   await exec(tabId, 'clickContinue')
   const next = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code' || value === 'password' || value === 'totp')
   if (next === 'email-code') return 'code'
-  if (next === 'password') throw new Error('OpenAI 要求密码登录，请改用「登录 GPT」。')
+  if (next === 'password') {
+    say('login', '当前账号已有密码，正在通过忘记密码走邮箱验证。')
+    const forgot = await exec(tabId, 'clickForgotPassword')
+    if (!forgot) throw new Error('未找到忘记密码入口。')
+    const reset = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code')
+    if (reset === 'email-code') return 'code'
+    throw new Error('点击忘记密码后未出现邮箱验证码页。')
+  }
   if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
   throw new Error('提交邮箱后未出现验证码页。')
 }
@@ -154,7 +161,8 @@ async function readHotmailCode(windowId, record, say, used = new Set(), refresh 
 
 async function verificationTab(windowId, preferredId) {
   const tabs = await chrome.tabs.query({ windowId })
-  const match = tabs.find(tab => /email-verification|\/reset-password\/|\/new-password/i.test(tab.url || ''))
+  const match = tabs.find(tab => /email-verification/i.test(tab.url || ''))
+    || tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
     || tabs.find(tab => /auth\.openai\.com/.test(tab.url || ''))
   if (match?.id) return match.id
   return preferredId
@@ -183,7 +191,9 @@ async function waitLoggedIn(windowId, tabId) {
   const deadline = Date.now() + 45000
   while (Date.now() < deadline) {
     const tabs = await chrome.tabs.query({ windowId })
-    for (const tab of tabs.filter(item => /email-verification|\/reset-password\//i.test(item.url || ''))) {
+    const passwordForm = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
+    if (passwordForm?.id) return passwordForm.id
+    for (const tab of tabs.filter(item => /email-verification/i.test(item.url || ''))) {
       const state = await exec(tab.id, 'verificationState').catch(() => '')
       if (state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
     }
@@ -235,6 +245,11 @@ async function hasEmailVerification(windowId, tabId) {
   return (await chrome.tabs.query({ windowId })).some(tab => /email-verification/i.test(tab.url || ''))
 }
 
+async function passwordFormTabId(windowId) {
+  const tabs = await chrome.tabs.query({ windowId })
+  return (tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || '')) || {}).id || 0
+}
+
 async function ensureSecurityPage(tabId, record, say, ready) {
   for (let attempt = 0; attempt < 4; attempt++) {
     await chrome.tabs.update(tabId, { url: securityURL, active: true })
@@ -245,6 +260,8 @@ async function ensureSecurityPage(tabId, record, say, ready) {
       if (await hasEmailVerification(windowId, tabId)) {
         say('password', '打开安全设置需要再次邮箱验证。')
         tabId = await completeEmailCode(windowId, tabId, record, say)
+        const formId = await passwordFormTabId((await chrome.tabs.get(tabId)).windowId)
+        if (formId) return { tabId: formId, state: { canAddPassword: true, newPasswordForm: true } }
         break
       }
       const state = await exec(tabId, 'securityState').catch(() => null)
@@ -257,19 +274,27 @@ async function ensureSecurityPage(tabId, record, say, ready) {
 
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
-  let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
+  let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
   tabId = opened.tabId
-  if (opened.state.hasPassword && !opened.state.canAddPassword) return { tabId, password: '' }
-  if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
-  await exec(tabId, 'clickAddPassword')
+  if (opened.state.hasPassword && !opened.state.canAddPassword && !opened.state.newPasswordForm) return { tabId, password: '' }
   let current = tabId
   let passwordTab = current
+  if (opened.state.newPasswordForm) {
+    passwordTab = opened.tabId
+  } else {
+  if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
+  await exec(tabId, 'clickAddPassword')
   const followDeadline = Date.now() + 25000
   while (Date.now() < followDeadline) {
     const windowId = (await chrome.tabs.get(current)).windowId
     if (await hasEmailVerification(windowId, current)) {
       say('password', '添加密码需要再次邮箱验证。')
       current = await completeEmailCode(windowId, current, record, say)
+      const formId = await passwordFormTabId((await chrome.tabs.get(current)).windowId)
+      if (formId) {
+        passwordTab = formId
+        break
+      }
       await sleep(2000)
       continue
     }
@@ -285,6 +310,7 @@ async function addPassword(tabId, password, record, say) {
       break
     }
     await sleep(500)
+  }
   }
   await waitLoaded(passwordTab)
   const formReady = await waitFor(passwordTab, 'securityState', undefined, 20000, value => value?.newPasswordForm || value?.hasPassword)

@@ -94,6 +94,7 @@ export function pageCall(action, arg) {
       if (slots.length >= 6 || code) return 'code'
       return 'waiting'
     },
+    clickForgotPassword: () => clickNamed(/forgot password|忘记密码|忘记口令/i),
     clickResendEmail: () => clickNamed(/^(Resend email|Resend|重新发送|重发邮件)$/i),
     submitVerificationCode: async () => {
       const digits = String(arg || '').replace(/\D/g, '')
