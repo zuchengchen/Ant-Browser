@@ -48,7 +48,7 @@ export function pageCall(action, arg) {
       const profile = !!document.querySelector('button[aria-label="Open profile menu"]')
         || buttons().some(el => /Open profile menu|打开个人资料菜单/i.test(labelOf(el)))
       if (profile) return true
-      if (/\/settings\//i.test(location.pathname)) return false
+      if (location.hostname === 'chatgpt.com' && /\/settings\//i.test(location.pathname)) return true
       return /Account|Billing|Security|账号|账单|安全/.test(document.querySelector('main')?.innerText || '')
     },
     clickLogin: () => {

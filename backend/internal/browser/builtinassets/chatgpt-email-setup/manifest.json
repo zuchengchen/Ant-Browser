@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "GPT 邮箱登录",
   "description": "用 KeyPouch 原始信息从 Hotmail 接码登录 ChatGPT，添加密码和 2FA，并写回站点。",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA0fn6EmcyjDpRbMHbjl/jfEDAgb+44A1xA9ipofbizCj2FprgBlqjlMOR/Rvf99kNRnzfY6YemYK2f2k6FQyZ2If2kWsBSk54DoARkKdbUonZO6MFRguKI0lenmPvrU99NTOKoirqLnm0zxcn4JVXNKk7ZdLgEKC6/dHdqn6t74NAQy0jlP0TfDAMlLvzaL3U+QgUCYijK7gFjKeyncV/OuIUsDMP+51vcPwnyRwIcwzpdXeuECZvFDxn0ObbhmEA+19U94evL//5Wzq8DQBCLY7iTXVD2NgRCbzOAnoXPFvVyk6uYxs0sIQ9xWBsOXWWj55KGTZdQ2Zu7OUUtW4GNQIDAQAB",
   "icons": {
     "16": "icon-16.png",
