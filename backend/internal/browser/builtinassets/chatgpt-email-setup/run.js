@@ -158,7 +158,7 @@ async function loginWithEmail(tabId, email, say) {
     await chrome.tabs.update(next.tabId, { active: true })
     const oneTime = await exec(next.tabId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
-    const codeLogin = await waitForLoginNext(windowId, next.tabId, 25000)
+    const codeLogin = await waitForLoginNext(windowId, next.tabId, 25000, ['email-code'])
     if (codeLogin.state === 'email-code') return 'code'
     throw new Error('点击一次性验证码后未出现邮箱验证页。')
   }
@@ -166,12 +166,13 @@ async function loginWithEmail(tabId, email, say) {
   throw new Error('提交邮箱后未出现验证码页。')
 }
 
-async function waitForLoginNext(windowId, tabId, timeout) {
+async function waitForLoginNext(windowId, tabId, timeout, want = ['email-code', 'password', 'totp']) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     const tabs = await chrome.tabs.query({ windowId })
     const ordered = [
-      ...tabs.filter(tab => /email-verification|log-in\/password|auth\.openai\.com/i.test(tab.url || '')),
+      ...tabs.filter(tab => /email-verification/i.test(tab.url || '')),
+      ...tabs.filter(tab => /log-in\/password|auth\.openai\.com/i.test(tab.url || '')),
       ...tabs.filter(tab => tab.id === tabId),
       ...tabs.filter(tab => isChatGPTTab(tab.url || '')),
     ]
@@ -180,9 +181,7 @@ async function waitForLoginNext(windowId, tabId, timeout) {
       if (!tab?.id || seen.has(tab.id)) continue
       seen.add(tab.id)
       const state = await exec(tab.id, 'loginState').catch(() => '')
-      if (state === 'email-code' || state === 'password' || state === 'totp') {
-        return { tabId: tab.id, state }
-      }
+      if (want.includes(state)) return { tabId: tab.id, state }
     }
     await sleep(400)
   }
@@ -581,8 +580,12 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
   say('login', '正在检查 ChatGPT 是否已经登录。')
   let tabId = await chatTab(windowId, sourceTabId)
   const alreadyIn = await exec(tabId, 'loggedInChatGPT').catch(() => false)
+  const pendingCode = await waitForLoginNext(windowId, tabId, 1500, ['email-code'])
   if (alreadyIn) {
     say('login', '已经登录，直接检查密码和 2FA。')
+  } else if (pendingCode.state === 'email-code') {
+    say('login', '已有验证码页，继续接码登录。')
+    tabId = await completeEmailCode(windowId, pendingCode.tabId, record, say)
   } else {
     const login = await loginWithEmail(tabId, record.email, say)
     if (login === 'code') {
