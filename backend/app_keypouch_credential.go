@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"ant-chrome/backend/internal/browser"
@@ -166,7 +167,32 @@ func (a *App) syncKeyPouchCredential(ctx context.Context, device *keypouch.Devic
 	if p == nil || p.DeletedAt != "" || p.ProfileName != claim.Email || !a.uniqueGPTProfileDirLocked(p) {
 		return errGPTCredentialTarget
 	}
-	return a.saveLocalGPTCredential(id, credential)
+	old, err := a.readLocalGPTCredential(id)
+	if err != nil {
+		return err
+	}
+	credential = keepPendingLocalGPTSecrets(old, credential)
+	if err := a.saveLocalGPTCredential(id, credential); err != nil {
+		return err
+	}
+	if credential.LoginSecretsPending {
+		a.schedulePendingKeyPouchLoginSecretsFlush()
+	}
+	return nil
+}
+
+func keepPendingLocalGPTSecrets(local *localGPTCredential, incoming localGPTCredential) localGPTCredential {
+	if local == nil || !local.LoginSecretsPending {
+		return incoming
+	}
+	if local.Password != "" {
+		incoming.Password = local.Password
+	}
+	if strings.TrimSpace(local.TOTPSecret) != "" {
+		incoming.TOTPSecret = local.TOTPSecret
+	}
+	incoming.LoginSecretsPending = true
+	return incoming
 }
 
 func fetchKeyPouchCredential(ctx context.Context, device *keypouch.Device, path, site string, claim keyPouchOpenClaim, id string) (localGPTCredential, error) {

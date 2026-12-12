@@ -103,6 +103,41 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 	}
 }
 
+func TestKeyPouchCredentialRefreshKeepsPendingLocalSecrets(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	app, _ := startPersistenceTestApp(t)
+	id := "target"
+	email := "pending@example.test"
+	p := app.browserMgr.Profiles[id]
+	p.ProfileName = email
+	claim := keyPouchOpenClaim{Action: "create-open", RecordID: 42, Email: email, CredentialSync: true}
+	const route = "/api/ant/device/instance-opens/test-ticket/"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"record_id": 42, "email": email, "password": "", "totp_secret": "", "raw_info": email + "|mailbox|token|client"})
+	}))
+	defer server.Close()
+	device, err := keypouch.NewDevice(server.URL, make([]byte, ed25519.SeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pending := localGPTCredential{
+		Site: server.URL, RecordID: 42, Email: email,
+		Password: "ChatGPT-pass-12", TOTPSecret: "JBSWY3DPEHPK3PXP",
+		RawInfo: "local-raw", LoginSecretsPending: true,
+	}
+	if err := app.saveLocalGPTCredential(id, pending); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.syncKeyPouchCredential(context.Background(), device, route, server.URL, claim, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := app.readLocalGPTCredential(id)
+	if err != nil || got == nil || got.Password != pending.Password || got.TOTPSecret != pending.TOTPSecret ||
+		!got.LoginSecretsPending || got.RawInfo != email+"|mailbox|token|client" {
+		t.Fatalf("pending local secrets were replaced: %+v err=%v", got, err)
+	}
+}
+
 func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
 	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
