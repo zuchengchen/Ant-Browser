@@ -22,7 +22,7 @@ export async function authenticatorCode(secret, now = Date.now()) {
   return { value: String(code).padStart(6, '0'), expires: (step + 1) * 30000 }
 }
 
-export function generatePassword(length = 20) {
+export function generatePassword(length = 16) {
   const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789!@#$%^&*'
   const bytes = crypto.getRandomValues(new Uint8Array(length))
   return [...bytes].map(byte => alphabet[byte % alphabet.length]).join('')

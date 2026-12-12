@@ -134,26 +134,52 @@ export function pageCall(action, arg) {
       return labeled ? (labeled[1] || labeled[2]) : ''
     },
     openSecurity: () => {
-      if (/\/settings\/security\/?$/i.test(location.pathname) || /#settings\/Security/i.test(location.hash)) return 'ready'
+      if (/\/settings\/security\/?$/i.test(location.pathname) || /#settings\/Security/i.test(location.hash) || /[?&]action=enable/.test(location.search)) return 'ready'
       location.assign('https://chatgpt.com/settings/security')
       return 'navigated'
     },
     securityState: () => {
       const main = document.querySelector('main')?.innerText || document.body?.innerText || ''
-      const addPassword = buttons().find(el => /^(Add password|Create password|Set password|添加密码|设置密码|建立密碼)$/i.test(labelOf(el).split('\n')[0]))
-      const changePassword = buttons().find(el => /^(Change password|Update password|修改密码|更改密码|變更密碼)$/i.test(labelOf(el).split('\n')[0]))
-      const enable2FA = buttons().find(el => /^(Enable|Turn on|Add authenticator|启用|开启|開啟).{0,24}(2FA|two-factor|authenticator|验证器)|^(Enable two-factor authentication|Enable authenticator app)$/i.test(labelOf(el)))
-      const disable2FA = buttons().find(el => /^(Disable|Turn off|Remove).{0,24}(2FA|two-factor|authenticator)|停用.{0,12}验证器/i.test(labelOf(el)))
+      const passwordRow = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password|Add|Change/i.test(labelOf(el)))
+      const passwordLabel = passwordRow ? labelOf(passwordRow) : ''
+      const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
+      const switches = [...(section?.querySelectorAll('button[role="switch"]') || [])]
+      const authenticatorOn = switches[0]?.getAttribute('aria-checked') === 'true'
       return {
-        ready: /Password|Two-factor|Multi-factor|密码|双重|验证器|Security/i.test(main),
-        hasPassword: !addPassword && !!changePassword,
-        canAddPassword: !!addPassword,
-        canChangePassword: !!changePassword,
-        has2FA: !!disable2FA && !enable2FA,
-        canEnable2FA: !!enable2FA,
+        ready: /Password|Multi-factor|Authenticator app|Security and login/i.test(main),
+        hasPassword: /Change/i.test(passwordLabel),
+        canAddPassword: /Add/i.test(passwordLabel) && !/Change/i.test(passwordLabel),
+        canChangePassword: /Change/i.test(passwordLabel),
+        has2FA: authenticatorOn,
+        canEnable2FA: !!switches[0] && !authenticatorOn,
+        newPasswordForm: [...document.querySelectorAll('input[type="password"]')].filter(visible).length >= 2,
       }
     },
-    clickAddPassword: () => clickNamed(/^(Add password|Create password|Set password|Change password|Update password|添加密码|设置密码|修改密码|更改密码)$/i),
+    clickAddPassword: () => {
+      const row = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password you use to log in/i.test(labelOf(el)))
+      if (!row) return false
+      row.click()
+      return true
+    },
+    clickDialogContinue: () => {
+      const box = dialogs().at(-1) || document
+      const node = [...box.querySelectorAll('button')].filter(visible).find(el => /^(Continue|Next|Done)$/i.test(labelOf(el).split('\n')[0]))
+      if (!node || node.disabled) return false
+      node.click()
+      return true
+    },
+    clickNotNow: () => clickNamed(/^(Not now|Skip|以后再说)$/i),
+    clickSetupKey: () => {
+      const box = dialogs().at(-1) || document
+      return clickNamed(/^(Key|Can'?t scan|Enter (?:a |the )?key|手动输入)$/i, box)
+    },
+    clickMFASwitch: () => {
+      const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
+      const sw = section?.querySelector('button[role="switch"]')
+      if (!sw) return false
+      sw.click()
+      return true
+    },
     submitNewPassword: async () => {
       const box = dialogs().at(-1) || document
       const passwords = [...box.querySelectorAll('input[type="password"]')].filter(visible)

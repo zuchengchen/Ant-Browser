@@ -11,7 +11,7 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.0')
+  assert.equal(manifest.version, '1.0.1')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('https://hotmail-auth2-reader.onrender.com/*'))
@@ -44,7 +44,7 @@ test('authenticator secret comes from otpauth or grouped Base32', () => {
   assert.equal(extractAuthenticatorSecret('otpauth://totp/ChatGPT?secret=JBSWY3DPEHPK3PXP'), 'JBSWY3DPEHPK3PXP')
   assert.equal(extractAuthenticatorSecret('Enter this key\nJBSW Y3DP EHPK 3PXP'), 'JBSWY3DPEHPK3PXP')
   const password = generatePassword()
-  assert.equal(password.length, 20)
+  assert.equal(password.length, 16)
   assert.match(password, /[A-Za-z]/)
   assert.match(password, /[0-9!@#$%^&*]/)
 })
