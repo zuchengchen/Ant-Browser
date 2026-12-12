@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { Puzzle } from 'lucide-react'
 import { Button, Modal, toast } from '../../../shared/components'
 import type { BrowserExtension, BrowserProfile } from '../types'
 import {
@@ -114,6 +115,11 @@ export function ProfileExtensionModal({ open, profile, onClose }: ProfileExtensi
                 onChange={(event) => toggleExtension(extension.extensionId, event.target.checked)}
                 className="mt-1 h-4 w-4 shrink-0 rounded accent-[var(--color-accent)]"
               />
+              {extension.iconDataUrl ? (
+                <img src={extension.iconDataUrl} alt="" className="h-5 w-5 shrink-0 object-contain" />
+              ) : (
+                <Puzzle aria-hidden="true" className="h-5 w-5 shrink-0 text-[var(--color-text-muted)]" />
+              )}
               <div className="min-w-0 flex-1">
                 <div className="flex flex-wrap items-center gap-2 text-sm font-medium text-[var(--color-text-primary)]">
                   <span>{extension.name || extension.extensionId}</span>

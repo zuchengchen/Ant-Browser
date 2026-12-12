@@ -329,15 +329,17 @@ func (m *Manager) SyncBuiltinExtensions() error {
 			log.Error("内置插件清单缺失", logger.F("dir", sourceDir), logger.F("error", err))
 			continue
 		}
-		var manifest struct {
-			Name        string `json:"name"`
-			Version     string `json:"version"`
-			Description string `json:"description"`
-		}
-		if err := json.Unmarshal(manifestData, &manifest); err != nil {
+		manifest, err := parseExtensionManifest(manifestData)
+		if err != nil {
 			log.Error("内置插件清单解析失败", logger.F("dir", sourceDir), logger.F("error", err))
 			continue
 		}
+		iconPath := resolveExtensionIconPath(manifest)
+		iconData, err := builtinExtensionFS.ReadFile(path.Join(sourceDir, iconPath))
+		if err != nil {
+			log.Warn("读取内置插件图标失败", logger.F("dir", sourceDir), logger.F("error", err))
+		}
+		iconDataURL := extensionIconDataURL(iconPath, iconData)
 
 		targetDir := filepath.Clean(m.ResolveRelativePath(filepath.Join("data", "extensions", spec.ID)))
 		var needsWrite bool
@@ -380,6 +382,7 @@ func (m *Manager) SyncBuiltinExtensions() error {
 				Name:           manifest.Name,
 				Version:        manifest.Version,
 				Description:    manifest.Description,
+				IconDataURL:    iconDataURL,
 				ManifestJSON:   string(manifestData),
 				SourceURL:      "builtin://" + spec.Dir,
 				InstallDir:     targetDir,
@@ -395,10 +398,14 @@ func (m *Manager) SyncBuiltinExtensions() error {
 		}
 
 		if existing.Version == manifest.Version && existing.InstallDir == targetDir {
-			continue
+			// 旧版内置记录缺少图标，同版本也需补齐。保留手动安装的同 ID 插件。
+			if existing.IconDataURL == iconDataURL || !isBuiltinExtensionSource(existing.SourceURL) {
+				continue
+			}
 		}
 		existing.Version = manifest.Version
 		existing.Description = manifest.Description
+		existing.IconDataURL = iconDataURL
 		existing.ManifestJSON = string(manifestData)
 		existing.InstallDir = targetDir
 		existing.SourceURL = "builtin://" + spec.Dir
