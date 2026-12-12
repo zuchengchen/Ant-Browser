@@ -27,7 +27,13 @@
 body { margin: 0; background: var(--page); color: var(--ink); }
 main { max-width: 42rem; margin: 0 auto; padding: clamp(2rem, 8vh, 5rem) 1.25rem 2.5rem; }
 header { padding-bottom: 1.2rem; border-bottom: 1px solid var(--line); margin-bottom: 1.5rem; }
-h1 { margin: 0; font-size: clamp(1.75rem, 4vw, 2.25rem); line-height: 1.25; }
+h1 {
+  padding-inline-start: 1.35em;
+  background: url("icon-48.png") left 0.125em / 1em 1em no-repeat;
+  margin: 0;
+  font-size: clamp(1.75rem, 4vw, 2.25rem);
+  line-height: 1.25;
+}
 header p, #list-status { font-size: .875rem; color: var(--subtle); }
 header p { margin: .6rem 0 0; overflow-wrap: anywhere; }
 #site { margin-left: .4rem; }

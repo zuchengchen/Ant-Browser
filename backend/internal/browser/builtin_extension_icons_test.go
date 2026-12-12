@@ -6,6 +6,7 @@ import (
 	"image"
 	"image/draw"
 	"image/png"
+	"io/fs"
 	"path"
 	"testing"
 )
@@ -48,6 +49,23 @@ func TestBuiltinExtensionIcons(t *testing.T) {
 				}
 			}
 			check("icons", manifest.Icons, 16, 32, 48)
+
+			// Chromium can keep the old envelope cached at icon-32.png even after
+			// the toolbar updates. Use the 48px manifest asset for page favicons.
+			pages, err := fs.Glob(builtinExtensionFS, path.Join(dir, "*.html"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			link := []byte(`<link rel="icon" href="` + manifest.Icons[48] + `"`)
+			for _, page := range pages {
+				html, err := builtinExtensionFS.ReadFile(page)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !bytes.Contains(html, link) {
+					t.Errorf("%s must use the extension's 48px favicon", page)
+				}
+			}
 			if manifest.Action != nil {
 				check("action.default_icon", manifest.Action.DefaultIcon, 16, 32)
 			}
