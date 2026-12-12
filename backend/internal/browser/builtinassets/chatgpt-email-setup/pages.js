@@ -179,6 +179,7 @@ export function pageCall(action, arg) {
     },
     clickNotNow: () => clickNamed(/^(Not now|Skip|以后再说)$/i),
     sessionExpired: () => /session has expired|please log in again|会话已过期|请重新登录/i.test(document.body?.innerText || ''),
+    sessionEnded: () => /session ended/i.test(document.title || '') || /this session has ended|session ended/i.test(document.body?.innerText || ''),
     clickSetupKey: () => {
       const box = dialogs().at(-1) || document
       if (clickNamed(/^(Key)$/i, box)) return true

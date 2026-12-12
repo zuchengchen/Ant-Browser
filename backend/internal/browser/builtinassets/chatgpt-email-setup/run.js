@@ -276,10 +276,23 @@ async function hasEmailVerification(windowId, tabId) {
   return (await chrome.tabs.query({ windowId })).some(tab => /email-verification/i.test(tab.url || ''))
 }
 
-async function hasPasswordLogin(windowId, tabId) {
+async function livePasswordLoginTab(windowId, tabId) {
+  const tabs = await chrome.tabs.query({ windowId })
+  const candidates = []
   const href = (await chrome.tabs.get(tabId).catch(() => ({}))).url || ''
-  if (/log-in\/password/i.test(href)) return true
-  return (await chrome.tabs.query({ windowId })).some(tab => /log-in\/password/i.test(tab.url || ''))
+  if (/log-in\/password/i.test(href)) candidates.push({ id: tabId })
+  for (const tab of tabs) {
+    if (tab?.id && /log-in\/password/i.test(tab.url || '')) candidates.push(tab)
+  }
+  const seen = new Set()
+  for (const tab of candidates) {
+    if (!tab?.id || seen.has(tab.id)) continue
+    seen.add(tab.id)
+    if (await exec(tab.id, 'sessionEnded').catch(() => false)) continue
+    const state = await exec(tab.id, 'loginState').catch(() => '')
+    if (state === 'password' || state === 'email-code' || state === 'email') return tab.id
+  }
+  return 0
 }
 
 async function completeReauth(windowId, tabId, record, say) {
@@ -287,15 +300,16 @@ async function completeReauth(windowId, tabId, record, say) {
     say('verify', '需要再次邮箱验证。')
     return completeEmailCode(windowId, tabId, record, say)
   }
-  const tabs = await chrome.tabs.query({ windowId })
-  const passwordTab = tabs.find(tab => /log-in\/password/i.test(tab.url || ''))
-  if (passwordTab?.id) {
+  const passwordTabId = await livePasswordLoginTab(windowId, tabId)
+  if (passwordTabId) {
     say('login', '安全操作需要再次登录，改用一次性验证码，不修改密码。')
-    await chrome.tabs.update(passwordTab.id, { active: true })
-    const oneTime = await exec(passwordTab.id, 'clickOneTimeCode')
+    await chrome.tabs.update(passwordTabId, { active: true })
+    const state = await exec(passwordTabId, 'loginState').catch(() => '')
+    if (state === 'email-code') return completeEmailCode(windowId, passwordTabId, record, say)
+    const oneTime = await exec(passwordTabId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
-    await waitFor(passwordTab.id, 'loginState', undefined, 25000, value => value === 'email-code')
-    return completeEmailCode(windowId, passwordTab.id, record, say)
+    await waitFor(passwordTabId, 'loginState', undefined, 25000, value => value === 'email-code')
+    return completeEmailCode(windowId, passwordTabId, record, say)
   }
   if (await exec(tabId, 'sessionExpired').catch(() => false)) {
     say('login', '会话已过期，正在重新登录。')
@@ -319,12 +333,12 @@ async function ensureSecurityPage(tabId, record, say, ready) {
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
       const windowId = (await chrome.tabs.get(tabId)).windowId
-      if (await hasEmailVerification(windowId, tabId) || await hasPasswordLogin(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+      const state = await exec(tabId, 'securityState').catch(() => null)
+      if (state && ready(state)) return { tabId, state }
+      if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
         tabId = await completeReauth(windowId, tabId, record, say)
         break
       }
-      const state = await exec(tabId, 'securityState').catch(() => null)
-      if (state && ready(state)) return { tabId, state }
       await sleep(400)
     }
   }
@@ -418,7 +432,7 @@ async function addAuthenticator(tabId, record, say) {
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
       const windowId = (await chrome.tabs.get(tabId)).windowId
-      if (await hasEmailVerification(windowId, tabId) || await hasPasswordLogin(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+      if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
         say('totp', '开启 2FA 需要再次登录。')
         tabId = await completeReauth(windowId, tabId, record, say)
         break
