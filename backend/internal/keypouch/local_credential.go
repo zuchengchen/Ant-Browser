@@ -22,20 +22,22 @@ import (
 // LocalGPTCredential is the complete snapshot for one explicitly selected record.
 // Empty passwords and seeds are significant: a refresh must clear the old value.
 type LocalGPTCredential struct {
-	Site         string `json:"site"`
-	RecordID     int64  `json:"record_id"`
-	Email        string `json:"email"`
-	Password     string `json:"password"`
-	TOTPSecret   string `json:"totp_secret"`
-	RawInfo      string `json:"raw_info,omitempty"`
-	LoginBinding string `json:"login_binding,omitempty"`
-	LoginAttempt string `json:"-"`
+	Site                string `json:"site"`
+	RecordID            int64  `json:"record_id"`
+	Email               string `json:"email"`
+	Password            string `json:"password"`
+	TOTPSecret          string `json:"totp_secret"`
+	RawInfo             string `json:"raw_info,omitempty"`
+	LoginBinding        string `json:"login_binding,omitempty"`
+	LoginSecretsPending bool   `json:"login_secrets_pending,omitempty"`
+	LoginAttempt        string `json:"-"`
 }
 
 // A clone or an imported copy may log in locally but cannot report for the original device.
 func (c LocalGPTCredential) PortableCopy() LocalGPTCredential {
 	c.LoginBinding = ""
 	c.LoginAttempt = ""
+	c.LoginSecretsPending = false
 	return c
 }
 

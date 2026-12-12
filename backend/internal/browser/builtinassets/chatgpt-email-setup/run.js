@@ -210,7 +210,7 @@ async function addPassword(tabId, password, record, say) {
   await waitLoaded(tabId)
   const state = await waitFor(tabId, 'securityState', undefined, 20000, value => value?.ready)
   if (!state?.ready) throw new Error('未能打开 ChatGPT 安全设置。')
-  if (state.hasPassword && !state.canAddPassword) return tabId
+  if (state.hasPassword && !state.canAddPassword) return { tabId, password: '' }
   if (!(state.canAddPassword || state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
   await exec(tabId, 'clickAddPassword')
   await sleep(1500)
@@ -234,7 +234,7 @@ async function addPassword(tabId, password, record, say) {
   await waitLoaded(tabId)
   const after = await waitFor(tabId, 'securityState', undefined, 20000, value => value?.ready)
   if (!after?.hasPassword && !after?.canChangePassword) throw new Error('密码尚未出现在安全设置中。')
-  return tabId
+  return { tabId, password }
 }
 
 async function addAuthenticator(tabId, say) {
@@ -276,18 +276,32 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
   } else {
     say('login', '当前标签页已登录 ChatGPT。')
   }
-  const password = generatePassword()
-  tabId = await addPassword(tabId, password, record, say)
+  const generatedPassword = generatePassword()
+  const added = await addPassword(tabId, generatedPassword, record, say)
+  tabId = added.tabId
+  if (added.password) {
+    say('password', '正在把密码保存到本机并同步 KeyPouch。')
+    const passwordApplied = await notifyAntEmailSetupApplied({
+      email: record.email, site: record.site, recordId: record.recordId, password: added.password,
+    })
+    if (!passwordApplied?.ok) throw new Error('未能把密码交给本机 Ant。')
+    if (passwordApplied.error || passwordApplied.pending) {
+      say('password', '密码已保存在本机，连接上 KeyPouch 后会自动同步。')
+    } else {
+      say('password', '密码已保存到本机，并已同步到 KeyPouch。')
+    }
+  }
   const totpSecret = await addAuthenticator(tabId, say)
-  say('sync', '正在把密码和 2FA 写回 KeyPouch。')
+  say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
   const applied = await notifyAntEmailSetupApplied({
-    email: record.email, site: record.site, recordId: record.recordId, password, totpSecret,
+    email: record.email, site: record.site, recordId: record.recordId,
+    password: added.password, totpSecret,
   })
-  if (!applied?.ok) throw new Error('未能把密码和 2FA 交给本机 Ant。')
-  if (applied.secretsError) {
-    say('sync', '已交给本机 Ant 写回 KeyPouch。')
+  if (!applied?.ok) throw new Error('未能把 2FA 交给本机 Ant。')
+  if (applied.error || applied.pending || applied.secretsError) {
+    say('done', '2FA 已保存在本机，连接上 KeyPouch 后会自动同步。')
   } else {
     say('done', '已登录 ChatGPT，并更新 KeyPouch 的密码和 2FA。')
   }
-  return { password, totpSecret, applied }
+  return { password: added.password, totpSecret, applied }
 }

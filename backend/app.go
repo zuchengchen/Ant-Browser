@@ -91,6 +91,7 @@ type App struct {
 	keyPouchRuntimeDevice         *keypouch.Device
 	keyPouchRuntimeCancel         context.CancelFunc
 	keyPouchRuntimeActive         bool
+	keyPouchLoginSecretsFlushMu   sync.Mutex
 	mofaSiteMu                    sync.Mutex
 	mofaImportMu                  sync.Mutex
 	mofaImportJobs                map[string]*mofaImportJob

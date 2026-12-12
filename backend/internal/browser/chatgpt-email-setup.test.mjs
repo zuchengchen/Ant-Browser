@@ -5,13 +5,14 @@ import { extractHotmailOTP, extractVerificationCode } from './builtinassets/chat
 import { mailboxLine, normalizeSetupRecord } from './builtinassets/chatgpt-email-setup/stage.js'
 import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
 import { hotmailURL, steps } from './builtinassets/chatgpt-email-setup/run.js'
+import { encodeChatGPTEmailSetupAppliedLink } from './builtinassets/chatgpt-email-setup/sync.js'
 
 const assets = new URL('./builtinassets/chatgpt-email-setup/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.1')
+  assert.equal(manifest.version, '1.0.2')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('https://hotmail-auth2-reader.onrender.com/*'))
@@ -38,6 +39,17 @@ test('hotmail OTP prefers the latest OTP strip then OpenAI copy', () => {
   assert.equal(extractHotmailOTP('LATEST OTP CODE\n------\n123456\nCopy Code'), '123456')
   assert.equal(extractHotmailOTP('MÃ OTP MỚI NHẤT\n------\n654321'), '654321')
   assert.equal(extractVerificationCode('Your ChatGPT verification code is 111222'), '111222')
+})
+
+test('applied link encodes password-only then totp payloads', () => {
+  const base = { email: 'user@example.test', site: 'https://key.example.test', recordId: 41 }
+  const passwordLink = encodeChatGPTEmailSetupAppliedLink({ ...base, password: 'ChatGPT-pass-12' })
+  const totpLink = encodeChatGPTEmailSetupAppliedLink({ ...base, totpSecret: 'JBSWY3DPEHPK3PXP' })
+  const bothLink = encodeChatGPTEmailSetupAppliedLink({ ...base, password: 'ChatGPT-pass-12', totpSecret: 'JBSWY3DPEHPK3PXP' })
+  assert.match(passwordLink, /^ant-browser:\/\/chatgpt-email-setup\/applied\//)
+  assert.match(totpLink, /^ant-browser:\/\/chatgpt-email-setup\/applied\//)
+  assert.match(bothLink, /^ant-browser:\/\/chatgpt-email-setup\/applied\//)
+  assert.equal(encodeChatGPTEmailSetupAppliedLink(base), '')
 })
 
 test('authenticator secret comes from otpauth or grouped Base32', () => {

@@ -70,7 +70,13 @@ func (a *App) notifyKeyPouchRuntime() {
 
 func (a *App) runKeyPouchRuntime(ctx context.Context, post func(context.Context, string, any, any) error) {
 	reporter := keypouch.Reporter{
-		Post: post,
+		Post: func(ctx context.Context, path string, body, response any) error {
+			err := post(ctx, path, body, response)
+			if err == nil && path == "/api/ant/device/instance-runtime/bindings" {
+				a.schedulePendingKeyPouchLoginSecretsFlush()
+			}
+			return err
+		},
 		Snapshot: func(ctx context.Context, ids []string) (map[string]bool, error) {
 			return a.keyPouchRuntimeSnapshot(ctx, ids, keyPouchRunningDirs)
 		},

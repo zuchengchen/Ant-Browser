@@ -29,7 +29,8 @@ func (s *LaunchServer) handleChatGPTEmailSetupApplied(w http.ResponseWriter, r *
 		Password   string `json:"password"`
 		TOTPSecret string `json:"totpSecret"`
 	}
-	if err := json.Unmarshal(body, &in); err != nil || strings.TrimSpace(in.Email) == "" || strings.TrimSpace(in.Password) == "" || strings.TrimSpace(in.TOTPSecret) == "" {
+	if err := json.Unmarshal(body, &in); err != nil || strings.TrimSpace(in.Email) == "" ||
+		strings.TrimSpace(in.Password) == "" && strings.TrimSpace(in.TOTPSecret) == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]interface{}{"ok": false, "error": "invalid email setup payload"})
 		return
 	}
@@ -41,6 +42,6 @@ func (s *LaunchServer) handleChatGPTEmailSetupApplied(w http.ResponseWriter, r *
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok": true, "updated": reply.Updated, "skipped": reply.Skipped, "error": reply.Error,
+		"ok": true, "updated": reply.Updated, "skipped": reply.Skipped, "error": reply.Error, "pending": reply.Pending,
 	})
 }

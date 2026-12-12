@@ -38,4 +38,25 @@ func TestHandleChatGPTEmailSetupApplied(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got.OK || !got.Updated {
 		t.Fatalf("reply = %+v err=%v", got, err)
 	}
+
+	passwordOnly, _ := json.Marshal(map[string]any{
+		"email": "user@example.test", "site": "https://key.example.test", "recordId": 41,
+		"password": "ChatGPT-pass-12",
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/chatgpt-email-setup/applied", bytes.NewReader(passwordOnly))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("password-only status = %d body = %s", rec.Code, rec.Body.Bytes())
+	}
+
+	empty, _ := json.Marshal(map[string]any{
+		"email": "user@example.test", "site": "https://key.example.test", "recordId": 41,
+	})
+	req = httptest.NewRequest(http.MethodPost, "/api/chatgpt-email-setup/applied", bytes.NewReader(empty))
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("empty secrets status = %d body = %s", rec.Code, rec.Body.Bytes())
+	}
 }

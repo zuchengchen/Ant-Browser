@@ -18,8 +18,10 @@ export function encodeChatGPTEmailSetupAppliedLink(applied = {}) {
   const recordId = normalizeRecordID(applied.recordId)
   const password = typeof applied.password === 'string' ? applied.password : ''
   const totpSecret = typeof applied.totpSecret === 'string' ? applied.totpSecret : ''
-  if (!email || !site || !recordId || !password || !totpSecret) return ''
-  const body = { email, site, recordId, password, totpSecret }
+  if (!email || !site || !recordId || !password && !totpSecret) return ''
+  const body = { email, site, recordId }
+  if (password) body.password = password
+  if (totpSecret) body.totpSecret = totpSecret
   return appliedPrefix + bytesToBase64Url(new TextEncoder().encode(JSON.stringify(body)))
 }
 
