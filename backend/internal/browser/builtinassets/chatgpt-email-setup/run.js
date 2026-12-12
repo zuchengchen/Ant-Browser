@@ -226,7 +226,8 @@ async function waitLoggedIn(windowId, tabId) {
     if (passwordForm?.id) return passwordForm.id
     for (const tab of tabs.filter(item => /email-verification/i.test(item.url || ''))) {
       const state = await exec(tab.id, 'verificationState').catch(() => '')
-      if (state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+      const crashed = await exec(tab.id, 'authError').catch(() => false)
+      if (state === 'rejected' || crashed) throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
     }
     const stillAuth = tabs.some(tab => /email-verification/i.test(tab.url || ''))
     if (!stillAuth) {
@@ -255,6 +256,7 @@ async function completeEmailCode(windowId, tabId, record, say, used = new Set())
       say('verify', '验证码报错，5 秒后再刷新接码页读取新码。')
       await sleep(5000)
       const verifyId = await verificationTab(windowId, tabId)
+      await exec(verifyId, 'clickTryAgain').catch(() => {})
       await exec(verifyId, 'clickResendEmail').catch(() => {})
       say('verify', '正在刷新接码页读取新的验证码。')
     }

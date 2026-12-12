@@ -87,6 +87,7 @@ export function pageCall(action, arg) {
     verificationState: () => {
       const box = dialogs().at(-1) || document
       const text = box.innerText || ''
+      if (/oops|an error occurred/i.test(document.title || '') || /oops, an error occurred/i.test(text)) return 'rejected'
       if (/couldn't send|could not send|未能发送|无法发送/i.test(text) && /resend|重新发送|重发/i.test(text)) return 'need-resend'
       if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text) && !/couldn't send|could not send/i.test(text)) return 'rejected'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
@@ -180,6 +181,8 @@ export function pageCall(action, arg) {
     clickNotNow: () => clickNamed(/^(Not now|Skip|以后再说)$/i),
     sessionExpired: () => /session has expired|please log in again|会话已过期|请重新登录/i.test(document.body?.innerText || ''),
     sessionEnded: () => /session ended/i.test(document.title || '') || /this session has ended|session ended/i.test(document.body?.innerText || ''),
+    authError: () => /oops|an error occurred/i.test(document.title || '') || /oops, an error occurred|your password reset code has expired/i.test(document.body?.innerText || ''),
+    clickTryAgain: () => clickNamed(/^(Try again|Retry|重试|再试一次)$/i),
     clickSetupKey: () => {
       const box = dialogs().at(-1) || document
       if (clickNamed(/^(Key)$/i, box)) return true
