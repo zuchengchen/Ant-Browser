@@ -38,3 +38,5 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   reply(true)
   void begin(message)
 })
+
+void chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-runner-ready' }).catch(() => {})

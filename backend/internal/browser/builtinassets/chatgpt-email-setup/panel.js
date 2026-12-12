@@ -66,23 +66,6 @@ async function publish(record, current) {
   }).catch(() => {})
 }
 
-async function ensureRunner(windowId) {
-  const runnerURL = chrome.runtime.getURL('runner.html')
-  const existing = (await chrome.tabs.query({ url: runnerURL }))[0]
-    || (await chrome.tabs.query({})).find(item => (item.url || '').startsWith(runnerURL))
-  if (existing?.id) {
-    await chrome.tabs.update(existing.id, { autoDiscardable: false, active: false }).catch(() => {})
-    return existing.id
-  }
-  const created = await chrome.tabs.create({
-    windowId: Number.isInteger(windowId) ? windowId : undefined,
-    url: runnerURL,
-    active: false,
-  })
-  if (created?.id) await chrome.tabs.update(created.id, { autoDiscardable: false, active: false }).catch(() => {})
-  return created?.id
-}
-
 async function begin(email, sourceTabId) {
   if (running) return
   const record = await readChatGPTEmailSetup()
@@ -91,28 +74,12 @@ async function begin(email, sourceTabId) {
   render(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' }, steps)
   await publish(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' })
   const tab = await chrome.tabs.getCurrent()
-  const windowId = tab?.windowId
-  await ensureRunner(windowId)
-  let sent = false
-  const deadline = Date.now() + 8000
-  while (Date.now() < deadline) {
-    sent = await chrome.runtime.sendMessage({
-      type: 'chatgpt-email-setup-start',
-      email,
-      windowId,
-      sourceTabId,
-    }).catch(() => false)
-    if (sent) break
-    await new Promise(resolve => setTimeout(resolve, 200))
-  }
-  if (!sent) {
-    sent = await chrome.runtime.sendMessage({
-      type: 'chatgpt-email-setup-request-start',
-      email,
-      windowId,
-      sourceTabId,
-    }).catch(() => false)
-  }
+  const sent = await chrome.runtime.sendMessage({
+    type: 'chatgpt-email-setup-request-start',
+    email,
+    windowId: tab?.windowId,
+    sourceTabId,
+  }).catch(() => false)
   if (!sent) {
     running = false
     const failed = { step: 'login', message: '未能在后台启动 GPT 邮箱登录。', failed: true }

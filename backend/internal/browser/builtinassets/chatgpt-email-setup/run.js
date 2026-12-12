@@ -52,7 +52,7 @@ async function showTabInPlace(tabId) {
 
 async function createBackgroundTab(windowId, url, activate = false) {
   const created = await chrome.tabs.create({ windowId, url, active: false })
-  if (created?.id) await updateTab(created.id, {}, activate).catch(() => {})
+  if (created?.id && activate) await showTabInPlace(created.id).catch(() => {})
   return created.id
 }
 

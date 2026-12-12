@@ -30,6 +30,7 @@ export function registerChatGPTEmailSetupWorker(api) {
   const runnerURL = api.runtime.getURL(runnerPage)
   const toolbarClicks = new Map()
   const startType = 'chatgpt-email-setup-start'
+  const runnerReadyType = 'chatgpt-email-setup-runner-ready'
   function senderPage(sender) {
     return sender.url?.split('#')[0]
   }
@@ -38,26 +39,34 @@ export function registerChatGPTEmailSetupWorker(api) {
     const windows = await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])
     return windows.find(item => item && !item.incognito)?.id
   }
-  async function ensureRunner(windowId) {
-    const existing = (await api.tabs.query({ url: runnerURL }))[0]
-      || (await api.tabs.query({})).find(item => (item.url || '').startsWith(runnerURL))
-    if (existing?.id) {
-      await api.tabs.update(existing.id, { autoDiscardable: false, active: false }).catch(() => {})
-      return existing.id
+  async function closeVisibleRunnerTabs() {
+    const leftover = await api.tabs.query({ url: runnerURL }).catch(() => [])
+    for (const tab of leftover) {
+      if (tab?.id) await api.tabs.remove(tab.id).catch(() => {})
     }
-    const created = await api.tabs.create({
-      windowId: Number.isInteger(windowId) ? windowId : undefined,
-      url: runnerURL,
-      active: false,
-    })
-    if (created?.id) {
-      await api.tabs.update(created.id, { autoDiscardable: false, active: false }).catch(() => {})
+  }
+  async function hasOffscreenDocument() {
+    if (!api.runtime.getContexts) return false
+    const list = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).catch(() => [])
+    return list.length > 0
+  }
+  async function ensureOffscreen() {
+    await closeVisibleRunnerTabs()
+    if (await hasOffscreenDocument()) return
+    try {
+      await api.offscreen.createDocument({
+        url: runnerPage,
+        reasons: ['DOM_SCRAPING'],
+        justification: '后台执行 GPT 邮箱登录，不打开可见标签页。',
+      })
+    } catch (error) {
+      const text = String(error?.message || error)
+      if (!/already exists|Only a single offscreen/i.test(text)) throw error
     }
-    return created?.id
   }
   async function dispatchStart(message) {
     const windowId = await resolveWindowId(message.windowId)
-    await ensureRunner(windowId)
+    await ensureOffscreen()
     const deadline = Date.now() + 8000
     let lastError
     while (Date.now() < deadline) {
@@ -117,6 +126,11 @@ export function registerChatGPTEmailSetupWorker(api) {
       reply(Date.now() <= click.expires ? { email: click.email, tabId: click.tabId } : '')
       return
     }
+    if (message?.type === runnerReadyType) {
+      if (sender.id && sender.id !== api.runtime.id) return
+      reply(true)
+      return
+    }
     if (message?.type === requestStartType) {
       if (sender.id && sender.id !== api.runtime.id) return
       dispatchStart(message).then(ok => reply(ok), () => reply(false))
@@ -132,7 +146,7 @@ export function registerChatGPTEmailSetupWorker(api) {
     }
     if (message?.type === statusType) {
       const page = senderPage(sender)
-      if (sender.id !== api.runtime.id || sender.frameId !== 0 || (page !== panelURL && page !== runnerURL)) return
+      if (sender.id !== api.runtime.id || (page !== panelURL && page !== runnerURL)) return
       void api.storage.session.set({
         [setupStatusKey]: { email: message.email || message.record?.email, status: message.status, steps, at: Date.now() },
       }).then(() => reply(true), () => reply(false))
