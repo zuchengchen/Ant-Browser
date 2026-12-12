@@ -119,12 +119,12 @@ async function loginWithEmail(tabId, email, say) {
   const next = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code' || value === 'password' || value === 'totp')
   if (next === 'email-code') return 'code'
   if (next === 'password') {
-    say('login', '当前账号已有密码，正在通过忘记密码走邮箱验证。')
-    const forgot = await exec(tabId, 'clickForgotPassword')
-    if (!forgot) throw new Error('未找到忘记密码入口。')
-    const reset = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code')
-    if (reset === 'email-code') return 'code'
-    throw new Error('点击忘记密码后未出现邮箱验证码页。')
+    say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
+    const oneTime = await exec(tabId, 'clickOneTimeCode')
+    if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
+    const codeLogin = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code')
+    if (codeLogin === 'email-code') return 'code'
+    throw new Error('点击一次性验证码后未出现邮箱验证页。')
   }
   if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
   throw new Error('提交邮箱后未出现验证码页。')
@@ -276,7 +276,10 @@ async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
   let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
   tabId = opened.tabId
-  if (opened.state.hasPassword && !opened.state.canAddPassword && !opened.state.newPasswordForm) return { tabId, password: '' }
+  if (opened.state.hasPassword && !opened.state.canAddPassword) {
+    say('password', '账号已有密码，不修改。')
+    return { tabId, password: '' }
+  }
   let current = tabId
   let passwordTab = current
   if (opened.state.newPasswordForm) {

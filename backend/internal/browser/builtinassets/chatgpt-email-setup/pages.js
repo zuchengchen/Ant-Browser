@@ -95,6 +95,7 @@ export function pageCall(action, arg) {
       return 'waiting'
     },
     clickForgotPassword: () => clickNamed(/forgot password|忘记密码|忘记口令/i),
+    clickOneTimeCode: () => clickNamed(/one-time code|一次性验证码|一次性代码/i),
     clickResendEmail: () => clickNamed(/^(Resend email|Resend|重新发送|重发邮件)$/i),
     submitVerificationCode: async () => {
       const digits = String(arg || '').replace(/\D/g, '')
