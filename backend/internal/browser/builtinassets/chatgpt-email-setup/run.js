@@ -263,17 +263,17 @@ async function addPassword(tabId, password, record, say) {
   if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
   await exec(tabId, 'clickAddPassword')
   let current = tabId
-  const windowId = (await chrome.tabs.get(tabId)).windowId
-  await sleep(800)
-  if (await hasEmailVerification(windowId, current)) {
-    say('password', '添加密码需要再次邮箱验证。')
-    current = await completeEmailCode(windowId, current, record, say)
-    await sleep(2000)
-  }
-  const formDeadline = Date.now() + 20000
   let passwordTab = current
-  while (Date.now() < formDeadline) {
-    const tabs = await chrome.tabs.query({ windowId: (await chrome.tabs.get(current)).windowId })
+  const followDeadline = Date.now() + 25000
+  while (Date.now() < followDeadline) {
+    const windowId = (await chrome.tabs.get(current)).windowId
+    if (await hasEmailVerification(windowId, current)) {
+      say('password', '添加密码需要再次邮箱验证。')
+      current = await completeEmailCode(windowId, current, record, say)
+      await sleep(2000)
+      continue
+    }
+    const tabs = await chrome.tabs.query({ windowId })
     const form = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
     if (form?.id) {
       passwordTab = form.id
@@ -284,7 +284,7 @@ async function addPassword(tabId, password, record, say) {
       passwordTab = current
       break
     }
-    await sleep(400)
+    await sleep(500)
   }
   await waitLoaded(passwordTab)
   const formReady = await waitFor(passwordTab, 'securityState', undefined, 20000, value => value?.newPasswordForm || value?.hasPassword)
