@@ -33,7 +33,7 @@ function render(record, current = {}, items = []) {
   } else {
     status.textContent = current.message || '请点击「开始登录并设密」，或使用工具栏中的「GPT 邮箱登录」图标。'
   }
-  const activeStep = ['login', 'verify', 'password', 'totp', 'sync'].includes(current.step)
+  const activeStep = ['login', 'verify', 'password', 'totp', 'sync', 'sessions', 'apps'].includes(current.step)
   start.hidden = !record || running || (activeStep && !current.failed)
   start.disabled = !record || running
   showChatGPT.hidden = !record || (!activeStep && current.step !== 'error')

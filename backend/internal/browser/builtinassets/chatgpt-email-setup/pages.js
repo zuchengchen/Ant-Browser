@@ -42,6 +42,74 @@ export function pageCall(action, arg) {
     || /\/(?:auth|log-in|login)(?:\/|$)/i.test(location.pathname)
     || buttons().some(el => /^(Log in|Sign in|登录|登入)$/i.test(el.innerText.trim()))
   const dialogs = () => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible)
+  const settingsReady = () => /Account|Billing|Security and login|账号|账单|安全|Active sessions|活动会话|活跃会话/.test(document.querySelector('main')?.innerText || '')
+  const signInAppsTitle = /^(?:Sign in with ChatGPT|使用 ChatGPT 登录|使用 ChatGPT 登入|使用 ChatGPT 登錄)$/i
+  const revokeAppControl = /^(?:Revoke(?: access)?|Remove access|Disconnect(?: app)?|撤销(?:访问|授权)?|移除访问|断开(?:连接)?|解除连接|撤銷(?:存取|授權)?|中斷連線)$/i
+  const emptySignInApps = /^(?:No (?:connected |authorized )?apps(?: or (?:sites|websites))?(?: are connected| found| to display| yet)?[.!]?|You (?:haven['’]t signed in to|have not signed in to|don['’]t have|do not have) any (?:connected |authorized )?apps\b.*|(?:没有|目前没有|暂无)(?:任何)?(?:已连接|关联|已授权)?(?:的)?应用.*|(?:未连接|未授权|尚未授权)(?:任何)?应用.*)$/i
+  const appTextLines = text => String(text || '').split('\n').map(line => line.trim()).filter(Boolean)
+  const appCountFromLine = line => {
+    const count = Number(/^\(?(\d+)\)?(?:\s+(?:(?:connected|authorized)\s+)?apps?)?$/i.exec(line || '')?.[1])
+    return Number.isSafeInteger(count) ? count : -1
+  }
+  const signInAppsCountFromMain = main => {
+    const lines = appTextLines(main?.innerText)
+    const title = lines.findIndex(line => signInAppsTitle.test(line))
+    if (title < 0) return -1
+    const next = lines[title + 1]
+    if (/review .*apps|manage .*access|已登录|已登入|已授[权權]|管理.*(?:访问|存取)/i.test(next || '')) return appCountFromLine(lines[title + 2])
+    return appCountFromLine(next)
+  }
+  const revocationControl = (root, pattern) => [...root.querySelectorAll('button,a,[role="button"]')].find(el =>
+    visible(el) && !el.disabled && el.getAttribute('aria-disabled') !== 'true' &&
+    (pattern.test((el.getAttribute('aria-label') || '').trim()) || pattern.test((el.innerText || '').trim())),
+  )
+  const signInAppsState = () => {
+    const main = document.querySelector('main')
+    const openDialogs = dialogs()
+    const topDialog = openDialogs.at(-1)
+    const entry = buttons().find(el => appTextLines(labelOf(el)).some(line => signInAppsTitle.test(line)))
+    const appGroup = [...document.querySelectorAll('[role="group"][aria-label]')]
+      .find(el => visible(el) && signInAppsTitle.test(el.getAttribute('aria-label') || ''))
+    const dialogView = openDialogs.find(box => signInAppsTitle.test(appTextLines(box.innerText)[0] || ''))
+    const mainHeading = main?.querySelector('h1')
+    const mainView = !entry && mainHeading && visible(mainHeading) && signInAppsTitle.test(mainHeading.innerText?.trim() || '')
+    const view = dialogView || appGroup || (mainView ? main : null)
+    let count = -1
+    if (view) {
+      const tabs = [...view.querySelectorAll('[role="tab"]')].filter(visible)
+      const allTab = tabs.find(el => /^(?:All|全部|所有)$/i.test(appTextLines(el.innerText)[0] || ''))
+      if (allTab) count = appCountFromLine(appTextLines(labelOf(allTab)).at(-1))
+      const showsAll = !tabs.length || allTab?.getAttribute('aria-selected') === 'true'
+      if (count < 0 && showsAll && appTextLines(view.innerText).some(line => emptySignInApps.test(line))) count = 0
+    }
+    if (count < 0 && entry) count = appCountFromLine(appTextLines(labelOf(entry)).at(-1))
+    if (count < 0 && !view) count = signInAppsCountFromMain(main)
+    return { count, entry, view, topDialog }
+  }
+  const updateSignInApps = previousAction => {
+    const { count, entry, view, topDialog } = signInAppsState()
+    const waiting = { action: 'wait', count }
+    const click = (control, next) => {
+      if (!control || control.disabled || control.getAttribute('aria-disabled') === 'true') return waiting
+      control.click()
+      return { action: next, count }
+    }
+    if (previousAction === 'confirm') return waiting
+    if (topDialog && topDialog !== view) {
+      const copy = topDialog.innerText || ''
+      const title = appTextLines(copy)[0] || ''
+      const appPrompt = /^(?:Revoke access|Remove access|Disconnect (?:this )?app|撤销(?:访问|授权)|移除访问|撤銷(?:存取|授權))(?:[?？]|\s|$)/i.test(title)
+      const inProgress = previousAction === 'revoke' && /revok|remove access|disconnect|撤[销銷]|移除访问|断开|中斷/i.test(copy)
+      if (!(appPrompt && view) && !inProgress) return waiting
+      if (/log\s*out|sign\s*out|退出|登出/i.test(title)) return waiting
+      const confirm = revocationControl(topDialog, revokeAppControl) || revocationControl(topDialog, /^(?:Confirm|确认|確認)$/i)
+      return click(confirm, 'confirm')
+    }
+    if (count === 0 || previousAction === 'revoke') return waiting
+    if (view) return click(revocationControl(view, revokeAppControl), 'revoke')
+    if (previousAction === 'open') return waiting
+    return click(entry, 'open')
+  }
   const actions = {
     loggedInChatGPT: () => {
       if (loginRequired()) return false
@@ -253,6 +321,29 @@ export function pageCall(action, arg) {
         || (document.querySelector('main')?.innerText.match(/Email\nThe email address linked to your account\n(\S+@\S+)/i) || [])[1]
         || ''
     },
+    pageText: () => document.body?.innerText || '',
+    settingsReady: () => settingsReady(),
+    openActiveSessions: () => clickNamed(/Active sessions|活动会话|活跃会话/i),
+    logoutOtherSessions: () => {
+      const main = document.querySelector('main') || document.body
+      const rows = [...main.querySelectorAll('button')].filter(el => visible(el) && /^Log out$|^退出$|^登出$/i.test(el.innerText.trim()))
+      const others = rows.filter(button => {
+        const text = button.closest('li,article,section,div')?.innerText || ''
+        return !/Current session|当前会话|本机会话/i.test(text)
+      })
+      if (others[0]) others[0].click()
+      return { remaining: others.length, loggedOut: others[0] ? 1 : 0 }
+    },
+    confirmSessionLogout: () => {
+      const box = dialogs().at(-1)
+      if (!box) return false
+      const text = box.innerText || ''
+      if (!/log out|sign out|session|退出|登出/i.test(text)) return false
+      if (/keep plus|edit email|work email|billing email/i.test(text)) return false
+      return clickNamed(/^(Log out|Confirm|Continue|退出|确认)$/i, box)
+    },
+    signInAppCount: () => signInAppsState().count,
+    updateSignInApps: () => updateSignInApps(arg),
   }
   if (!Object.hasOwn(actions, action)) throw new Error('unknown page action')
   return actions[action]()

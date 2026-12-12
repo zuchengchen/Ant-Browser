@@ -9,6 +9,8 @@ export const steps = [
   ['password', '添加 ChatGPT 登录密码'],
   ['totp', '开启验证器并保存种子'],
   ['sync', '把密码和 2FA 写回 KeyPouch'],
+  ['sessions', '退出其他登录会话'],
+  ['apps', '清空 Sign in with ChatGPT'],
 ]
 
 export const hotmailURL = 'https://hotmail-auth2-reader.onrender.com/'
@@ -460,6 +462,90 @@ async function addAuthenticator(tabId, record, say) {
   throw new Error('未能读取 ChatGPT 显示的 2FA 种子。')
 }
 
+async function pageText(tabId) {
+  try {
+    return await exec(tabId, 'pageText') || ''
+  } catch {
+    return ''
+  }
+}
+
+async function clearSignInApps(tabId) {
+  const progressTimeout = 15000
+  let deadline = Date.now() + progressTimeout
+  let remaining = -1
+  let previousAction
+  let acted = false
+  while (Date.now() < deadline) {
+    const state = await waitFor(tabId, 'updateSignInApps', previousAction, 3000, value => !!value)
+    if (!state) continue
+    if (state.count === 0) {
+      if (!acted) return
+      break
+    }
+    if (state.count > 0) {
+      if (state.count < remaining) {
+        previousAction = undefined
+        deadline = Date.now() + progressTimeout
+      }
+      remaining = state.count
+    }
+    if (state.action !== 'wait') {
+      previousAction = state.action
+      acted = true
+      deadline = Date.now() + progressTimeout
+    }
+    await sleep(400)
+  }
+  if (acted) {
+    await chrome.tabs.update(tabId, { url: securityURL })
+    await waitLoaded(tabId)
+    remaining = await waitFor(tabId, 'signInAppCount', undefined, progressTimeout, value => value === 0)
+    if (remaining === 0) return
+  }
+  if (remaining > 0) throw new Error(`Sign in with ChatGPT 仍有 ${remaining} 个已授权应用，请在安全设置中检查撤销结果。`)
+  throw new Error('未能读取 Sign in with ChatGPT 的授权应用数量，请在安全设置中确认。')
+}
+
+async function logoutOtherSessionsAndApps(tabId, record, say) {
+  say('sessions', '正在退出其他登录会话。')
+  await chrome.tabs.update(tabId, { url: `${securityURL}?view=sessions` })
+  await waitLoaded(tabId)
+  let windowId = (await chrome.tabs.get(tabId)).windowId
+  if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+    tabId = await completeReauth(windowId, tabId, record, say)
+    await chrome.tabs.update(tabId, { url: `${securityURL}?view=sessions` })
+    await waitLoaded(tabId)
+  }
+  await waitFor(tabId, 'settingsReady', undefined, 20000, value => value === true)
+  if (!/Active sessions|活动会话|活跃会话/i.test(await pageText(tabId))) {
+    await exec(tabId, 'openActiveSessions')
+    await sleep(800)
+  }
+  const sessionDeadline = Date.now() + 30000
+  let sessionResult
+  while (Date.now() < sessionDeadline) {
+    await exec(tabId, 'confirmSessionLogout')
+    sessionResult = await waitFor(tabId, 'logoutOtherSessions', undefined, 4000, value => value && typeof value.loggedOut === 'number')
+    if (!sessionResult) break
+    if (!sessionResult.loggedOut) break
+    await sleep(800)
+  }
+  if (!sessionResult) throw new Error('未能打开活动会话列表。')
+  say('apps', '正在清空 Sign in with ChatGPT。')
+  await chrome.tabs.update(tabId, { url: securityURL })
+  await waitLoaded(tabId)
+  windowId = (await chrome.tabs.get(tabId)).windowId
+  if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+    tabId = await completeReauth(windowId, tabId, record, say)
+    await chrome.tabs.update(tabId, { url: securityURL })
+    await waitLoaded(tabId)
+  }
+  await waitFor(tabId, 'settingsReady', undefined, 20000, value => value === true)
+  await clearSignInApps(tabId)
+  return tabId
+}
+
 export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId, onStatus }) {
   const say = (step, message) => onStatus?.({ step, message })
   say('login', '正在检查 ChatGPT 是否已经登录。')
@@ -491,24 +577,22 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
     }
   }
   const totpSecret = await addAuthenticator(tabId, record, say)
+  let applied = { ok: true, skipped: 'current' }
+  if (totpSecret) {
+    say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
+    applied = await notifyAntEmailSetupApplied({
+      email: record.email, site: record.site, recordId: record.recordId,
+      password: added.password, totpSecret,
+    })
+    if (!applied?.ok) throw new Error('未能把 2FA 交给本机 Ant。')
+  }
+  tabId = await logoutOtherSessionsAndApps(tabId, record, say)
   if (!added.password && !totpSecret) {
-    say('done', '已经登录，密码和 2FA 都已就绪，无需修改。')
-    return { password: '', totpSecret: '', applied: { ok: true, skipped: 'current' } }
-  }
-  if (!totpSecret) {
-    say('done', added.password ? '密码已更新，账号已有 2FA。' : '已经登录，无需修改。')
-    return { password: added.password, totpSecret: '', applied: { ok: true } }
-  }
-  say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
-  const applied = await notifyAntEmailSetupApplied({
-    email: record.email, site: record.site, recordId: record.recordId,
-    password: added.password, totpSecret,
-  })
-  if (!applied?.ok) throw new Error('未能把 2FA 交给本机 Ant。')
-  if (applied.error || applied.pending || applied.secretsError) {
-    say('done', '2FA 已保存在本机，连接上 KeyPouch 后会自动同步。')
+    say('done', '已经登录，密码和 2FA 都已就绪。其他会话已退出，Sign in with ChatGPT 已清空。')
+  } else if (applied.error || applied.pending || applied.secretsError) {
+    say('done', '凭据已保存在本机。其他会话已退出，Sign in with ChatGPT 已清空。')
   } else {
-    say('done', '已登录 ChatGPT，并更新 KeyPouch 的密码和 2FA。')
+    say('done', '已完成设密和 2FA。其他会话已退出，Sign in with ChatGPT 已清空。')
   }
   return { password: added.password, totpSecret, applied }
 }
