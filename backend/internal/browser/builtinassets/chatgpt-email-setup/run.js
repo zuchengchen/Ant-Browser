@@ -123,24 +123,33 @@ async function loginWithEmail(tabId, email, say) {
   throw new Error('提交邮箱后未出现验证码页。')
 }
 
-async function readHotmailCode(windowId, record, say, used = new Set()) {
+async function prepareHotmailReader(windowId, record, say, refresh) {
   const line = mailboxLine(record.rawInfo, record.email)
   if (!line) throw new Error('原始信息缺少可用的邮箱|密码|令牌|客户端 ID。')
-  say('verify', '正在打开 Hotmail 接码页。')
+  say('verify', refresh ? '验证码报错，正在刷新接码页。' : '正在打开 Hotmail 接码页。')
   const tabId = await openOrReuse(windowId, hotmailURL)
+  if (refresh) {
+    await chrome.tabs.reload(tabId)
+  }
   await waitLoaded(tabId, 25000)
   const filled = await waitFor(tabId, 'hotmailFill', line, 15000, value => value === 'filled')
   if (filled !== 'filled') throw new Error('未能把原始信息填入接码页。')
   await exec(tabId, 'hotmailRead')
-  say('verify', '已点击 Read Mail，正在等待验证码。')
-  const deadline = Date.now() + 180000
+  return tabId
+}
+
+async function readHotmailCode(windowId, record, say, used = new Set(), refresh = false) {
+  const tabId = await prepareHotmailReader(windowId, record, say, refresh)
+  say('verify', refresh ? '已刷新接码页，正在读取新的验证码。' : '已点击 Read Mail，正在等待验证码。')
+  await sleep(4000)
+  const deadline = Date.now() + 90000
   while (Date.now() < deadline) {
     const code = await exec(tabId, 'hotmailCode').catch(() => '')
     if (code && !used.has(code)) return { tabId, code }
-    await sleep(3000)
+    await sleep(4000)
     await exec(tabId, 'hotmailRead').catch(() => {})
   }
-  throw new Error('接码页在时限内没有出现 6 位验证码。')
+  throw new Error('接码页在时限内没有出现新的 6 位验证码。')
 }
 
 async function verificationTab(windowId, preferredId) {
@@ -197,16 +206,24 @@ async function waitLoggedIn(windowId, tabId) {
 }
 
 async function completeEmailCode(windowId, tabId, record, say, used = new Set()) {
-  for (let attempt = 0; attempt < 3; attempt++) {
-    const { code } = await readHotmailCode(windowId, record, say, used)
+  for (let attempt = 0; attempt < 5; attempt++) {
+    if (attempt === 0) {
+      say('verify', '正在等待新的验证码邮件到达后再去接码。')
+      await sleep(15000)
+    } else {
+      say('verify', '验证码报错，5 分钟后再刷新接码页读取新码。')
+      await sleep(5 * 60 * 1000)
+      const verifyId = await verificationTab(windowId, tabId)
+      await exec(verifyId, 'clickResendEmail').catch(() => {})
+      say('verify', '正在刷新接码页读取新的验证码。')
+    }
+    const { code } = await readHotmailCode(windowId, record, say, used, attempt > 0)
     used.add(code)
     try {
-      const verifyId = await submitEmailCode(tabId, code, say)
-      return await waitLoggedIn(windowId, verifyId)
+      const submittedId = await submitEmailCode(tabId, code, say)
+      return await waitLoggedIn(windowId, submittedId)
     } catch (error) {
-      if (!/未被 OpenAI 接受/.test(error.message) || attempt === 2) throw error
-      say('verify', '验证码未被接受，正在读取更新的邮件。')
-      await sleep(3000)
+      if (!/未被 OpenAI 接受/.test(error.message) || attempt === 4) throw error
     }
   }
   throw new Error('未能用邮箱验证码完成登录。')
