@@ -29,107 +29,26 @@ export function registerChatGPTEmailSetupWorker(api) {
   const panelURL = api.runtime.getURL(panelPage)
   const runnerURL = api.runtime.getURL(runnerPage)
   const toolbarClicks = new Map()
-  const startType = 'chatgpt-email-setup-start'
-  const runnerReadyType = 'chatgpt-email-setup-runner-ready'
   function senderPage(sender) {
     return sender.url?.split('#')[0]
-  }
-  async function resolveWindowId(windowId) {
-    if (Number.isInteger(windowId) && windowId >= 0) return windowId
-    const windows = await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])
-    return windows.find(item => item && !item.incognito)?.id
   }
   function isRunnerTab(tab) {
     const url = tab?.url || tab?.pendingUrl || ''
     return url === runnerURL || url.startsWith(runnerURL)
   }
-  async function parkRunnerTab(tab) {
-    if (!tab?.id || !isRunnerTab(tab) || !Number.isInteger(tab.windowId) || tab.windowId < 0) return
-    const win = await api.windows.get(tab.windowId).catch(() => null)
-    if (!win || win.type === 'popup' || win.type === 'panel') {
-      if (win?.focused) await api.windows.update(win.id, { focused: false }).catch(() => {})
-      return
-    }
-    await api.windows.create({
-      tabId: tab.id,
-      type: 'popup',
-      focused: false,
-      width: 320,
-      height: 180,
-      state: 'minimized',
-    }).catch(() => {})
-  }
-  async function parkRunnerAwayFromInstance() {
+  async function closeRunnerTabs() {
     const tabs = await api.tabs.query({}).catch(() => [])
-    for (const tab of tabs) await parkRunnerTab(tab)
+    for (const tab of tabs) {
+      if (tab?.id && isRunnerTab(tab)) await api.tabs.remove(tab.id).catch(() => {})
+    }
   }
-  api.tabs.onCreated.addListener(tab => { void parkRunnerTab(tab) })
-  api.tabs.onUpdated.addListener((_tabId, change, tab) => {
-    if (isRunnerTab({ url: change.url, pendingUrl: tab?.pendingUrl, ...tab })) void parkRunnerTab(tab)
+  api.tabs.onCreated.addListener(tab => {
+    if (tab?.id && isRunnerTab(tab)) void api.tabs.remove(tab.id).catch(() => {})
   })
-  void parkRunnerAwayFromInstance()
-  async function hasOffscreenDocument() {
-    if (!api.runtime.getContexts) return false
-    const list = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).catch(() => [])
-    return list.length > 0
-  }
-  async function ensureOffscreen() {
-    if (await hasOffscreenDocument()) {
-      await parkRunnerAwayFromInstance()
-      return
-    }
-    try {
-      await api.offscreen.createDocument({
-        url: runnerPage,
-        reasons: ['DOM_SCRAPING'],
-        justification: '后台执行 GPT 邮箱登录，不打开可见标签页。',
-      })
-    } catch (error) {
-      const text = String(error?.message || error)
-      if (!/already exists|Only a single offscreen/i.test(text)) throw error
-    }
-    await new Promise(resolve => setTimeout(resolve, 250))
-    if (await hasOffscreenDocument()) {
-      await parkRunnerAwayFromInstance()
-      return
-    }
-    const existing = (await api.tabs.query({})).find(isRunnerTab)
-    if (existing?.id) {
-      await parkRunnerTab(existing)
-      return
-    }
-    await api.windows.create({
-      url: runnerURL,
-      type: 'popup',
-      focused: false,
-      width: 320,
-      height: 180,
-      state: 'minimized',
-    })
-  }
-  async function dispatchStart(message) {
-    const windowId = await resolveWindowId(message.windowId)
-    await ensureOffscreen()
-    await parkRunnerAwayFromInstance()
-    const deadline = Date.now() + 8000
-    let lastError
-    while (Date.now() < deadline) {
-      try {
-        const reply = await api.runtime.sendMessage({
-          type: startType,
-          email: message.email,
-          windowId,
-          sourceTabId: message.sourceTabId,
-        })
-        if (reply) return true
-      } catch (error) {
-        lastError = error
-      }
-      await new Promise(resolve => setTimeout(resolve, 200))
-    }
-    if (lastError) throw lastError
-    return false
-  }
+  api.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (isRunnerTab({ url: change.url, pendingUrl: tab?.pendingUrl, ...tab })) void api.tabs.remove(tabId).catch(() => {})
+  })
+  void closeRunnerTabs()
   async function openPanel(tab) {
     const windowId = tab?.windowId
     if (!Number.isInteger(windowId) || windowId < 0) return
@@ -170,15 +89,12 @@ export function registerChatGPTEmailSetupWorker(api) {
       reply(Date.now() <= click.expires ? { email: click.email, tabId: click.tabId } : '')
       return
     }
-    if (message?.type === runnerReadyType) {
-      if (sender.id && sender.id !== api.runtime.id) return
-      reply(true)
-      return
-    }
     if (message?.type === requestStartType) {
       if (sender.id && sender.id !== api.runtime.id) return
-      dispatchStart(message).then(ok => reply(ok), () => reply(false))
-      return true
+      const windowId = sender.tab?.windowId ?? message.windowId
+      void openPanel({ windowId, id: message.sourceTabId, incognito: false })
+      reply(true)
+      return
     }
     if (message?.type === focusType) {
       if (sender.id !== api.runtime.id || senderPage(sender) !== panelURL) return
@@ -190,7 +106,7 @@ export function registerChatGPTEmailSetupWorker(api) {
     }
     if (message?.type === statusType) {
       const page = senderPage(sender)
-      if (sender.id !== api.runtime.id || (page !== panelURL && page !== runnerURL)) return
+      if (sender.id !== api.runtime.id || page !== panelURL) return
       void api.storage.session.set({
         [setupStatusKey]: { email: message.email || message.record?.email, status: message.status, steps, at: Date.now() },
       }).then(() => reply(true), () => reply(false))

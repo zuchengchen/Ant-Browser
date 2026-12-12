@@ -1,5 +1,5 @@
 import { readChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
-import { steps } from './run.js'
+import { runChatGPTEmailSetup, steps } from './run.js'
 
 const versionLabel = document.getElementById('version')
 const accountLabel = document.getElementById('account')
@@ -71,20 +71,27 @@ async function begin(email, sourceTabId) {
   const record = await readChatGPTEmailSetup()
   if (!record || !sameEmailAddress(email, record.email)) return
   running = true
-  render(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' }, steps)
-  await publish(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' })
-  const tab = await chrome.tabs.getCurrent()
-  const sent = await chrome.runtime.sendMessage({
-    type: 'chatgpt-email-setup-request-start',
-    email,
-    windowId: tab?.windowId,
-    sourceTabId,
-  }).catch(() => false)
-  if (!sent) {
-    running = false
-    const failed = { step: 'login', message: '未能在后台启动 GPT 邮箱登录。', failed: true }
+  render(record, { step: 'login', message: '正在开始 GPT 邮箱登录。' }, steps)
+  await publish(record, { step: 'login', message: '正在开始 GPT 邮箱登录。' })
+  try {
+    const tab = await chrome.tabs.getCurrent()
+    await runChatGPTEmailSetup({
+      api: chrome, windowId: tab?.windowId, record, sourceTabId,
+      onStatus: current => {
+        render(record, current, steps)
+        return publish(record, current)
+      },
+    })
+    const done = { step: 'done', message: '已登录 ChatGPT，并更新 KeyPouch 的密码和 2FA。' }
+    render(record, done, steps)
+    await publish(record, done)
+  } catch (error) {
+    const failed = { step: 'login', message: error.message || String(error), failed: true }
     render(record, failed, steps)
     await publish(record, failed)
+  } finally {
+    running = false
+    await loadRecordView()
   }
 }
 

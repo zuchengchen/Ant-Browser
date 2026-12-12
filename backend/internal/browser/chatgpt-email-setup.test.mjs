@@ -12,12 +12,12 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.36')
+  assert.equal(manifest.version, '1.0.37')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('https://hotmail-auth2-reader.onrender.com/*'))
   assert.ok(manifest.permissions.includes('tabs'))
-  assert.ok(manifest.permissions.includes('offscreen'))
+  assert.equal(manifest.permissions.includes('offscreen'), false)
 })
 
 test('setup steps cover login, hotmail OTP, password, 2FA and KeyPouch', () => {
@@ -33,17 +33,14 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(runSource, /showTabInPlace/)
   assert.match(runSource, /withTabEditRetry/)
   assert.match(runSource, /clickContinueWithEmail/)
-  assert.match(toolbarSource, /chatgpt-email-setup-request-start/)
-  assert.match(toolbarSource, /offscreen\.createDocument/)
-  assert.match(toolbarSource, /parkRunnerAwayFromInstance/)
-  assert.match(toolbarSource, /tabs\.onCreated/)
-  assert.match(toolbarSource, /state: 'minimized'/)
+  assert.match(toolbarSource, /closeRunnerTabs/)
+  assert.equal(toolbarSource.includes('offscreen.createDocument'), false)
   assert.equal(/tabs\.create\([^)]*runner/.test(toolbarSource), false)
   const runnerSource = await readFile(new URL('runner.js', assets), 'utf8')
   const panelSource = await readFile(new URL('panel.js', assets), 'utf8')
-  assert.match(runnerSource, /正在后台开始 GPT 邮箱登录/)
+  assert.match(runnerSource, /tabs\.remove/)
+  assert.match(panelSource, /runChatGPTEmailSetup/)
   assert.equal(panelSource.includes('runner.html'), false)
-  assert.equal(panelSource.includes('tabs.create'), false)
 })
 
 test('mailbox line prefers the matching email|password|token|client_id row', () => {
