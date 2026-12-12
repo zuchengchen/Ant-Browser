@@ -27,18 +27,23 @@ func TestBuildBrowserLaunchTargetsRestoresSessionThenDefersStartPages(t *testing
 	}
 }
 
-func TestBuildBrowserLaunchArgsAddsRestoreLastSessionWhenEnabled(t *testing.T) {
+func TestBuildBrowserLaunchArgsRestoresSessionEvenAfterCrash(t *testing.T) {
 	args := buildBrowserLaunchArgs("profile-dir", 9222, "direct://", nil, nil, nil, nil, nil, true)
-	if !slices.Contains(args, "--restore-last-session") {
-		t.Fatalf("args = %#v, want --restore-last-session", args)
+	for _, flag := range []string{"--restore-last-session", "--hide-crash-restore-bubble"} {
+		if !slices.Contains(args, flag) {
+			t.Errorf("args = %#v, missing %s", args, flag)
+		}
 	}
 }
 
 func TestBuildBrowserLaunchArgsOmitsRestoreLastSessionWhenDisabled(t *testing.T) {
-	sanitizedProfileArgs, _ := sanitizeManagedLaunchArgs([]string{"--restore-last-session"})
-	args := buildBrowserLaunchArgs("profile-dir", 9222, "direct://", nil, sanitizedProfileArgs, nil, nil, nil, false)
-	if slices.Contains(args, "--restore-last-session") {
-		t.Fatalf("args = %#v, want --restore-last-session omitted when disabled", args)
+	profileArgs, _ := sanitizeManagedLaunchArgs([]string{"--restore-last-session"})
+	extraArgs, _ := sanitizeManagedLaunchArgs([]string{"--hide-crash-restore-bubble"})
+	args := buildBrowserLaunchArgs("profile-dir", 9222, "direct://", nil, profileArgs, extraArgs, nil, nil, false)
+	for _, flag := range []string{"--restore-last-session", "--hide-crash-restore-bubble"} {
+		if slices.Contains(args, flag) {
+			t.Errorf("args = %#v, want %s omitted when disabled", args, flag)
+		}
 	}
 }
 

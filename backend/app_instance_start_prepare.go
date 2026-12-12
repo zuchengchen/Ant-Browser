@@ -473,7 +473,8 @@ func buildBrowserLaunchArgs(userDataDir string, debugPort int, effectiveProxy st
 		"--enable-unsafe-extension-debugging",
 	}
 	if restoreLastSession {
-		args = append(args, "--restore-last-session")
+		// 异常退出后 Chromium 默认等待用户确认，单独请求恢复会话会被跳过。
+		args = append(args, "--restore-last-session", "--hide-crash-restore-bubble")
 	}
 	if len(extensionPaths) > 0 {
 		args = append(args, "--load-extension="+strings.Join(extensionPaths, ","))

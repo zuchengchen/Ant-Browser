@@ -117,7 +117,8 @@ func TestPrepareBrowserStartPlanAddsOutlookBookmarkWithoutLaunchingIt(t *testing
 	if data, err := os.ReadFile(sessionFile); err != nil || string(data) != "previous session" {
 		t.Fatalf("session file changed before startup: %q, %v", data, err)
 	}
-	if !slices.Contains(plan.args, "--restore-last-session") || !plan.deferredStartNewTabs ||
+	if !slices.Contains(plan.args, "--restore-last-session") || !slices.Contains(plan.args, "--hide-crash-restore-bubble") ||
+		!plan.deferredStartNewTabs ||
 		!slices.Equal(plan.deferredStartTargets, []string{config.ChatGPTHelpURL, config.OpenAIAnalyticsURL}) {
 		t.Fatalf("expected session restore then both startup pages, got %v, %v", plan.args, plan.deferredStartTargets)
 	}

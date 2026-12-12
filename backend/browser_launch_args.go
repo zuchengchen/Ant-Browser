@@ -19,6 +19,7 @@ var managedLaunchArgSpecs = []managedLaunchArgSpec{
 	{prefix: "--load-extension", takesValue: true},
 	{prefix: "--disable-extensions-except", takesValue: true},
 	{prefix: "--restore-last-session", takesValue: false},
+	{prefix: "--hide-crash-restore-bubble", takesValue: false},
 }
 
 func sanitizeManagedLaunchArgs(args []string) ([]string, []string) {
