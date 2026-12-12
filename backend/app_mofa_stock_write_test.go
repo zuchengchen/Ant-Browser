@@ -169,12 +169,13 @@ func mofaWriteFinishConcurrencySteps(t *testing.T, opened map[string]any) []mofa
 	}
 }
 
-func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
+func mofaWriteCreateSteps(t *testing.T) []mofaWriteStep {
+	t.Helper()
 	email := mofaStockFixtureEmail
 	saved := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
 	opened := mofaWriteAccountFixture("active", email, email, mofaWriteWorkspace, nil, mofaWriteGroupID)
 	opened["schedulable"] = true
-	client := mofaWriteFixture(t, append([]mofaWriteStep{mofaWriteLinkStep(t, nil), mofaWriteGroupStep(),
+	return append([]mofaWriteStep{mofaWriteLinkStep(t, nil), mofaWriteGroupStep(),
 		mofaWriteExchangeStep(t, mofaWriteGrantFixture(email, mofaWriteWorkspace), nil),
 		mofaWriteStep{method: http.MethodGet, path: "/admin/groups/all", data: mofaStockFixtureGroups()},
 		mofaWriteStep{method: http.MethodGet, path: "/admin/accounts", data: map[string]any{
@@ -197,7 +198,12 @@ func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: saved},
 		mofaWriteOpenSchedulingStep(t, opened),
 		mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: opened},
-	}, mofaWriteFinishConcurrencySteps(t, opened)...)...)
+	}, mofaWriteFinishConcurrencySteps(t, opened)...)
+}
+
+func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
+	email := mofaStockFixtureEmail
+	client := mofaWriteFixture(t, mofaWriteCreateSteps(t)...)
 	flow, err := client.startStockOAuth(context.Background(), nil)
 	if err != nil || flow.AuthURL != mofaWriteAuthURL() || flow.State != "fixture-state" {
 		t.Fatalf("authorization link not prepared (%v)", err)
@@ -206,6 +212,34 @@ func TestMofaStockOAuthCreatesAfterVerification(t *testing.T) {
 	if err != nil || result.Action != "imported" || result.AccountID != mofaWriteAccountID || !result.InTargetGroup ||
 		result.SearchHint != email || result.Schedulable == nil || !*result.Schedulable {
 		t.Fatalf("created account confirmation = %+v, err = %v", result, err)
+	}
+}
+
+func TestMofaStockOAuthRestartRequiresFreshSessionAndState(t *testing.T) {
+	proxyID := int64(mofaWriteProxyID)
+	for _, test := range []struct {
+		name, state, session, client string
+		valid                        bool
+	}{
+		{"new authorization", "expired-state", "expired-session", "fixture-client", true},
+		{"repeated state", "fixture-state", "expired-session", "fixture-client", false},
+		{"repeated session", "expired-state", "fixture-session", "fixture-client", false},
+		{"different client", "expired-state", "expired-session", "other-client", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			client := mofaWriteFixture(t, mofaWriteLinkStep(t, float64(proxyID)))
+			expired := mofaStockOAuth{State: test.state, sessionID: test.session, clientID: test.client, proxyID: &proxyID}
+			fresh, err := client.restartStockOAuth(context.Background(), expired)
+			if !test.valid {
+				if !errors.Is(err, errMofaStockOAuthLink) || fresh != (mofaStockOAuth{}) {
+					t.Fatalf("unsafe replacement link was accepted: %v", err)
+				}
+				return
+			}
+			if err != nil || fresh.State != "fixture-state" || fresh.sessionID != "fixture-session" || !mofaStockEqualPointer(fresh.proxyID, expired.proxyID) {
+				t.Fatalf("authorization did not restart on the same proxy: %v", err)
+			}
+		})
 	}
 }
 

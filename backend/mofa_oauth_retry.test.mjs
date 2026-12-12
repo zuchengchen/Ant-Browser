@@ -6,7 +6,10 @@ import { runInNewContext } from 'node:vm'
 const source = readFileSync(new URL('./mofa_oauth_retry.js', import.meta.url), 'utf8')
 const origin = 'https://auth.openai.com'
 const passwordPage = origin + '/log-in/password'
+const chooserPage = origin + '/choose-an-account'
 const timeout = 'Oops, an error occurred\nOperation timed out\nTry again'
+const sessionEnded = 'Session ended\nYour sign-in session is no longer valid. Please start over to continue.\nTry again'
+const diagnostics = 'Diagnostics\nAuth login details\nrequest_id: fixture\nerror_code: invalid_state\nCopy diagnostics'
 
 function control(options = {}) {
   return {
@@ -50,6 +53,48 @@ test('probes a password timeout without clicking and clicks its standalone retry
   assert.equal(retry.clicks, 0)
   assert.equal(run({click: true}), 'retry_password')
   assert.equal(retry.clicks, 1)
+})
+
+test('identifies an expired chooser without reloading or clicking even with diagnostics collapsed', () => {
+  for (const text of [
+    sessionEnded,
+    sessionEnded.replace('valid. Please', 'valid.\nPlease'),
+    sessionEnded + '\n' + diagnostics,
+    diagnostics.replace('error_code: ', 'error_code:\n'),
+  ]) {
+    const controls = [control(), control({innerText: 'Copy diagnostics'})]
+    const run = page({url: chooserPage, text, controls, activated: true})
+    assert.equal(run(), 'session_ended')
+    assert.equal(run({allowReload: true, transient: true}), 'session_ended')
+    assert.equal(run({click: true}), false)
+    assert.ok(controls.every(button => button.clicks === 0))
+  }
+})
+
+test('ignores ordinary account selection, ambiguous errors and unrelated or stale pages', () => {
+  for (const options of [
+    {text: 'Choose an account\nUse another account'},
+    {text: 'Session ended\nTry again'},
+    {text: 'Something went wrong\nTry again'},
+    {text: 'error_code: invalid_state_other'},
+    {text: 'An explanation of error_code: invalid_state'},
+    {text: sessionEnded + '\nerror_code: access_denied'},
+    {fields: [control({tagName: 'INPUT'})]},
+    {fields: [control({name: 'session_id'})]},
+    {challenge: true},
+    {title: 'Just a moment'},
+    {subframe: true},
+    {url: passwordPage},
+    {url: origin + '/consent'},
+    {url: 'https://auth.openai.com.example.test/choose-an-account'},
+    {url: 'https://name@auth.openai.com/choose-an-account'},
+  ]) {
+    const retry = control()
+    const run = page({url: chooserPage, text: sessionEnded, controls: [retry], ...options})
+    assert.equal(run(), false, JSON.stringify(options))
+    assert.equal(retry.clicks, 0)
+  }
+  assert.equal(page({url: chooserPage, text: sessionEnded})({address: chooserPage + '?state=stale'}), false)
 })
 
 test('leaves ordinary auth errors, active fields and security challenges for the user', () => {

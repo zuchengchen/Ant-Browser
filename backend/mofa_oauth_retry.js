@@ -7,6 +7,15 @@
   const text = document.body.innerText.trim().split(/\n+/).map(line => line.trim())
   if (document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"]') ||
       /just a moment|verify (?:that )?you are human|security verification|验证码|人机验证/i.test(document.title + '\n' + text.join('\n'))) return false
+  if (page.pathname === '/choose-an-account') {
+    if (click || [...document.querySelectorAll('input:not([type="hidden"]),select,textarea,[contenteditable="true"],button[name="session_id"]')].some(visible)) return false
+    // Diagnostics may be collapsed. Only report an expired flow, never click
+    // Try again or reload the document that lost its sign-in session.
+    const message = text.join('\n')
+    const code = message.match(/^error_code\s*:\s*(\S+)$/im)
+    if (code) return code[1] === 'invalid_state' ? 'session_ended' : false
+    if (/^Session ended\s+Your sign-in session is no longer valid\.\s+Please start over to continue\.$/im.test(message)) return 'session_ended'
+  }
   if (page.pathname === '/log-in/password') {
     if (!text.some(line => /^(?:(?:operation|request) timed out\.?|操作超时[。]?|请求超时[。]?)$/i.test(line))) return false
     if ([...document.querySelectorAll('input:not([type="hidden"]),textarea,[contenteditable="true"]')].some(visible)) return false

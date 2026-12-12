@@ -17,9 +17,12 @@ var (
 	errMofaOAuthCallback      = errors.New("OpenAI 授权回调与当前导入不匹配，请重新发起导入")
 	errMofaOAuthDenied        = errors.New("OpenAI 未授予授权，请在同一实例重新发起并完成授权")
 	errMofaOAuthLoginRequired = errors.New("OpenAI 授权需要登录，请在所选浏览器实例中登录后重新导入")
+	errMofaOAuthSessionEnded  = errors.New("OpenAI 登录会话已失效（invalid_state）。请在此实例重新登录 ChatGPT 后，再点击「导入到 MOFA」")
 )
 
 const (
+	mofaOAuthWaitTimeout               = 6 * time.Minute
+	mofaOAuthChooserInterval           = 2 * time.Second
 	mofaOAuthWaitingPhase              = "waiting_for_oauth"
 	mofaOAuthRetryingPhase             = "retrying_oauth"
 	mofaOAuthLoggingInPhase            = "logging_in"
@@ -61,7 +64,7 @@ func (b mofaBrowser) waitMofaOAuth(ctx context.Context, flow mofaStockOAuth, ema
 }
 
 func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockOAuth, email, password, totpSecret string, opened func(show func(context.Context) error), progress func(string), retryDelay time.Duration) (code, state string, err error) {
-	ctx, cancel := context.WithTimeout(ctx, 6*time.Minute)
+	ctx, cancel := context.WithTimeout(ctx, mofaOAuthWaitTimeout)
 	tab, closeTab, err := b.openBackgroundTab(ctx)
 	if err != nil {
 		cancel()
@@ -171,7 +174,9 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 	}
 	page := mofaOAuthPageProgress{frameID: frameID}
 	recovery := mofaOAuthRecovery{frameID: frameID, initialURL: flow.AuthURL, state: flow.State}
-	retryTimer := time.NewTicker(retryDelay)
+	// Detect a terminal chooser error promptly without speeding up page retries.
+	nextRetry := time.Now().Add(retryDelay)
+	retryTimer := time.NewTicker(min(retryDelay, mofaOAuthChooserInterval))
 	defer retryTimer.Stop()
 	phase := mofaOAuthWaitingPhase
 	retrying := false
@@ -195,9 +200,13 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 			select {
 			case msg, ok = <-events:
 			case <-ctx.Done():
-			case <-retryTimer.C:
+			case tick := <-retryTimer.C:
+				retryDue := !tick.Before(nextRetry)
+				if retryDue {
+					nextRetry = tick.Add(retryDelay)
+				}
 				if ctx.Err() == nil && page.challengeLoader == "" {
-					id, started, err := recovery.inspect(send)
+					id, started, err := recovery.inspect(send, retryDue)
 					if err != nil {
 						return "", "", errMofaOAuthClosed
 					}
@@ -226,6 +235,10 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 		}
 		if msg.Method != "Fetch.requestPaused" || msg.Params.RequestID == "" {
 			next := page.observe(msg)
+			if accountPages.email == "" && next == mofaOAuthLoginRequiredPhase {
+				// The replacement page is interactive. Don't report an automatic login.
+				next = mofaOAuthWaitingPhase
+			}
 			if restarted := recovery.observe(msg); restarted != "" {
 				delete(accountPages.attempted, restarted)
 			}
@@ -234,6 +247,9 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 			}
 			if recovery.probe != 0 && msg.Id == recovery.probe {
 				started, err := recovery.resume(msg, send)
+				if errors.Is(err, errMofaOAuthSessionEnded) {
+					return "", "", err
+				}
 				if err != nil {
 					return "", "", errMofaOAuthClosed
 				}

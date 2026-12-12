@@ -75,6 +75,17 @@ func (c *mofaClient) startStockOAuth(ctx context.Context, proxyID *int64) (mofaS
 	return mofaStockOAuth{AuthURL: link.AuthURL, State: state, sessionID: link.SessionID, clientID: clientID, proxyID: proxyID}, nil
 }
 
+func (c *mofaClient) restartStockOAuth(ctx context.Context, expired mofaStockOAuth) (mofaStockOAuth, error) {
+	fresh, err := c.startStockOAuth(ctx, expired.proxyID)
+	if err != nil {
+		return mofaStockOAuth{}, err
+	}
+	if fresh.State == expired.State || fresh.sessionID == expired.sessionID || fresh.clientID != expired.clientID {
+		return mofaStockOAuth{}, errMofaStockOAuthLink
+	}
+	return fresh, nil
+}
+
 func parseMofaStockAuthorizationURL(raw string) (state, clientID string) {
 	address, err := url.Parse(raw)
 	if err != nil || address.Scheme != "https" || address.Host != "auth.openai.com" || address.User != nil ||

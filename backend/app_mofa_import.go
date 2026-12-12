@@ -313,8 +313,31 @@ func (a *App) runMofaOAuth(job *mofaImportJob, client *mofaClient, instance mofa
 	if cred, credErr := a.readLocalGPTCredential(profileID); credErr == nil && cred != nil {
 		password, totpSecret = cred.Password, cred.TOTPSecret
 	}
-	code, state, err := instance.waitMofaOAuth(ctx, flow, email, password, totpSecret, setShowAuthorization, progress)
-	setShowAuthorization(nil)
+	// Both authorization pages share the original time budget. Each wait owns
+	// its tab and clears the focus action before another page can be opened.
+	waitCtx, cancel := context.WithTimeout(ctx, mofaOAuthWaitTimeout)
+	defer cancel()
+	wait := func(flow mofaStockOAuth, loginEmail, password, totpSecret string) (string, string, error) {
+		defer setShowAuthorization(nil)
+		return instance.waitMofaOAuth(waitCtx, flow, loginEmail, password, totpSecret, setShowAuthorization, progress)
+	}
+	code, state, err := wait(flow, email, password, totpSecret)
+	if errors.Is(err, errMofaOAuthSessionEnded) {
+		if err := checkOperation(); err != nil {
+			return mofaStockResult{}, err
+		}
+		progress(mofaOAuthRetryingPhase)
+		flow, err = client.restartStockOAuth(waitCtx, flow)
+		if err != nil {
+			return mofaStockResult{}, err
+		}
+		if err := checkOperation(); err != nil {
+			return mofaStockResult{}, err
+		}
+		// Start over once. Let the user select the account and sign in on the
+		// new page without resubmitting anything from the expired session.
+		code, state, err = wait(flow, "", "", "")
+	}
 	if err != nil {
 		return mofaStockResult{}, err
 	}

@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -13,12 +14,64 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestMofaOAuthChooserProbeIsReadOnlyAndDocumentScoped(t *testing.T) {
+	const chooser = "https://auth.openai.com/choose-an-account"
+	const initial = "https://auth.openai.com/oauth/authorize?state=current"
+	for _, test := range []struct {
+		address string
+		probe   bool
+	}{
+		{chooser, true},
+		{chooser + "?state=current", true},
+		{chooser + "?state=old", false},
+		{chooser + "?state=current&state=old", false},
+		{chooser + "?code=fixture", false},
+		{chooser + "?error=access_denied", false},
+		{chooser + "#fragment", false},
+		{initial, false},
+		{"https://auth.openai.com/log-in/password", false},
+		{"https://auth.openai.com.example.invalid/choose-an-account", false},
+	} {
+		t.Run(test.address, func(t *testing.T) {
+			r := mofaOAuthRecovery{
+				frameID: "root", state: "current", initialURL: initial, address: test.address, loader: "first",
+				requestURL: test.address, requestLoader: "first", requestGET: true, transient: true,
+			}
+			send := func(method string, params map[string]any) (int, error) {
+				expression, _ := params["expression"].(string)
+				if method != "Runtime.evaluate" || !strings.HasSuffix(expression, ",false,true,false])") {
+					t.Fatal("fast probe attempted an action or allowed a reload")
+				}
+				return 7, nil
+			}
+			if _, started, err := r.inspect(send, false); err != nil || started || (r.probe != 0) != test.probe {
+				t.Fatalf("unexpected fast probe: id=%d, started=%t, err=%v", r.probe, started, err)
+			}
+			if !test.probe {
+				return
+			}
+			var msg mofaOAuthCDPEvent
+			msg.Method = "Page.frameNavigated"
+			msg.Params.Frame.ID, msg.Params.Frame.LoaderID, msg.Params.Frame.URL = "root", "next", test.address
+			r.observe(msg)
+			if r.probe != 0 {
+				t.Fatal("a late probe reply could affect a different document at the same URL")
+			}
+			r.requestLoader, r.attempts = "next", mofaOAuthRetryLimit
+			if _, started, err := r.inspect(send, true); err != nil || started || r.probe == 0 || r.allowReload {
+				t.Fatal("exhausting network retries should leave only error detection enabled")
+			}
+		})
+	}
+}
+
 func TestMofaOAuthRetriesOnlyStalledOwnedDocuments(t *testing.T) {
 	const target = "11223344556677889900112233445566"
 	const root = "oauth-root"
 	const loader = "oauth-loader"
 	const callbackID = "oauth-callback"
 	const passwordURL = "https://auth.openai.com/log-in/password?state=fixture-state"
+	const chooserURL = "https://auth.openai.com/choose-an-account"
 	const accountEmail = "account@example.test"
 	const accountPassword = "fixture password"
 	const retryDelay = 25 * time.Millisecond
@@ -26,12 +79,17 @@ func TestMofaOAuthRetriesOnlyStalledOwnedDocuments(t *testing.T) {
 	for _, scenario := range []struct {
 		name, method, address, retry                 string
 		committed, probe, challenge, callbackOnProbe bool
-		passwordTimeout, persistent                  bool
+		passwordTimeout, persistent, sessionEnded    bool
 	}{
 		{name: "initial GET stalls before commit", method: http.MethodGet, retry: "Page.navigate"},
 		{name: "initial GET stops retrying after two attempts", method: http.MethodGet, retry: "Page.navigate", persistent: true},
 		{name: "committed GET is stalled", method: http.MethodGet, committed: true, probe: true, retry: "Page.reload"},
 		{name: "password timeout clicks Try again and re-arms the new login page", method: http.MethodGet, address: passwordURL, committed: true, passwordTimeout: true},
+		{name: "expired chooser after redirect", method: http.MethodGet, address: chooserURL, committed: true, sessionEnded: true},
+		{name: "expired chooser after form submit", method: http.MethodPost, address: chooserURL, committed: true, sessionEnded: true},
+		{name: "chooser callback before expiration reply", method: http.MethodGet, address: chooserURL, committed: true, sessionEnded: true, callbackOnProbe: true},
+		{name: "normal chooser left open", method: http.MethodGet, address: chooserURL, committed: true},
+		{name: "challenge on chooser", method: http.MethodGet, address: chooserURL, committed: true, challenge: true, probe: true},
 		{name: "committed GET is already working", method: http.MethodGet, committed: true},
 		{name: "callback takes precedence over the recovery probe", method: http.MethodGet, committed: true, probe: true, callbackOnProbe: true},
 		{name: "committed POST must not be replayed", method: http.MethodPost, committed: true, probe: true},
@@ -173,6 +231,10 @@ func TestMofaOAuthRetriesOnlyStalledOwnedDocuments(t *testing.T) {
 						if scenario.callbackOnProbe {
 							callback()
 						}
+						if scenario.sessionEnded {
+							respond(map[string]any{"result": map[string]any{"value": "session_ended"}})
+							continue
+						}
 						respond(map[string]any{"result": map[string]any{"value": scenario.probe}})
 					case "Page.reload":
 						methods <- call.Method
@@ -240,6 +302,15 @@ func TestMofaOAuthRetriesOnlyStalledOwnedDocuments(t *testing.T) {
 			}
 			if scenario.committed && !scenario.probe && counts["Runtime.evaluate"] == 0 {
 				t.Error("the committed waiting page was never inspected")
+			}
+			if scenario.challenge && counts["Runtime.evaluate"] != 0 {
+				t.Error("challenge page was inspected")
+			}
+			if scenario.sessionEnded && !scenario.callbackOnProbe {
+				if !errors.Is(err, errMofaOAuthSessionEnded) || counts["Runtime.evaluate"] != 1 || code != "" || state != "" {
+					t.Fatalf("expired chooser returned data, retried or kept waiting: commands=%v, error=%v", counts, err)
+				}
+				return
 			}
 			if scenario.callbackOnProbe || wantRetry > 0 && !scenario.persistent {
 				if err != nil || code != "fixture-code" || state != flow.State || counts["Fetch.fulfillRequest"] != 1 {

@@ -91,11 +91,12 @@ func (r *mofaOAuthRecovery) authURL(address string) *url.URL {
 	return u
 }
 
-func (r *mofaOAuthRecovery) inspect(send func(string, map[string]any) (int, error)) (int, bool, error) {
-	if r.attempts >= mofaOAuthRetryLimit || r.probe != 0 || r.action != 0 {
+func (r *mofaOAuthRecovery) inspect(send func(string, map[string]any) (int, error), retryDue bool) (int, bool, error) {
+	if r.probe != 0 || r.action != 0 {
 		return 0, false, nil
 	}
-	if !r.leftInitial && r.requestGET && r.requestURL == r.initialURL && (r.address == "" || r.address == "about:blank") {
+	canRetry := retryDue && r.attempts < mofaOAuthRetryLimit
+	if canRetry && !r.leftInitial && r.requestGET && r.requestURL == r.initialURL && (r.address == "" || r.address == "about:blank") {
 		// The original authorization request is still pending in a blank tab.
 		r.attempts++
 		id, err := send("Page.navigate", map[string]any{"url": r.initialURL, "frameId": r.frameID})
@@ -106,11 +107,14 @@ func (r *mofaOAuthRecovery) inspect(send func(string, map[string]any) (int, erro
 		return 0, false, nil
 	}
 	path := u.EscapedPath()
-	loginTimeout := path == "/log-in/password"
+	loginTimeout := canRetry && path == "/log-in/password"
 	initial := !r.leftInitial && r.address == r.initialURL
-	waiting := path == "/oauth/authorize" || path == "/choose-an-account" || mofaOAuthConsentPath(path)
-	r.allowReload = r.requestGET && r.requestURL == r.address && waiting && (initial || r.transient)
-	if !loginTimeout && !r.allowReload {
+	chooser := path == "/choose-an-account"
+	waiting := path == "/oauth/authorize" || chooser || mofaOAuthConsentPath(path)
+	r.allowReload = canRetry && r.requestGET && r.requestURL == r.address && waiting && (initial || r.transient)
+	// Account selection can render an expired session in place after a POST.
+	// Reading that error is independent of whether a GET may be retried.
+	if !chooser && !r.allowReload && !loginTimeout {
 		return 0, false, nil
 	}
 	id, err := r.evaluate(send, false)
@@ -125,6 +129,11 @@ func (r *mofaOAuthRecovery) resume(msg mofaOAuthCDPEvent, send func(string, map[
 	}
 	result, _ := msg.Result["result"].(map[string]any)
 	switch result["value"] {
+	case "session_ended":
+		if u := r.authURL(r.address); u != nil && u.EscapedPath() == "/choose-an-account" {
+			return false, errMofaOAuthSessionEnded
+		}
+		return false, nil
 	case true:
 		if !r.allowReload {
 			return false, nil
