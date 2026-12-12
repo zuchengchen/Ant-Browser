@@ -139,7 +139,7 @@ func (d *SQLiteExtensionDAO) registerAnalyticsDefault(extension Extension) error
 		SELECT profile_id, ?, 1, ?, ? FROM browser_profile_extension_settings WHERE configured <> 0`,
 		extension.ExtensionID, now, now,
 	); err != nil {
-		return fmt.Errorf("更新现有实例的 Analytics 插件配置失败: %w", err)
+		return fmt.Errorf("更新现有实例的默认插件配置失败: %w", err)
 	}
 	return tx.Commit()
 }

@@ -59,9 +59,12 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 		if err != nil || c == nil || c.RecordID != claim.RecordID || c.Site != server.URL || c.Email != email || c.Password != password || c.TOTPSecret != seed || claim.LoginReporting && response["login_binding"] == binding && (c.LoginBinding != binding || c.PortableCopy().LoginBinding != "") {
 			t.Fatal("stored credential did not match the expected snapshot")
 		}
+		if raw, _ := response["raw_info"].(string); raw != "" && c.RawInfo != raw {
+			t.Fatal("stored raw information did not match the KeyPouch snapshot")
+		}
 	}
 	for _, fields := range [][2]string{{"test pass", "test seed"}, {" changed password ", "changed seed"}} {
-		response = map[string]any{"record_id": 42, "email": email, "password": fields[0], "totp_secret": fields[1]}
+		response = map[string]any{"record_id": 42, "email": email, "password": fields[0], "totp_secret": fields[1], "raw_info": email + "|mailbox|token|client"}
 		if fields[0] == " changed password " {
 			claim.LoginReporting = true
 			response["login_binding"] = binding

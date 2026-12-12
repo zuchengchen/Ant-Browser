@@ -42,6 +42,9 @@ const OutlookLoginExtensionID = "mecapnmjhdjjejihnodlphneknhhenka"
 // ChatGPTRebindExtensionID identifies the bundled ChatGPT Outlook rebind extension.
 const ChatGPTRebindExtensionID = "lhgoakpoeohpfniojgfglingkhkejnco"
 
+// ChatGPTEmailSetupExtensionID identifies the bundled email-OTP login and password setup extension.
+const ChatGPTEmailSetupExtensionID = "mhoojebakgcmlflgoppbblndncfplhln"
+
 // MofaAccountEmailExpression uses the same visible settings reader as the
 // toolbar extension. The caller evaluates it in an isolated page world.
 func MofaAccountEmailExpression() string {
@@ -97,6 +100,15 @@ func VerifyChatGPTRebindFiles(dir string) error {
 		return errors.New("换绑 Outlook 扩展目录无效")
 	}
 	return verifyBuiltinExtensionFiles(dir, "builtinassets/chatgpt-rebind", "换绑 Outlook")
+}
+
+// VerifyChatGPTEmailSetupFiles checks the bundle before staging mailbox data.
+func VerifyChatGPTEmailSetupFiles(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return errors.New("GPT 邮箱登录扩展目录无效")
+	}
+	return verifyBuiltinExtensionFiles(dir, "builtinassets/chatgpt-email-setup", "GPT 邮箱登录")
 }
 
 func verifyBuiltinExtensionFiles(dir, src, name string) error {
@@ -167,6 +179,7 @@ var builtinExtensionSpecs = []builtinExtensionSpec{
 	{ID: OpenAIAnalyticsExtensionID, Dir: "openai-analytics", DefaultInstall: true},
 	{ID: OutlookLoginExtensionID, Dir: "outlook-login", DefaultInstall: true},
 	{ID: ChatGPTRebindExtensionID, Dir: "chatgpt-rebind", DefaultInstall: true},
+	{ID: ChatGPTEmailSetupExtensionID, Dir: "chatgpt-email-setup", DefaultInstall: true},
 }
 
 // NormalizeCatalogExtensionID also recognizes Ant's older built-in catalog
@@ -336,6 +349,9 @@ func (m *Manager) SyncBuiltinExtensions() error {
 			needsWrite = VerifyMofaImportFiles(targetDir) != nil
 		case OpenAIAnalyticsExtensionID:
 			needsWrite = verifyBuiltinExtensionFiles(targetDir, sourceDir, manifest.Name) != nil
+		case ChatGPTEmailSetupExtensionID:
+			needsWrite = VerifyChatGPTEmailSetupFiles(targetDir) != nil
+			writeFiles = replaceBuiltinExtensionFiles
 		default:
 			needsWrite = m.builtinExtensionNeedsWrite(targetDir, manifest.Version)
 			writeFiles = writeBuiltinExtensionFiles
@@ -356,7 +372,7 @@ func (m *Manager) SyncBuiltinExtensions() error {
 		now := time.Now().Format(time.RFC3339)
 		if err == sql.ErrNoRows {
 			register := m.ExtensionDAO.Upsert
-			if dao, ok := m.ExtensionDAO.(*SQLiteExtensionDAO); ok && spec.ID == OpenAIAnalyticsExtensionID {
+			if dao, ok := m.ExtensionDAO.(*SQLiteExtensionDAO); ok && (spec.ID == OpenAIAnalyticsExtensionID || spec.ID == ChatGPTEmailSetupExtensionID) {
 				register = dao.registerAnalyticsDefault
 			}
 			if err := register(Extension{

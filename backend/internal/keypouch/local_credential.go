@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 // LocalGPTCredential is the complete snapshot for one explicitly selected record.
@@ -26,6 +27,7 @@ type LocalGPTCredential struct {
 	Email        string `json:"email"`
 	Password     string `json:"password"`
 	TOTPSecret   string `json:"totp_secret"`
+	RawInfo      string `json:"raw_info,omitempty"`
 	LoginBinding string `json:"login_binding,omitempty"`
 	LoginAttempt string `json:"-"`
 }
@@ -49,6 +51,9 @@ func (c LocalGPTCredential) Validate() error {
 	if siteErr != nil || c.Site != site || c.RecordID <= 0 || emailErr != nil || addr.Address != c.Email ||
 		len(c.Email) > 254 || strings.ContainsAny(c.Email, "\r\n ") {
 		return errors.New("GPT 登录凭据的站点、记录或邮箱无效")
+	}
+	if len(c.RawInfo) > 16<<10 || !utf8.ValidString(c.RawInfo) || strings.ContainsRune(c.RawInfo, 0) {
+		return errors.New("GPT 登录凭据的原始信息无效")
 	}
 	return nil
 }

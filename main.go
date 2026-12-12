@@ -195,7 +195,7 @@ func main() {
 	lifecycle.Log(appRoot, "process.start", map[string]interface{}{"dev": isDevMode})
 	var launchURI string
 	for _, arg := range os.Args[1:] {
-		if backend.IsKeyPouchLink(arg) || backend.IsChatGPTRebindLink(arg) {
+		if backend.IsKeyPouchLink(arg) || backend.IsChatGPTRebindLink(arg) || backend.IsChatGPTEmailSetupLink(arg) {
 			launchURI = arg
 			break
 		}
@@ -267,6 +267,15 @@ func main() {
 				<-backendReady
 				if app.IsAppReady() {
 					backend.HandleChatGPTRebindLink(app.App, uri)
+				}
+			}()
+			return
+		}
+		if backend.IsChatGPTEmailSetupLink(uri) {
+			go func() {
+				<-backendReady
+				if app.IsAppReady() {
+					backend.HandleChatGPTEmailSetupLink(app.App, uri)
 				}
 			}()
 		}

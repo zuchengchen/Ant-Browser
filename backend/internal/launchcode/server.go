@@ -72,6 +72,27 @@ type ChatGPTRebindApplier interface {
 	ApplyChatGPTRebindFromLaunch(req ChatGPTRebindApplyRequest) (ChatGPTRebindApplyReply, error)
 }
 
+// ChatGPTEmailSetupApplyRequest is the local HTTP payload from the email-login extension.
+type ChatGPTEmailSetupApplyRequest struct {
+	Email      string
+	Site       string
+	RecordID   int64
+	Password   string
+	TOTPSecret string
+}
+
+// ChatGPTEmailSetupApplyReply reports KeyPouch password/TOTP write-back.
+type ChatGPTEmailSetupApplyReply struct {
+	Updated bool
+	Skipped string
+	Error   string
+}
+
+// ChatGPTEmailSetupApplier is implemented by App to apply a finished email login setup.
+type ChatGPTEmailSetupApplier interface {
+	ApplyChatGPTEmailSetupFromLaunch(req ChatGPTEmailSetupApplyRequest) (ChatGPTEmailSetupApplyReply, error)
+}
+
 // BrowserStarterWithParams 可选接口：支持带参数启动实例
 type BrowserStarterWithParams interface {
 	StartInstanceWithParams(profileId string, params LaunchRequestParams) (*browser.Profile, error)

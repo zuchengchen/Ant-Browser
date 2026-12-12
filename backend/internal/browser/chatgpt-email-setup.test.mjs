@@ -1,0 +1,50 @@
+import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
+import test from 'node:test'
+import { extractHotmailOTP, extractVerificationCode } from './builtinassets/chatgpt-email-setup/inbox.js'
+import { mailboxLine, normalizeSetupRecord } from './builtinassets/chatgpt-email-setup/stage.js'
+import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
+import { hotmailURL, steps } from './builtinassets/chatgpt-email-setup/run.js'
+
+const assets = new URL('./builtinassets/chatgpt-email-setup/', import.meta.url)
+const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
+
+test('manifest hosts ChatGPT and the Hotmail reader', () => {
+  assert.equal(manifest.name, 'GPT 邮箱登录')
+  assert.equal(manifest.version, '1.0.0')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
+  assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
+  assert.ok(manifest.host_permissions.includes('https://hotmail-auth2-reader.onrender.com/*'))
+  assert.ok(manifest.permissions.includes('tabs'))
+})
+
+test('setup steps cover login, hotmail OTP, password, 2FA and KeyPouch', () => {
+  assert.deepEqual(steps.map(([id]) => id), ['login', 'verify', 'password', 'totp', 'sync'])
+  assert.equal(hotmailURL, 'https://hotmail-auth2-reader.onrender.com/')
+})
+
+test('mailbox line prefers the matching email|password|token|client_id row', () => {
+  const email = 'MaticeAlig3395@outlook.com'
+  const line = 'MaticeAlig3395@outlook.com|pass|token|client'
+  const raw = `note\n${line}\nother@example.test|x|y|z`
+  assert.equal(mailboxLine(raw, email), line)
+  assert.equal(mailboxLine(line, email), line)
+  assert.equal(normalizeSetupRecord({ email, rawInfo: raw })?.email, email)
+  assert.equal(normalizeSetupRecord({ email, raw_info: line })?.rawInfo, line)
+  assert.equal(normalizeSetupRecord({ email, rawInfo: 'not-a-mailbox' }), null)
+})
+
+test('hotmail OTP prefers the latest OTP strip then OpenAI copy', () => {
+  assert.equal(extractHotmailOTP('LATEST OTP CODE\n------\n123456\nCopy Code'), '123456')
+  assert.equal(extractHotmailOTP('MÃ OTP MỚI NHẤT\n------\n654321'), '654321')
+  assert.equal(extractVerificationCode('Your ChatGPT verification code is 111222'), '111222')
+})
+
+test('authenticator secret comes from otpauth or grouped Base32', () => {
+  assert.equal(extractAuthenticatorSecret('otpauth://totp/ChatGPT?secret=JBSWY3DPEHPK3PXP'), 'JBSWY3DPEHPK3PXP')
+  assert.equal(extractAuthenticatorSecret('Enter this key\nJBSW Y3DP EHPK 3PXP'), 'JBSWY3DPEHPK3PXP')
+  const password = generatePassword()
+  assert.equal(password.length, 20)
+  assert.match(password, /[A-Za-z]/)
+  assert.match(password, /[0-9!@#$%^&*]/)
+})

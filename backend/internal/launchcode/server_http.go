@@ -17,6 +17,7 @@ func (s *LaunchServer) buildMux() *http.ServeMux {
 	mux.Handle("/api/runtime/status", s.trackLaunchTask(http.HandlerFunc(s.handleRuntimeStatus)))
 	mux.Handle("/api/runtime/stop", s.trackLaunchTask(http.HandlerFunc(s.handleRuntimeStop)))
 	mux.HandleFunc("/api/chatgpt-rebind/applied", s.handleChatGPTRebindApplied)
+	mux.HandleFunc("/api/chatgpt-email-setup/applied", s.handleChatGPTEmailSetupApplied)
 	mux.Handle("/api/launch", s.trackLaunchTask(http.HandlerFunc(s.handleLaunchWithBody)))
 	mux.HandleFunc("/api/launch/logs", s.handleLaunchLogs)
 	mux.HandleFunc("/api/launch/tasks", s.handleLaunchTasks)

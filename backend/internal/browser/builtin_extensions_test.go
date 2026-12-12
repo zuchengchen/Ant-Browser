@@ -250,6 +250,13 @@ func TestBuiltinExtensionDefaultsAndProfileOverrides(t *testing.T) {
 	if runtimeID, err := UnpackedExtensionID(rebind.InstallDir); err != nil || runtimeID != ChatGPTRebindExtensionID {
 		t.Fatalf("ChatGPT rebind extension ID = %q, %v", runtimeID, err)
 	}
+	setup, err := dao.Get(ChatGPTEmailSetupExtensionID)
+	if err != nil || !setup.Enabled || !setup.DefaultInstall || setup.Name != "GPT 邮箱登录" || setup.SourceURL != "builtin://chatgpt-email-setup" {
+		t.Fatalf("unexpected built-in ChatGPT email setup extension: %+v, %v", setup, err)
+	}
+	if runtimeID, err := UnpackedExtensionID(setup.InstallDir); err != nil || runtimeID != ChatGPTEmailSetupExtensionID {
+		t.Fatalf("ChatGPT email setup extension ID = %q, %v", runtimeID, err)
+	}
 	if runtimeID, err := UnpackedExtensionID(outlook.InstallDir); err != nil || runtimeID != OutlookLoginExtensionID {
 		t.Fatalf("Outlook extension ID = %q, %v", runtimeID, err)
 	}
@@ -296,9 +303,9 @@ func TestBuiltinExtensionDefaultsAndProfileOverrides(t *testing.T) {
 			t.Fatalf("%s loads %v, want %v", profile, got, want)
 		}
 	}
-	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir, analytics.InstallDir)
-	check("empty", analytics.InstallDir)
-	check("configured", outlook.InstallDir, analytics.InstallDir)
+	check("inherit", gpt.InstallDir, mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir, analytics.InstallDir, setup.InstallDir)
+	check("empty", analytics.InstallDir, setup.InstallDir)
+	check("configured", outlook.InstallDir, analytics.InstallDir, setup.InstallDir)
 	if _, err := dao.SetProfileSettings("empty", nil, true); err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +321,7 @@ func TestBuiltinExtensionDefaultsAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir, analytics.InstallDir)
+	check("inherit", mofa.InstallDir, apiKeys.InstallDir, outlook.InstallDir, rebind.InstallDir, analytics.InstallDir, setup.InstallDir)
 	check("empty")
 	check("explicit", gpt.InstallDir)
 	if err := dao.SetEnabled(KeyPouchGPTExtensionID, false); err != nil {
@@ -332,7 +339,7 @@ func TestBuiltinExtensionDefaultsAndProfileOverrides(t *testing.T) {
 	if err := m.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
 	}
-	check("inherit", mofa.InstallDir, analytics.InstallDir)
+	check("inherit", mofa.InstallDir, analytics.InstallDir, setup.InstallDir)
 	check("explicit")
 	check("explicit-outlook", outlook.InstallDir)
 }

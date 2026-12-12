@@ -9,6 +9,7 @@ import (
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/keypouch"
+	"ant-chrome/backend/internal/logger"
 )
 
 var errGPTCredentialTarget = errors.New("无法确认 GPT 凭据所属的实例或内置扩展")
@@ -175,6 +176,7 @@ func fetchKeyPouchCredential(ctx context.Context, device *keypouch.Device, path,
 		Email        string  `json:"email"`
 		Password     *string `json:"password"`
 		TOTP         *string `json:"totp_secret"`
+		RawInfo      *string `json:"raw_info"`
 		LoginBinding string  `json:"login_binding"`
 	}
 	input := map[string]any{"profile_id": id, "record_id": claim.RecordID, "email": claim.Email}
@@ -187,8 +189,12 @@ func fetchKeyPouchCredential(ctx context.Context, device *keypouch.Device, path,
 	if fields.RecordID != claim.RecordID || fields.Email != claim.Email || fields.Password == nil || fields.TOTP == nil {
 		return localGPTCredential{}, errors.New("KeyPouch 凭据响应不完整或记录已变更")
 	}
+	rawInfo := ""
+	if fields.RawInfo != nil {
+		rawInfo = *fields.RawInfo
+	}
 	return localGPTCredential{
-		Site: site, RecordID: claim.RecordID, Email: fields.Email, Password: *fields.Password, TOTPSecret: *fields.TOTP, LoginBinding: fields.LoginBinding,
+		Site: site, RecordID: claim.RecordID, Email: fields.Email, Password: *fields.Password, TOTPSecret: *fields.TOTP, RawInfo: rawInfo, LoginBinding: fields.LoginBinding,
 	}, nil
 }
 
@@ -247,7 +253,13 @@ func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	return installGPTSession(ctx, p.DebugPort, profileDir, dir, credential)
+	if err := installGPTSession(ctx, p.DebugPort, profileDir, dir, credential); err != nil {
+		return err
+	}
+	if setupErr := a.publishChatGPTEmailSetupLocked(ctx, p, paths, credential); setupErr != nil {
+		logger.New("KeyPouch").Warn("GPT 邮箱登录凭据未写入扩展", logger.F("error", setupErr.Error()))
+	}
+	return nil
 }
 
 func (a *App) keyPouchGPTExtensionLocked(p *BrowserProfile, paths []string) (string, error) {

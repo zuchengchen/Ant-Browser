@@ -200,6 +200,11 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		extensionWarning = "未能设置「换绑 Outlook」的默认工具栏位置，可在扩展菜单中手动固定"
 		logger.New("Extension").Warn(extensionWarning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
 	}
+	if err := a.prepareChatGPTEmailSetupToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
+		warning := "未能设置「GPT 邮箱登录」的默认工具栏位置，可在扩展菜单中手动固定"
+		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))
+		extensionWarning = joinBrowserStartWarnings(extensionWarning, warning)
+	}
 	if err := a.prepareGPTToolbarPin(userDataDir, instanceArgs, extensionPaths); err != nil {
 		warning := "未能设置「登录 GPT」的默认工具栏位置，可在扩展菜单中手动固定"
 		logger.New("Extension").Warn(warning, logger.F("profile_id", profile.ProfileId), logger.F("error", err))

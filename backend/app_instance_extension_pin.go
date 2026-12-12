@@ -34,6 +34,11 @@ func (a *App) prepareChatGPTRebindToolbarPin(userDataDir string, args, extension
 	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_chatgpt_rebind_toolbar_pin_default", true)
 }
 
+func (a *App) prepareChatGPTEmailSetupToolbarPin(userDataDir string, args, extensionPaths []string) error {
+	directory := filepath.Join("extensions", browser.ChatGPTEmailSetupExtensionID)
+	return a.prepareBuiltinToolbarPin(userDataDir, args, extensionPaths, directory, "ant_chatgpt_email_setup_toolbar_pin_default", false)
+}
+
 func (a *App) applyChatGPTRebindToolbarPinToAllProfiles() {
 	if a == nil || a.browserMgr == nil {
 		return

@@ -58,7 +58,7 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 func gptCredentialFields(credential localGPTCredential) map[string]any {
 	fields := map[string]any{
 		"site": credential.Site, "recordId": credential.RecordID, "email": credential.Email,
-		"password": credential.Password, "totpSecret": credential.TOTPSecret,
+		"password": credential.Password, "totpSecret": credential.TOTPSecret, "rawInfo": credential.RawInfo,
 	}
 	if credential.LoginBinding != "" {
 		fields["loginBinding"] = credential.LoginBinding
