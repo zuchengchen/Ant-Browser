@@ -317,10 +317,22 @@ async function addPassword(tabId, password, record, say) {
   if (formReady?.newPasswordForm) {
     const submitted = await exec(passwordTab, 'submitNewPassword', password)
     if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。')
-    await sleep(2500)
+    say('password', '正在把密码保存到本机并同步 KeyPouch。')
+    const passwordApplied = await notifyAntEmailSetupApplied({
+      email: record.email, site: record.site, recordId: record.recordId, password,
+    })
+    if (!passwordApplied?.ok) throw new Error('未能把密码交给本机 Ant。')
+    if (passwordApplied.error || passwordApplied.pending) {
+      say('password', '密码已保存在本机，连接上 KeyPouch 后会自动同步。')
+    } else {
+      say('password', '密码已保存到本机，并已同步到 KeyPouch。')
+    }
+    await sleep(1500)
   }
   opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
-  if (!opened.state.hasPassword && !opened.state.canChangePassword) throw new Error('密码尚未出现在安全设置中。')
+  if (!opened.state.hasPassword && !opened.state.canChangePassword) {
+    return { tabId, password }
+  }
   return { tabId: opened.tabId, password }
 }
 
