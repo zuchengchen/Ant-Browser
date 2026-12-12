@@ -63,10 +63,10 @@ export function registerChatGPTEmailSetupWorker(api) {
     const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
       || (await api.tabs.query({ windowId })).find(item => (item.url || '').startsWith(panelURL))
     if (existing?.id) {
-      await api.tabs.update(existing.id, { url, active: false })
+      await api.tabs.update(existing.id, { url, active: true })
       return
     }
-    await api.tabs.create({ windowId, url, active: false })
+    await api.tabs.create({ windowId, url, active: true })
   }
   const version = api.runtime.getManifest?.()?.version
   if (version) api.action.setTitle?.({ title: `GPT 邮箱登录 ${version}` })

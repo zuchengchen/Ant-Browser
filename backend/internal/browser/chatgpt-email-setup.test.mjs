@@ -12,7 +12,7 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.38')
+  assert.equal(manifest.version, '1.0.39')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('https://hotmail-auth2-reader.onrender.com/*'))
@@ -29,9 +29,10 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   const runSource = await readFile(new URL('run.js', assets), 'utf8')
   const toolbarSource = await readFile(new URL('toolbar.js', assets), 'utf8')
   assert.equal(/focused:\s*true/.test(runSource), false)
-  assert.match(runSource, /focused: false/)
+  assert.match(runSource, /stayOnPanel/)
   assert.match(runSource, /showTabInPlace/)
   assert.match(runSource, /withTabEditRetry/)
+  assert.match(toolbarSource, /active: true/)
   assert.match(runSource, /clickContinueWithEmail/)
   const pagesSource = await readFile(new URL('pages.js', assets), 'utf8')
   assert.match(pagesSource, /Submit\(\?:\\s\+code\)\?/)

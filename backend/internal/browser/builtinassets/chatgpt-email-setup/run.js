@@ -29,8 +29,8 @@ function sleep(ms) {
   })()
 }
 
-function quietTabUpdate(update = {}, activate = false) {
-  const next = { ...update, active: !!activate, autoDiscardable: false }
+function quietTabUpdate(update = {}) {
+  const next = { ...update, active: false, autoDiscardable: false }
   delete next.highlighted
   delete next.selected
   return next
@@ -50,23 +50,31 @@ async function withTabEditRetry(run) {
   throw last
 }
 
-async function updateTab(tabId, update = {}, activate = false) {
-  return withTabEditRetry(() => chrome.tabs.update(tabId, quietTabUpdate(update, activate)))
+async function stayOnPanel(windowId) {
+  if (!Number.isInteger(windowId) || windowId < 0) return
+  const panelURL = chrome.runtime.getURL('panel.html')
+  const tabs = await chrome.tabs.query({ windowId }).catch(() => [])
+  const panel = tabs.find(tab => (tab.url || tab.pendingUrl || '').startsWith(panelURL))
+  if (!panel?.id || panel.active) return
+  await withTabEditRetry(() => chrome.tabs.update(panel.id, { active: true, autoDiscardable: false })).catch(() => {})
 }
 
-async function showTabInPlace(tabId) {
-  // Select the tab so ChatGPT can paint dialogs. If Chrome raises the window, put it back.
-  const tab = await updateTab(tabId, {}, true)
-  const windowId = tab?.windowId
-  if (!Number.isInteger(windowId)) return tab
-  const win = await chrome.windows.get(windowId).catch(() => null)
-  if (win?.focused) await chrome.windows.update(windowId, { focused: false }).catch(() => {})
+async function updateTab(tabId, update = {}) {
+  const tab = await withTabEditRetry(() => chrome.tabs.update(tabId, quietTabUpdate(update)))
+  await stayOnPanel(tab?.windowId)
   return tab
 }
 
-async function createBackgroundTab(windowId, url, activate = false) {
+async function showTabInPlace(tabId) {
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (tab?.id) await withTabEditRetry(() => chrome.tabs.update(tab.id, { autoDiscardable: false, active: false })).catch(() => {})
+  await stayOnPanel(tab?.windowId)
+  return tab
+}
+
+async function createBackgroundTab(windowId, url, _activate = false) {
   const created = await withTabEditRetry(() => chrome.tabs.create({ windowId, url, active: false }))
-  if (created?.id && activate) await showTabInPlace(created.id).catch(() => {})
+  await stayOnPanel(windowId)
   return created.id
 }
 
@@ -187,7 +195,7 @@ async function loginWithEmail(tabId, email, say) {
   say('login', '正在打开 ChatGPT 登录页。')
   const href = (await chrome.tabs.get(tabId)).url || ''
   if (!/\/auth\/login/i.test(href) && !/auth\.openai\.com/.test(href)) {
-    await updateTab(tabId, { url: loginURL }, true)
+    await updateTab(tabId, { url: loginURL })
     await waitLoaded(tabId)
   }
   await showTabInPlace(tabId)
@@ -450,7 +458,7 @@ async function passwordFormTabId(windowId) {
 
 async function ensureSecurityPage(tabId, record, say, ready) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    await updateTab(tabId, { url: securityURL }, true)
+    await updateTab(tabId, { url: securityURL })
     await waitLoaded(tabId)
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
@@ -654,12 +662,12 @@ async function clearSignInApps(tabId) {
 
 async function logoutOtherSessionsAndApps(tabId, record, say) {
   say('sessions', '正在退出其他登录会话。')
-  await updateTab(tabId, { url: `${securityURL}?view=sessions` }, true)
+  await updateTab(tabId, { url: `${securityURL}?view=sessions` })
   await waitLoaded(tabId)
   let windowId = (await chrome.tabs.get(tabId)).windowId
   if (!(await exec(tabId, 'loggedInChatGPT').catch(() => false)) && (await hasEmailVerification(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false))) {
     tabId = await completeReauth(windowId, tabId, record, say)
-    await updateTab(tabId, { url: `${securityURL}?view=sessions` }, true)
+    await updateTab(tabId, { url: `${securityURL}?view=sessions` })
     await waitLoaded(tabId)
   }
   await waitFor(tabId, 'settingsReady', undefined, 20000, value => value === true)
@@ -683,7 +691,7 @@ async function logoutOtherSessionsAndApps(tabId, record, say) {
   windowId = (await chrome.tabs.get(tabId)).windowId
   if (!(await exec(tabId, 'loggedInChatGPT').catch(() => false)) && (await hasEmailVerification(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false))) {
     tabId = await completeReauth(windowId, tabId, record, say)
-    await updateTab(tabId, { url: securityURL }, true)
+    await updateTab(tabId, { url: securityURL })
     await waitLoaded(tabId)
   }
   await waitFor(tabId, 'settingsReady', undefined, 20000, value => value === true)
@@ -692,7 +700,10 @@ async function logoutOtherSessionsAndApps(tabId, record, say) {
 }
 
 export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId, onStatus }) {
-  const say = (step, message) => onStatus?.({ step, message })
+  const say = (step, message) => {
+    void stayOnPanel(windowId)
+    return onStatus?.({ step, message })
+  }
   say('login', '正在检查 ChatGPT 是否已经登录。')
   let tabId = await chatTab(windowId, sourceTabId)
   const alreadyIn = await exec(tabId, 'loggedInChatGPT').catch(() => false)
