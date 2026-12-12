@@ -36,8 +36,22 @@ function quietTabUpdate(update = {}, activate = false) {
   return next
 }
 
+async function withTabEditRetry(run) {
+  let last
+  for (let attempt = 0; attempt < 8; attempt++) {
+    try {
+      return await run()
+    } catch (error) {
+      last = error
+      if (!/cannot be edited right now|user may be dragging/i.test(String(error?.message || error))) throw error
+      await sleep(300)
+    }
+  }
+  throw last
+}
+
 async function updateTab(tabId, update = {}, activate = false) {
-  return chrome.tabs.update(tabId, quietTabUpdate(update, activate))
+  return withTabEditRetry(() => chrome.tabs.update(tabId, quietTabUpdate(update, activate)))
 }
 
 async function showTabInPlace(tabId) {
@@ -51,7 +65,7 @@ async function showTabInPlace(tabId) {
 }
 
 async function createBackgroundTab(windowId, url, activate = false) {
-  const created = await chrome.tabs.create({ windowId, url, active: false })
+  const created = await withTabEditRetry(() => chrome.tabs.create({ windowId, url, active: false }))
   if (created?.id && activate) await showTabInPlace(created.id).catch(() => {})
   return created.id
 }

@@ -40,9 +40,17 @@ export function registerChatGPTEmailSetupWorker(api) {
     return windows.find(item => item && !item.incognito)?.id
   }
   async function closeVisibleRunnerTabs() {
-    const leftover = await api.tabs.query({ url: runnerURL }).catch(() => [])
-    for (const tab of leftover) {
-      if (tab?.id) await api.tabs.remove(tab.id).catch(() => {})
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const tabs = await api.tabs.query({}).catch(() => [])
+      const leftover = tabs.filter(tab => {
+        const url = tab.url || tab.pendingUrl || ''
+        return url === runnerURL || url.startsWith(runnerURL)
+      })
+      if (!leftover.length) return
+      for (const tab of leftover) {
+        if (tab?.id) await api.tabs.remove(tab.id).catch(() => {})
+      }
+      await new Promise(resolve => setTimeout(resolve, 200))
     }
   }
   async function hasOffscreenDocument() {
@@ -63,6 +71,7 @@ export function registerChatGPTEmailSetupWorker(api) {
       const text = String(error?.message || error)
       if (!/already exists|Only a single offscreen/i.test(text)) throw error
     }
+    await closeVisibleRunnerTabs()
   }
   async function dispatchStart(message) {
     const windowId = await resolveWindowId(message.windowId)
