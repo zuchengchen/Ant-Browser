@@ -100,25 +100,32 @@ export function pageCall(action, arg) {
     clickResendEmail: () => clickNamed(/^(Resend email|Resend|重新发送|重发邮件)$/i),
     submitVerificationCode: async () => {
       const digits = String(arg || '').replace(/\D/g, '')
-      const box = dialogs().at(-1) || document
       if (digits.length !== 6) return 'invalid-code'
-      const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
-      const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
+      const roots = [...dialogs(), document]
+      let slots = []
+      let input
+      for (const root of roots) {
+        slots = [...root.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
+        input = [...root.querySelectorAll('input[name="code"], input[autocomplete="one-time-code"], input[inputmode="numeric"]')].find(el => visible(el) && el.placeholder !== 'Email address' && el.name !== 'email')
+        if (slots.length >= 6 || input) break
+      }
       if (slots.length >= 6) {
         for (let i = 0; i < 6; i++) fillInput(slots[i], digits[i])
       } else {
         if (!input) return 'missing-form'
-        fillInput(input, digits, true)
+        fillInput(input, digits)
+        if (String(input.value || '').replace(/\D/g, '') !== digits) fillInput(input, digits, true)
       }
-      const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(labelOf(el).split('\n')[0].trim()))
+      const confirm = [...document.querySelectorAll('button')].filter(visible).find(el => /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(labelOf(el).split('\n')[0].trim()))
+      const filled = (input && String(input.value || '').replace(/\D/g, '') === digits)
+        || (slots.length >= 6 && slots.slice(0, 6).every((el, i) => el.value === digits[i]))
+      if (!filled) return 'not-filled'
       if (confirm) {
         await waitEnabled(confirm, 2500)
         submitControl((slots[0] || input)?.form || confirm.form, confirm)
         confirm.click()
       }
-      const filled = (input && String(input.value || '').replace(/\D/g, '') === digits)
-        || (slots.length >= 6 && slots.slice(0, 6).every((el, i) => el.value === digits[i]))
-      return filled ? 'submitted' : 'not-filled'
+      return 'submitted'
     },
     hotmailFill: () => {
       const input = document.getElementById('singleLineInput')
