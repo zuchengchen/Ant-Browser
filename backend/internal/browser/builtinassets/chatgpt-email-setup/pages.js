@@ -195,6 +195,7 @@ export function pageCall(action, arg) {
       }
       return 'submitted'
     },
+    hotmailReady: () => !!document.getElementById('singleLineInput') && !!document.getElementById('heroReadSingleBtn'),
     hotmailFill: () => {
       const input = document.getElementById('singleLineInput')
       if (!input || !arg) return 'missing'

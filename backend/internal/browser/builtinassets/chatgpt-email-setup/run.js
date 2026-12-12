@@ -172,7 +172,10 @@ async function prepareHotmailReader(windowId, record, say, refresh) {
     await chrome.tabs.reload(tabId)
   }
   await waitLoaded(tabId, 25000)
-  const filled = await waitFor(tabId, 'hotmailFill', line, 15000, value => value === 'filled')
+  if (await waitFor(tabId, 'hotmailReady', undefined, 20000, value => value === true) !== true) {
+    throw new Error('接码页尚未加载完成。')
+  }
+  const filled = await waitFor(tabId, 'hotmailFill', line, 20000, value => value === 'filled')
   if (filled !== 'filled') throw new Error('未能把原始信息填入接码页。')
   await exec(tabId, 'hotmailRead')
   return tabId
