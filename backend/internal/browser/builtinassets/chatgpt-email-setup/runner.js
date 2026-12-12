@@ -44,3 +44,6 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 })
 
 void chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-runner-ready' }).catch(() => {})
+void chrome.tabs.getCurrent().then(tab => {
+  if (tab?.id) return chrome.tabs.remove(tab.id)
+}).catch(() => {})

@@ -39,20 +39,30 @@ export function registerChatGPTEmailSetupWorker(api) {
     const windows = await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])
     return windows.find(item => item && !item.incognito)?.id
   }
+  function isRunnerTab(tab) {
+    const url = tab?.url || tab?.pendingUrl || ''
+    return url === runnerURL || url.startsWith(runnerURL)
+  }
   async function closeVisibleRunnerTabs() {
-    for (let attempt = 0; attempt < 5; attempt++) {
+    for (let attempt = 0; attempt < 8; attempt++) {
       const tabs = await api.tabs.query({}).catch(() => [])
-      const leftover = tabs.filter(tab => {
-        const url = tab.url || tab.pendingUrl || ''
-        return url === runnerURL || url.startsWith(runnerURL)
-      })
+      const leftover = tabs.filter(isRunnerTab)
       if (!leftover.length) return
       for (const tab of leftover) {
         if (tab?.id) await api.tabs.remove(tab.id).catch(() => {})
       }
-      await new Promise(resolve => setTimeout(resolve, 200))
+      await new Promise(resolve => setTimeout(resolve, 150))
     }
   }
+  function discardRunnerTab(tab) {
+    if (!tab?.id || tab.windowId === api.windows.WINDOW_ID_NONE || !isRunnerTab(tab)) return
+    void api.tabs.remove(tab.id).catch(() => {})
+  }
+  api.tabs.onCreated.addListener(discardRunnerTab)
+  api.tabs.onUpdated.addListener((tabId, change, tab) => {
+    if (isRunnerTab({ url: change.url, pendingUrl: tab?.pendingUrl, ...tab })) void api.tabs.remove(tabId).catch(() => {})
+  })
+  void closeVisibleRunnerTabs()
   async function hasOffscreenDocument() {
     if (!api.runtime.getContexts) return false
     const list = await api.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] }).catch(() => [])
