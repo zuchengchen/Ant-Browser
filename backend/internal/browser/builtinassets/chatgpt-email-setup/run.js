@@ -82,7 +82,38 @@ export function isChatGPTTab(url) {
   }
 }
 
+function isChatGPTAppTab(url) {
+  try {
+    const href = new URL(url)
+    return href.protocol === 'https:' && href.hostname === 'chatgpt.com' && !/\/(?:auth|log-in|login)(?:\/|$)/i.test(href.pathname)
+  } catch {
+    return false
+  }
+}
+
+async function findLoggedInTab(windowId, preferredId) {
+  const tabs = await chrome.tabs.query({ windowId })
+  const chatgpt = tabs.filter(tab => isChatGPTAppTab(tab.url || ''))
+  const ordered = [
+    ...chatgpt.filter(tab => /\/settings\/security/i.test(tab.url || '')),
+    ...chatgpt.filter(tab => tab.id === preferredId),
+    ...chatgpt,
+  ]
+  const seen = new Set()
+  for (const tab of ordered) {
+    if (!tab?.id || seen.has(tab.id)) continue
+    seen.add(tab.id)
+    if (await exec(tab.id, 'loggedInChatGPT').catch(() => false)) return tab.id
+  }
+  return 0
+}
+
 async function chatTab(windowId, sourceTabId) {
+  const loggedIn = await findLoggedInTab(windowId, sourceTabId)
+  if (loggedIn) {
+    await chrome.tabs.update(loggedIn, { active: true })
+    return loggedIn
+  }
   if (Number.isInteger(sourceTabId)) {
     try {
       const tab = await chrome.tabs.get(sourceTabId)
@@ -90,7 +121,7 @@ async function chatTab(windowId, sourceTabId) {
     } catch { /* fall through */ }
   }
   const tabs = await chrome.tabs.query({ windowId })
-  const existing = tabs.find(tab => isChatGPTTab(tab.url || ''))
+  const existing = tabs.find(tab => isChatGPTAppTab(tab.url || ''))
   if (existing?.id) {
     await chrome.tabs.update(existing.id, { active: true })
     return existing.id
@@ -345,7 +376,8 @@ async function addAuthenticator(tabId, record, say) {
   tabId = opened.tabId
   const state = opened.state
   if (state?.has2FA) {
-    throw new Error('账号已开启 2FA，无法读取现有种子。请先在官网关闭后再试。')
+    say('totp', '账号已开启 2FA，不修改。')
+    return ''
   }
   await exec(tabId, 'clickMFASwitch')
   await sleep(800)
@@ -370,13 +402,18 @@ async function addAuthenticator(tabId, record, say) {
 
 export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId, onStatus }) {
   const say = (step, message) => onStatus?.({ step, message })
-  say('login', '正在开始 GPT 邮箱登录。')
+  say('login', '正在检查 ChatGPT 是否已经登录。')
   let tabId = await chatTab(windowId, sourceTabId)
-  const login = await loginWithEmail(tabId, record.email, say)
-  if (login === 'code') {
-    tabId = await completeEmailCode(windowId, tabId, record, say)
+  const alreadyIn = await exec(tabId, 'loggedInChatGPT').catch(() => false)
+  if (alreadyIn) {
+    say('login', '已经登录，直接检查密码和 2FA。')
   } else {
-    say('login', '当前标签页已登录 ChatGPT。')
+    const login = await loginWithEmail(tabId, record.email, say)
+    if (login === 'code') {
+      tabId = await completeEmailCode(windowId, tabId, record, say)
+    } else {
+      say('login', '当前标签页已登录 ChatGPT。')
+    }
   }
   const generatedPassword = generatePassword()
   const added = await addPassword(tabId, generatedPassword, record, say)
@@ -394,6 +431,14 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
     }
   }
   const totpSecret = await addAuthenticator(tabId, record, say)
+  if (!added.password && !totpSecret) {
+    say('done', '已经登录，密码和 2FA 都已就绪，无需修改。')
+    return { password: '', totpSecret: '', applied: { ok: true, skipped: 'current' } }
+  }
+  if (!totpSecret) {
+    say('done', added.password ? '密码已更新，账号已有 2FA。' : '已经登录，无需修改。')
+    return { password: added.password, totpSecret: '', applied: { ok: true } }
+  }
   say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
   const applied = await notifyAntEmailSetupApplied({
     email: record.email, site: record.site, recordId: record.recordId,
