@@ -148,19 +148,46 @@ async function loginWithEmail(tabId, email, say) {
   say('login', `正在输入邮箱 ${email}。`)
   const filled = await exec(tabId, 'fillEmail', email)
   if (filled !== 'filled') throw new Error('未能填入登录邮箱。')
-  await exec(tabId, 'clickContinue')
-  const next = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code' || value === 'password' || value === 'totp')
-  if (next === 'email-code') return 'code'
-  if (next === 'password') {
+  const continued = await exec(tabId, 'clickContinue')
+  if (continued !== 'clicked') throw new Error('未能点击继续登录。')
+  const windowId = (await chrome.tabs.get(tabId)).windowId
+  const next = await waitForLoginNext(windowId, tabId, 25000)
+  if (next.state === 'email-code') return 'code'
+  if (next.state === 'password') {
     say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
-    const oneTime = await exec(tabId, 'clickOneTimeCode')
+    await chrome.tabs.update(next.tabId, { active: true })
+    const oneTime = await exec(next.tabId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
-    const codeLogin = await waitFor(tabId, 'loginState', undefined, 25000, value => value === 'email-code')
-    if (codeLogin === 'email-code') return 'code'
+    const codeLogin = await waitForLoginNext(windowId, next.tabId, 25000)
+    if (codeLogin.state === 'email-code') return 'code'
     throw new Error('点击一次性验证码后未出现邮箱验证页。')
   }
   if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
   throw new Error('提交邮箱后未出现验证码页。')
+}
+
+async function waitForLoginNext(windowId, tabId, timeout) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    const tabs = await chrome.tabs.query({ windowId })
+    const ordered = [
+      ...tabs.filter(tab => /email-verification|log-in\/password|auth\.openai\.com/i.test(tab.url || '')),
+      ...tabs.filter(tab => tab.id === tabId),
+      ...tabs.filter(tab => isChatGPTTab(tab.url || '')),
+    ]
+    const seen = new Set()
+    for (const tab of ordered) {
+      if (!tab?.id || seen.has(tab.id)) continue
+      seen.add(tab.id)
+      const state = await exec(tab.id, 'loginState').catch(() => '')
+      if (state === 'email-code' || state === 'password' || state === 'totp') {
+        return { tabId: tab.id, state }
+      }
+    }
+    await sleep(400)
+  }
+  const state = await exec(tabId, 'loginState').catch(() => '')
+  return { tabId, state }
 }
 
 async function prepareHotmailReader(windowId, record, say, refresh) {

@@ -128,17 +128,26 @@ export function pageCall(action, arg) {
       return clickNamed(/^(?:Log in|Login|Sign in|登录|登入|登錄)$/i)
     },
     fillEmail: () => {
-      const input = [...document.querySelectorAll('input[type="email"], input[name="email"], input[autocomplete="username"], input[autocomplete="email"]')].find(visible)
+      const input = [...document.querySelectorAll('input[type="email"], input[name="email"], input[name="login_hint"], input[autocomplete="username"], input[autocomplete="email"]')].find(visible)
       const continueBtn = buttons().find(el => /^(Continue|继续|繼續)$/i.test(labelOf(el).split('\n')[0]))
       if (!input || !arg) return 'missing'
       fillInput(input, arg)
       return input.value === arg ? 'filled' : 'not-filled'
     },
     clickContinue: async () => {
-      const button = buttons().find(el => /^(Continue|Log in|Sign in|继续|繼續|登录|登入)$/i.test(labelOf(el).split('\n')[0]))
+      const emailInput = [...document.querySelectorAll('input[type="email"], input[name="email"], input[name="login_hint"], input[autocomplete="username"], input[autocomplete="email"]')].find(visible)
+      const roots = [emailInput?.form, dialogs().at(-1), emailInput?.closest('[role="dialog"],[role="alertdialog"],form,section,div'), document].filter(Boolean)
+      let button
+      for (const root of roots) {
+        button = [...root.querySelectorAll('button,a,[role="button"]')].filter(visible).find(el => /^(Continue|继续|繼續)$/i.test(labelOf(el).split('\n')[0].trim()))
+        if (button) break
+      }
+      if (!button) {
+        button = buttons().find(el => /^(Continue|继续|繼續)$/i.test(labelOf(el).split('\n')[0].trim()))
+      }
       if (!button) return 'missing'
       await waitEnabled(button)
-      submitControl(button.form, button)
+      submitControl(emailInput?.form || button.form, button)
       button.click()
       return 'clicked'
     },
@@ -148,7 +157,7 @@ export function pageCall(action, arg) {
         || /\/email-verification\/?$/i.test(location.pathname)) return 'email-code'
       if (/authenticator (?:app|code)|身份验证器/i.test(text)) return 'totp'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
-      if ([...document.querySelectorAll('input[type="email"], input[name="email"], input[autocomplete="username"]')].some(visible)) return 'email'
+      if ([...document.querySelectorAll('input[type="email"], input[name="email"], input[name="login_hint"], input[autocomplete="username"], input[autocomplete="email"]')].some(visible)) return 'email'
       if (loginRequired()) return 'login'
       return 'unknown'
     },
