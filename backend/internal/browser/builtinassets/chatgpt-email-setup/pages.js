@@ -45,9 +45,11 @@ export function pageCall(action, arg) {
   const actions = {
     loggedInChatGPT: () => {
       if (loginRequired()) return false
-      return !!document.querySelector('button[aria-label="Open profile menu"]')
+      const profile = !!document.querySelector('button[aria-label="Open profile menu"]')
         || buttons().some(el => /Open profile menu|打开个人资料菜单/i.test(labelOf(el)))
-        || /Account|Billing|Security|账号|账单|安全/.test(document.querySelector('main')?.innerText || '')
+      if (profile) return true
+      if (/\/settings\//i.test(location.pathname)) return false
+      return /Account|Billing|Security|账号|账单|安全/.test(document.querySelector('main')?.innerText || '')
     },
     clickLogin: () => {
       const button = document.querySelector('[data-testid="login-button"]')
@@ -85,12 +87,14 @@ export function pageCall(action, arg) {
     verificationState: () => {
       const box = dialogs().at(-1) || document
       const text = box.innerText || ''
-      if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text)) return 'rejected'
+      if (/couldn't send|could not send|未能发送|无法发送/i.test(text) && /resend|重新发送|重发/i.test(text)) return 'need-resend'
+      if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text) && !/couldn't send|could not send/i.test(text)) return 'rejected'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
       const code = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"]')
       if (slots.length >= 6 || code) return 'code'
       return 'waiting'
     },
+    clickResendEmail: () => clickNamed(/^(Resend email|Resend|重新发送|重发邮件)$/i),
     submitVerificationCode: async () => {
       const digits = String(arg || '').replace(/\D/g, '')
       const box = dialogs().at(-1) || document
@@ -126,12 +130,12 @@ export function pageCall(action, arg) {
       return 'clicked'
     },
     hotmailCode: () => {
+      const source = document.body?.innerText || ''
+      const labeled = source.match(/LATEST OTP CODE[\s\S]{0,120}?(\d{6})|MÃ OTP MỚI NHẤT[\s\S]{0,120}?(\d{6})/i)
+      if (labeled) return labeled[1] || labeled[2]
       const el = document.getElementById('singleOtpCode')
       const digits = String(el?.textContent || el?.innerText || '').replace(/\D/g, '')
-      if (digits.length === 6) return digits
-      const source = document.body?.innerText || ''
-      const labeled = source.match(/LATEST OTP CODE[\s\S]{0,80}?(\d{6})|MÃ OTP MỚI NHẤT[\s\S]{0,80}?(\d{6})/i)
-      return labeled ? (labeled[1] || labeled[2]) : ''
+      return digits.length === 6 ? digits : ''
     },
     openSecurity: () => {
       if (/\/settings\/security\/?$/i.test(location.pathname) || /#settings\/Security/i.test(location.hash) || /[?&]action=enable/.test(location.search)) return 'ready'
@@ -145,11 +149,13 @@ export function pageCall(action, arg) {
       const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
       const switches = [...(section?.querySelectorAll('button[role="switch"]') || [])]
       const authenticatorOn = switches[0]?.getAttribute('aria-checked') === 'true'
+      const canAddPassword = /Add/i.test(passwordLabel) && !/Change/i.test(passwordLabel)
+      const canChangePassword = /Change/i.test(passwordLabel)
       return {
-        ready: /Password|Multi-factor|Authenticator app|Security and login/i.test(main),
-        hasPassword: /Change/i.test(passwordLabel),
-        canAddPassword: /Add/i.test(passwordLabel) && !/Change/i.test(passwordLabel),
-        canChangePassword: /Change/i.test(passwordLabel),
+        ready: !!(passwordRow || switches[0]),
+        hasPassword: canChangePassword,
+        canAddPassword,
+        canChangePassword,
         has2FA: authenticatorOn,
         canEnable2FA: !!switches[0] && !authenticatorOn,
         newPasswordForm: [...document.querySelectorAll('input[type="password"]')].filter(visible).length >= 2,
@@ -158,7 +164,8 @@ export function pageCall(action, arg) {
     clickAddPassword: () => {
       const row = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password you use to log in/i.test(labelOf(el)))
       if (!row) return false
-      row.click()
+      const add = [...row.querySelectorAll('button,a,[role="button"]')].find(el => /^(Add|Change)$/i.test((el.innerText || '').trim()))
+      ;(add || row).click()
       return true
     },
     clickDialogContinue: () => {

@@ -123,7 +123,7 @@ async function loginWithEmail(tabId, email, say) {
   throw new Error('提交邮箱后未出现验证码页。')
 }
 
-async function readHotmailCode(windowId, record, say) {
+async function readHotmailCode(windowId, record, say, used = new Set()) {
   const line = mailboxLine(record.rawInfo, record.email)
   if (!line) throw new Error('原始信息缺少可用的邮箱|密码|令牌|客户端 ID。')
   say('verify', '正在打开 Hotmail 接码页。')
@@ -136,7 +136,7 @@ async function readHotmailCode(windowId, record, say) {
   const deadline = Date.now() + 180000
   while (Date.now() < deadline) {
     const code = await exec(tabId, 'hotmailCode').catch(() => '')
-    if (code) return { tabId, code }
+    if (code && !used.has(code)) return { tabId, code }
     await sleep(3000)
     await exec(tabId, 'hotmailRead').catch(() => {})
   }
@@ -155,13 +155,17 @@ async function submitEmailCode(tabId, code, say) {
   say('verify', `已取得验证码 ${code}，正在提交。`)
   const id = await verificationTab((await chrome.tabs.get(tabId)).windowId, tabId)
   await waitLoaded(id)
-  await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected')
+  const ready = await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected' || value === 'need-resend')
+  if (ready === 'need-resend') {
+    await exec(id, 'clickResendEmail')
+    say('verify', '验证码未能发出，已点击重新发送。')
+    throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+  }
   const filled = await exec(id, 'submitVerificationCode', code)
   if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
   if (filled !== 'submitted' && filled !== 'not-filled') throw new Error('未能提交邮箱验证码。')
   if (filled === 'not-filled') throw new Error('验证码未能填入验证框。')
-  await sleep(2500)
-  const state = await exec(id, 'verificationState').catch(() => '')
+  const state = await waitFor(id, 'verificationState', undefined, 8000, value => value === 'rejected')
   if (state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
   return id
 }
@@ -170,27 +174,31 @@ async function waitLoggedIn(windowId, tabId) {
   const deadline = Date.now() + 45000
   while (Date.now() < deadline) {
     const tabs = await chrome.tabs.query({ windowId })
-    for (const tab of tabs.filter(item => isChatGPTTab(item.url || ''))) {
-      const loggedIn = await exec(tab.id, 'loggedInChatGPT').catch(() => false)
-      if (loggedIn) return tab.id
+    for (const tab of tabs.filter(item => /email-verification|\/reset-password\//i.test(item.url || ''))) {
+      const state = await exec(tab.id, 'verificationState').catch(() => '')
+      if (state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
     }
     const stillAuth = tabs.some(tab => /email-verification/i.test(tab.url || ''))
     if (!stillAuth) {
-      const chat = tabs.find(tab => /^https:\/\/chatgpt\.com\//.test(tab.url || ''))
-      if (chat?.id) return chat.id
+      for (const tab of tabs.filter(item => isChatGPTTab(item.url || ''))) {
+        const loggedIn = await exec(tab.id, 'loggedInChatGPT').catch(() => false)
+        if (loggedIn) return tab.id
+      }
+      const home = tabs.find(tab => /^https:\/\/chatgpt\.com\/?(\?|#|$)/.test(tab.url || ''))
+      if (home?.id) return home.id
     }
     await sleep(800)
+  }
+  const leftover = await chrome.tabs.query({ windowId })
+  if (leftover.some(tab => /email-verification/i.test(tab.url || ''))) {
+    throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
   }
   throw new Error('提交验证码后尚未确认 ChatGPT 已登录。')
 }
 
 async function completeEmailCode(windowId, tabId, record, say, used = new Set()) {
   for (let attempt = 0; attempt < 3; attempt++) {
-    const { code } = await readHotmailCode(windowId, record, say)
-    if (used.has(code)) {
-      await sleep(4000)
-      continue
-    }
+    const { code } = await readHotmailCode(windowId, record, say, used)
     used.add(code)
     try {
       const verifyId = await submitEmailCode(tabId, code, say)
@@ -204,25 +212,63 @@ async function completeEmailCode(windowId, tabId, record, say, used = new Set())
   throw new Error('未能用邮箱验证码完成登录。')
 }
 
+async function hasEmailVerification(windowId, tabId) {
+  const href = (await chrome.tabs.get(tabId).catch(() => ({}))).url || ''
+  if (/email-verification/i.test(href)) return true
+  return (await chrome.tabs.query({ windowId })).some(tab => /email-verification/i.test(tab.url || ''))
+}
+
+async function ensureSecurityPage(tabId, record, say, ready) {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    await chrome.tabs.update(tabId, { url: securityURL, active: true })
+    await waitLoaded(tabId)
+    const deadline = Date.now() + 25000
+    while (Date.now() < deadline) {
+      const windowId = (await chrome.tabs.get(tabId)).windowId
+      if (await hasEmailVerification(windowId, tabId)) {
+        say('password', '打开安全设置需要再次邮箱验证。')
+        tabId = await completeEmailCode(windowId, tabId, record, say)
+        break
+      }
+      const state = await exec(tabId, 'securityState').catch(() => null)
+      if (state && ready(state)) return { tabId, state }
+      await sleep(400)
+    }
+  }
+  throw new Error('未能打开 ChatGPT 安全设置。')
+}
+
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
-  await chrome.tabs.update(tabId, { url: securityURL, active: true })
-  await waitLoaded(tabId)
-  const state = await waitFor(tabId, 'securityState', undefined, 20000, value => value?.ready)
-  if (!state?.ready) throw new Error('未能打开 ChatGPT 安全设置。')
-  if (state.hasPassword && !state.canAddPassword) return { tabId, password: '' }
-  if (!(state.canAddPassword || state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
+  let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
+  tabId = opened.tabId
+  if (opened.state.hasPassword && !opened.state.canAddPassword) return { tabId, password: '' }
+  if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
   await exec(tabId, 'clickAddPassword')
-  await sleep(1500)
   let current = tabId
   const windowId = (await chrome.tabs.get(tabId)).windowId
-  const href = (await chrome.tabs.get(current)).url || ''
-  if (/email-verification/i.test(href) || (await chrome.tabs.query({ windowId })).some(tab => /email-verification/i.test(tab.url || ''))) {
+  await sleep(800)
+  if (await hasEmailVerification(windowId, current)) {
     say('password', '添加密码需要再次邮箱验证。')
     current = await completeEmailCode(windowId, current, record, say)
-    await sleep(1500)
+    await sleep(2000)
   }
-  const passwordTab = await verificationTab(windowId, current)
+  const formDeadline = Date.now() + 20000
+  let passwordTab = current
+  while (Date.now() < formDeadline) {
+    const tabs = await chrome.tabs.query({ windowId: (await chrome.tabs.get(current)).windowId })
+    const form = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
+    if (form?.id) {
+      passwordTab = form.id
+      break
+    }
+    const state = await exec(current, 'securityState').catch(() => null)
+    if (state?.newPasswordForm || state?.hasPassword || state?.canChangePassword) {
+      passwordTab = current
+      break
+    }
+    await sleep(400)
+  }
   await waitLoaded(passwordTab)
   const formReady = await waitFor(passwordTab, 'securityState', undefined, 20000, value => value?.newPasswordForm || value?.hasPassword)
   if (formReady?.newPasswordForm) {
@@ -230,18 +276,16 @@ async function addPassword(tabId, password, record, say) {
     if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。')
     await sleep(2500)
   }
-  await chrome.tabs.update(tabId, { url: securityURL, active: true })
-  await waitLoaded(tabId)
-  const after = await waitFor(tabId, 'securityState', undefined, 20000, value => value?.ready)
-  if (!after?.hasPassword && !after?.canChangePassword) throw new Error('密码尚未出现在安全设置中。')
-  return { tabId, password }
+  opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
+  if (!opened.state.hasPassword && !opened.state.canChangePassword) throw new Error('密码尚未出现在安全设置中。')
+  return { tabId: opened.tabId, password }
 }
 
-async function addAuthenticator(tabId, say) {
+async function addAuthenticator(tabId, record, say) {
   say('totp', '正在开启验证器。')
-  await chrome.tabs.update(tabId, { url: securityURL, active: true })
-  await waitLoaded(tabId)
-  const state = await waitFor(tabId, 'securityState', undefined, 20000, value => value?.ready)
+  const opened = await ensureSecurityPage(tabId, record, say, state => state.canEnable2FA || state.has2FA)
+  tabId = opened.tabId
+  const state = opened.state
   if (state?.has2FA) {
     throw new Error('账号已开启 2FA，无法读取现有种子。请先在官网关闭后再试。')
   }
@@ -291,7 +335,7 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
       say('password', '密码已保存到本机，并已同步到 KeyPouch。')
     }
   }
-  const totpSecret = await addAuthenticator(tabId, say)
+  const totpSecret = await addAuthenticator(tabId, record, say)
   say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
   const applied = await notifyAntEmailSetupApplied({
     email: record.email, site: record.site, recordId: record.recordId,
