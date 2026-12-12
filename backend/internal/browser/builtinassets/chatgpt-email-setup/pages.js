@@ -1,5 +1,17 @@
 export function pageCall(action, arg) {
-  const visible = e => !!(e && e.getBoundingClientRect().width && e.getBoundingClientRect().height && getComputedStyle(e).visibility !== 'hidden')
+  const visible = e => {
+    if (!e) return false
+    const style = getComputedStyle(e)
+    if (style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false
+    if (typeof e.checkVisibility === 'function') {
+      try {
+        if (e.checkVisibility({ checkOpacity: true, checkVisibilityCSS: true })) return true
+      } catch { /* fall through */ }
+    }
+    const rect = e.getBoundingClientRect()
+    if (rect.width && rect.height) return true
+    return document.visibilityState !== 'visible' && e.isConnected
+  }
   const buttons = () => [...document.querySelectorAll('button,a,[role="button"]')].filter(visible)
   const labelOf = el => ((el.getAttribute('aria-label') || '') + '\n' + (el.innerText || '')).trim()
   const clickNamed = (pattern, root = document) => {
@@ -12,7 +24,7 @@ export function pageCall(action, arg) {
     const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set
       || Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')?.set
     const write = next => { setter ? setter.call(input, next) : (input.value = next) }
-    input.focus({ preventScroll: true })
+    try { input.focus({ preventScroll: true }) } catch { /* background tab */ }
     if (input._valueTracker) input._valueTracker.setValue('')
     write('')
     input.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'deleteContentBackward' }))
@@ -158,9 +170,11 @@ export function pageCall(action, arg) {
       if (/authenticator (?:app|code)|身份验证器/i.test(text)) return 'totp'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
       if ([...document.querySelectorAll('input[type="email"], input[name="email"], input[name="login_hint"], input[autocomplete="username"], input[autocomplete="email"]')].some(visible)) return 'email'
+      if (/how do you want to log in/i.test(text) && /continue with email/i.test(text)) return 'chooser'
       if (loginRequired()) return 'login'
       return 'unknown'
     },
+    clickContinueWithEmail: () => clickNamed(/^(?:Continue with email|Use email|使用电子邮件继续|用邮箱(?:继续|登录)|邮箱登录)$/i),
     verificationState: () => {
       const box = dialogs().at(-1) || document
       const text = box.innerText || ''

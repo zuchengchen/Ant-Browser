@@ -19,7 +19,41 @@ const loginURL = 'https://chatgpt.com/auth/login'
 const securityURL = 'https://chatgpt.com/settings/security'
 
 function sleep(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms))
+  const deadline = Date.now() + ms
+  return (async () => {
+    while (Date.now() < deadline) {
+      const slice = Math.min(1000, deadline - Date.now())
+      await new Promise(resolve => setTimeout(resolve, slice))
+      try { await chrome.runtime.getPlatformInfo() } catch { /* keep the worker alive */ }
+    }
+  })()
+}
+
+function quietTabUpdate(update = {}, activate = false) {
+  const next = { ...update, active: !!activate, autoDiscardable: false }
+  delete next.highlighted
+  delete next.selected
+  return next
+}
+
+async function updateTab(tabId, update = {}, activate = false) {
+  return chrome.tabs.update(tabId, quietTabUpdate(update, activate))
+}
+
+async function showTabInPlace(tabId) {
+  // Select the tab so ChatGPT can paint dialogs. If Chrome raises the window, put it back.
+  const tab = await updateTab(tabId, {}, true)
+  const windowId = tab?.windowId
+  if (!Number.isInteger(windowId)) return tab
+  const win = await chrome.windows.get(windowId).catch(() => null)
+  if (win?.focused) await chrome.windows.update(windowId, { focused: false }).catch(() => {})
+  return tab
+}
+
+async function createBackgroundTab(windowId, url, activate = false) {
+  const created = await chrome.tabs.create({ windowId, url, active: false })
+  if (created?.id) await updateTab(created.id, {}, activate).catch(() => {})
+  return created.id
 }
 
 async function exec(tabId, action, arg) {
@@ -68,11 +102,10 @@ async function openOrReuse(windowId, url) {
   const tabs = await chrome.tabs.query({ windowId })
   const existing = tabs.find(tab => (tab.url || '').startsWith(url.split('?')[0]))
   if (existing?.id) {
-    await chrome.tabs.update(existing.id, { url, active: false })
+    await updateTab(existing.id, { url, autoDiscardable: false })
     return existing.id
   }
-  const created = await chrome.tabs.create({ windowId, url, active: false })
-  return created.id
+  return createBackgroundTab(windowId, url)
 }
 
 export function isChatGPTTab(url) {
@@ -113,23 +146,25 @@ async function findLoggedInTab(windowId, preferredId) {
 async function chatTab(windowId, sourceTabId) {
   const loggedIn = await findLoggedInTab(windowId, sourceTabId)
   if (loggedIn) {
-    await chrome.tabs.update(loggedIn, { active: true })
+    await showTabInPlace(loggedIn)
     return loggedIn
   }
   if (Number.isInteger(sourceTabId)) {
     try {
       const tab = await chrome.tabs.get(sourceTabId)
-      if (tab.windowId === windowId && isChatGPTTab(tab.url || tab.pendingUrl || '')) return tab.id
+      if (tab.windowId === windowId && isChatGPTTab(tab.url || tab.pendingUrl || '')) {
+        await showTabInPlace(tab.id)
+        return tab.id
+      }
     } catch { /* fall through */ }
   }
   const tabs = await chrome.tabs.query({ windowId })
   const existing = tabs.find(tab => isChatGPTAppTab(tab.url || ''))
   if (existing?.id) {
-    await chrome.tabs.update(existing.id, { active: true })
+    await showTabInPlace(existing.id)
     return existing.id
   }
-  const created = await chrome.tabs.create({ windowId, url: chatURL, active: true })
-  return created.id
+  return createBackgroundTab(windowId, chatURL, true)
 }
 
 async function loginWithEmail(tabId, email, say) {
@@ -138,24 +173,43 @@ async function loginWithEmail(tabId, email, say) {
   say('login', '正在打开 ChatGPT 登录页。')
   const href = (await chrome.tabs.get(tabId)).url || ''
   if (!/\/auth\/login/i.test(href) && !/auth\.openai\.com/.test(href)) {
-    await chrome.tabs.update(tabId, { url: loginURL })
+    await updateTab(tabId, { url: loginURL }, true)
     await waitLoaded(tabId)
   }
-  await waitFor(tabId, 'clickLogin', undefined, 8000, value => value === true)
-  const emailReady = await waitFor(tabId, 'loginState', undefined, 20000, value => value === 'email' || value === 'email-code')
-  if (emailReady === 'email-code') return 'code'
-  if (emailReady !== 'email') throw new Error('未找到 ChatGPT 邮箱登录框。')
+  await showTabInPlace(tabId)
+  await waitFor(tabId, 'clickLogin', undefined, 5000, value => value === true)
+  await exec(tabId, 'clickContinueWithEmail').catch(() => false)
+  let windowId = (await chrome.tabs.get(tabId)).windowId
+  let opened = await waitForLoginNext(windowId, tabId, 20000, ['chooser', 'email', 'email-code', 'password'])
+  if (opened.state === 'chooser') {
+    await showTabInPlace(opened.tabId)
+    if (!await exec(opened.tabId, 'clickContinueWithEmail')) throw new Error('未找到用邮箱继续登录。')
+    opened = await waitForLoginNext(windowId, opened.tabId, 20000, ['email', 'email-code', 'password'])
+  }
+  if (opened.state === 'email-code') return 'code'
+  if (opened.state === 'password') {
+    say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
+    await showTabInPlace(opened.tabId)
+    const oneTime = await exec(opened.tabId, 'clickOneTimeCode')
+    if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
+    const codeLogin = await waitForLoginNext(windowId, opened.tabId, 25000, ['email-code'])
+    if (codeLogin.state === 'email-code') return 'code'
+    throw new Error('点击一次性验证码后未出现邮箱验证页。')
+  }
+  if (opened.state !== 'email') throw new Error('未找到 ChatGPT 邮箱登录框。')
+  tabId = opened.tabId
+  await showTabInPlace(tabId)
   say('login', `正在输入邮箱 ${email}。`)
   const filled = await exec(tabId, 'fillEmail', email)
   if (filled !== 'filled') throw new Error('未能填入登录邮箱。')
   const continued = await exec(tabId, 'clickContinue')
   if (continued !== 'clicked') throw new Error('未能点击继续登录。')
-  const windowId = (await chrome.tabs.get(tabId)).windowId
+  windowId = (await chrome.tabs.get(tabId)).windowId
   const next = await waitForLoginNext(windowId, tabId, 25000)
   if (next.state === 'email-code') return 'code'
   if (next.state === 'password') {
     say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
-    await chrome.tabs.update(next.tabId, { active: true })
+    await showTabInPlace(next.tabId)
     const oneTime = await exec(next.tabId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
     const codeLogin = await waitForLoginNext(windowId, next.tabId, 25000, ['email-code'])
@@ -166,7 +220,7 @@ async function loginWithEmail(tabId, email, say) {
   throw new Error('提交邮箱后未出现验证码页。')
 }
 
-async function waitForLoginNext(windowId, tabId, timeout, want = ['email-code', 'password', 'totp']) {
+async function waitForLoginNext(windowId, tabId, timeout, want = ['email-code', 'password', 'totp', 'chooser']) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
     const tabs = await chrome.tabs.query({ windowId })
@@ -180,6 +234,8 @@ async function waitForLoginNext(windowId, tabId, timeout, want = ['email-code', 
     for (const tab of ordered) {
       if (!tab?.id || seen.has(tab.id)) continue
       seen.add(tab.id)
+      if (await exec(tab.id, 'sessionEnded').catch(() => false)) continue
+      if (/just a moment/i.test(tab.title || '')) continue
       const state = await exec(tab.id, 'loginState').catch(() => '')
       if (want.includes(state)) return { tabId: tab.id, state }
     }
@@ -233,6 +289,7 @@ async function verificationTab(windowId, preferredId) {
 async function submitEmailCode(tabId, code, say) {
   say('verify', `已取得验证码 ${code}，正在提交。`)
   const id = await verificationTab((await chrome.tabs.get(tabId)).windowId, tabId)
+  await showTabInPlace(id)
   await waitLoaded(id)
   const ready = await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected' || value === 'need-resend')
   if (ready === 'need-resend') {
@@ -323,8 +380,19 @@ async function livePasswordLoginTab(windowId, tabId) {
     seen.add(tab.id)
     if (await exec(tab.id, 'sessionEnded').catch(() => false)) continue
     const state = await exec(tab.id, 'loginState').catch(() => '')
-    if (state === 'password' || state === 'email-code' || state === 'email') return tab.id
+    if (state === 'password' || state === 'email-code' || state === 'email' || state === 'chooser') return tab.id
   }
+  return 0
+}
+
+async function loginChallengeTab(windowId, tabId) {
+  const passwordTabId = await livePasswordLoginTab(windowId, tabId)
+  if (passwordTabId) return passwordTabId
+  const tabs = await chrome.tabs.query({ windowId })
+  const sso = tabs.find(tab => /auth\.openai\.com\/sso/i.test(tab.url || '') && !/just a moment/i.test(tab.title || ''))
+    || tabs.find(tab => /how do you want to log in/i.test(tab.title || ''))
+  if (sso?.id && !(await exec(sso.id, 'sessionEnded').catch(() => false))) return sso.id
+  if (await exec(tabId, 'loginState').catch(() => '') === 'chooser') return tabId
   return 0
 }
 
@@ -333,19 +401,26 @@ async function completeReauth(windowId, tabId, record, say) {
     say('verify', '需要再次邮箱验证。')
     return completeEmailCode(windowId, tabId, record, say)
   }
-  const passwordTabId = await livePasswordLoginTab(windowId, tabId)
-  if (passwordTabId) {
+  const challengeId = await loginChallengeTab(windowId, tabId)
+  if (challengeId) {
+    await showTabInPlace(challengeId)
+    const state = await exec(challengeId, 'loginState').catch(() => '')
+    if (state === 'email-code') return completeEmailCode(windowId, challengeId, record, say)
+    if (state === 'chooser' || state === 'email' || state === 'login') {
+      say('login', '安全操作需要再次登录，改用一次性验证码，不修改密码。')
+      const login = await loginWithEmail(challengeId, record.email, say)
+      if (login === 'code') return completeEmailCode(windowId, challengeId, record, say)
+      return challengeId
+    }
     say('login', '安全操作需要再次登录，改用一次性验证码，不修改密码。')
-    await chrome.tabs.update(passwordTabId, { active: true })
-    const state = await exec(passwordTabId, 'loginState').catch(() => '')
-    if (state === 'email-code') return completeEmailCode(windowId, passwordTabId, record, say)
-    const oneTime = await exec(passwordTabId, 'clickOneTimeCode')
+    const oneTime = await exec(challengeId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
-    await waitFor(passwordTabId, 'loginState', undefined, 25000, value => value === 'email-code')
-    return completeEmailCode(windowId, passwordTabId, record, say)
+    await waitFor(challengeId, 'loginState', undefined, 25000, value => value === 'email-code')
+    return completeEmailCode(windowId, challengeId, record, say)
   }
   if (await exec(tabId, 'sessionExpired').catch(() => false)) {
     say('login', '会话已过期，正在重新登录。')
+    await showTabInPlace(tabId)
     await exec(tabId, 'clickLogin').catch(() => {})
     const login = await loginWithEmail(tabId, record.email, say)
     if (login === 'code') return completeEmailCode(windowId, tabId, record, say)
@@ -361,14 +436,14 @@ async function passwordFormTabId(windowId) {
 
 async function ensureSecurityPage(tabId, record, say, ready) {
   for (let attempt = 0; attempt < 4; attempt++) {
-    await chrome.tabs.update(tabId, { url: securityURL, active: true })
+    await updateTab(tabId, { url: securityURL }, true)
     await waitLoaded(tabId)
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
       const windowId = (await chrome.tabs.get(tabId)).windowId
       const state = await exec(tabId, 'securityState').catch(() => null)
       if (state && ready(state)) return { tabId, state }
-      if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+      if (!(await exec(tabId, 'loggedInChatGPT').catch(() => false)) && (await hasEmailVerification(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false) || await loginChallengeTab(windowId, tabId))) {
         tabId = await completeReauth(windowId, tabId, record, say)
         break
       }
@@ -421,6 +496,7 @@ async function addPassword(tabId, password, record, say) {
     await sleep(500)
   }
   }
+  await showTabInPlace(passwordTab)
   await waitLoaded(passwordTab)
   const formReady = await waitFor(passwordTab, 'securityState', undefined, 20000, value => value?.newPasswordForm || value?.hasPassword)
   if (formReady?.newPasswordForm) {
@@ -445,11 +521,31 @@ async function addPassword(tabId, password, record, say) {
   return { tabId: opened.tabId, password }
 }
 
+async function totpSetupTab(windowId, tabId) {
+  const tabs = await chrome.tabs.query({ windowId })
+  const setup = tabs.find(tab => /[?&](?:action=enable|factor=totp)/i.test(tab.url || ''))
+  if (setup?.id) return setup.id
+  for (const tab of tabs) {
+    if (!tab?.id) continue
+    const text = await pageText(tab.id)
+    if (/set up an authenticator app|you.ll need an authenticator app/i.test(text)) return tab.id
+  }
+  return tabId
+}
+
 async function revealAuthenticatorSecret(tabId) {
+  let secret = extractAuthenticatorSecret(await exec(tabId, 'read2FASecret').catch(() => ''))
+  if (secret) return secret
   await exec(tabId, 'clickSetupKey').catch(() => {})
   await exec(tabId, 'reveal2FASecret').catch(() => {})
-  const secret = await exec(tabId, 'read2FASecret').catch(() => '')
-  return extractAuthenticatorSecret(secret) || secret || ''
+  secret = extractAuthenticatorSecret(await exec(tabId, 'read2FASecret').catch(() => ''))
+  if (secret) return secret
+  await exec(tabId, 'clickDialogContinue').catch(() => {})
+  await sleep(600)
+  await exec(tabId, 'clickSetupKey').catch(() => {})
+  await exec(tabId, 'reveal2FASecret').catch(() => {})
+  secret = extractAuthenticatorSecret(await exec(tabId, 'read2FASecret').catch(() => ''))
+  return secret || ''
 }
 
 async function addAuthenticator(tabId, record, say) {
@@ -461,20 +557,26 @@ async function addAuthenticator(tabId, record, say) {
       say('totp', '账号已开启 2FA，不修改。')
       return ''
     }
+    await showTabInPlace(tabId)
     await exec(tabId, 'clickMFASwitch')
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
       const windowId = (await chrome.tabs.get(tabId)).windowId
-      if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+      const setupId = await totpSetupTab(windowId, tabId)
+      const setupLogin = await exec(setupId, 'loginState').catch(() => '')
+      const setupExpired = await exec(setupId, 'sessionExpired').catch(() => false)
+      if (await hasEmailVerification(windowId, setupId) || setupExpired || (['password', 'chooser', 'email', 'email-code'].includes(setupLogin) && !/\/settings\/security/i.test((await chrome.tabs.get(setupId).catch(() => ({}))).url || ''))) {
         say('totp', '开启 2FA 需要再次登录。')
-        tabId = await completeReauth(windowId, tabId, record, say)
+        tabId = await completeReauth(windowId, setupId, record, say)
         break
       }
-      const secret = await revealAuthenticatorSecret(tabId)
+      await showTabInPlace(setupId)
+      const secret = await revealAuthenticatorSecret(setupId)
       if (!secret) {
         await sleep(400)
         continue
       }
+      tabId = setupId
       await exec(tabId, 'clickDialogContinue').catch(() => {})
       await sleep(600)
       const otp = await authenticatorCode(secret)
@@ -527,7 +629,7 @@ async function clearSignInApps(tabId) {
     await sleep(400)
   }
   if (acted) {
-    await chrome.tabs.update(tabId, { url: securityURL })
+    await updateTab(tabId, { url: securityURL })
     await waitLoaded(tabId)
     remaining = await waitFor(tabId, 'signInAppCount', undefined, progressTimeout, value => value === 0)
     if (remaining === 0) return
@@ -538,12 +640,12 @@ async function clearSignInApps(tabId) {
 
 async function logoutOtherSessionsAndApps(tabId, record, say) {
   say('sessions', '正在退出其他登录会话。')
-  await chrome.tabs.update(tabId, { url: `${securityURL}?view=sessions` })
+  await updateTab(tabId, { url: `${securityURL}?view=sessions` }, true)
   await waitLoaded(tabId)
   let windowId = (await chrome.tabs.get(tabId)).windowId
-  if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+  if (!(await exec(tabId, 'loggedInChatGPT').catch(() => false)) && (await hasEmailVerification(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false))) {
     tabId = await completeReauth(windowId, tabId, record, say)
-    await chrome.tabs.update(tabId, { url: `${securityURL}?view=sessions` })
+    await updateTab(tabId, { url: `${securityURL}?view=sessions` }, true)
     await waitLoaded(tabId)
   }
   await waitFor(tabId, 'settingsReady', undefined, 20000, value => value === true)
@@ -562,12 +664,12 @@ async function logoutOtherSessionsAndApps(tabId, record, say) {
   }
   if (!sessionResult) throw new Error('未能打开活动会话列表。')
   say('apps', '正在清空 Sign in with ChatGPT。')
-  await chrome.tabs.update(tabId, { url: securityURL })
+  await updateTab(tabId, { url: securityURL }, true)
   await waitLoaded(tabId)
   windowId = (await chrome.tabs.get(tabId)).windowId
-  if (await hasEmailVerification(windowId, tabId) || await livePasswordLoginTab(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+  if (!(await exec(tabId, 'loggedInChatGPT').catch(() => false)) && (await hasEmailVerification(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false))) {
     tabId = await completeReauth(windowId, tabId, record, say)
-    await chrome.tabs.update(tabId, { url: securityURL })
+    await updateTab(tabId, { url: securityURL }, true)
     await waitLoaded(tabId)
   }
   await waitFor(tabId, 'settingsReady', undefined, 20000, value => value === true)

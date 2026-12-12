@@ -16,7 +16,7 @@ async function begin({ email, windowId, sourceTabId }) {
   try {
     const record = await readChatGPTEmailSetup()
     if (!record || !sameEmailAddress(email, record.email)) return false
-    await publish(record, { step: 'login', message: '正在开始 GPT 邮箱登录。' })
+    await publish(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' })
     await runChatGPTEmailSetup({
       api: chrome, windowId, record, sourceTabId,
       onStatus: current => publish(record, current),

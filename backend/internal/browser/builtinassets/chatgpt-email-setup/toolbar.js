@@ -7,6 +7,7 @@ const readyType = 'chatgpt-email-setup-ready'
 const claimClickType = 'chatgpt-email-setup-claim-click'
 const statusType = 'chatgpt-email-setup-status'
 const focusType = 'chatgpt-email-setup-focus'
+const requestStartType = 'chatgpt-email-setup-request-start'
 
 export async function waitForChatGPTEmailSetupWorker() {
   if (window !== window.top || location.href !== chrome.runtime.getURL('handoff.html')) return false
@@ -28,8 +29,53 @@ export function registerChatGPTEmailSetupWorker(api) {
   const panelURL = api.runtime.getURL(panelPage)
   const runnerURL = api.runtime.getURL(runnerPage)
   const toolbarClicks = new Map()
+  const startType = 'chatgpt-email-setup-start'
   function senderPage(sender) {
     return sender.url?.split('#')[0]
+  }
+  async function resolveWindowId(windowId) {
+    if (Number.isInteger(windowId) && windowId >= 0) return windowId
+    const windows = await api.windows.getAll({ windowTypes: ['normal'] }).catch(() => [])
+    return windows.find(item => item && !item.incognito)?.id
+  }
+  async function ensureRunner(windowId) {
+    const existing = (await api.tabs.query({ url: runnerURL }))[0]
+      || (await api.tabs.query({})).find(item => (item.url || '').startsWith(runnerURL))
+    if (existing?.id) {
+      await api.tabs.update(existing.id, { autoDiscardable: false, active: false }).catch(() => {})
+      return existing.id
+    }
+    const created = await api.tabs.create({
+      windowId: Number.isInteger(windowId) ? windowId : undefined,
+      url: runnerURL,
+      active: false,
+    })
+    if (created?.id) {
+      await api.tabs.update(created.id, { autoDiscardable: false, active: false }).catch(() => {})
+    }
+    return created?.id
+  }
+  async function dispatchStart(message) {
+    const windowId = await resolveWindowId(message.windowId)
+    await ensureRunner(windowId)
+    const deadline = Date.now() + 8000
+    let lastError
+    while (Date.now() < deadline) {
+      try {
+        const reply = await api.runtime.sendMessage({
+          type: startType,
+          email: message.email,
+          windowId,
+          sourceTabId: message.sourceTabId,
+        })
+        if (reply) return true
+      } catch (error) {
+        lastError = error
+      }
+      await new Promise(resolve => setTimeout(resolve, 200))
+    }
+    if (lastError) throw lastError
+    return false
   }
   async function openPanel(tab) {
     const windowId = tab?.windowId
@@ -45,10 +91,10 @@ export function registerChatGPTEmailSetupWorker(api) {
     const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
       || (await api.tabs.query({ windowId })).find(item => (item.url || '').startsWith(panelURL))
     if (existing?.id) {
-      await api.tabs.update(existing.id, { url, active: true })
+      await api.tabs.update(existing.id, { url, active: false })
       return
     }
-    await api.tabs.create({ windowId, url, active: true })
+    await api.tabs.create({ windowId, url, active: false })
   }
   const version = api.runtime.getManifest?.()?.version
   if (version) api.action.setTitle?.({ title: `GPT 邮箱登录 ${version}` })
@@ -70,6 +116,11 @@ export function registerChatGPTEmailSetupWorker(api) {
       toolbarClicks.delete(windowId)
       reply(Date.now() <= click.expires ? { email: click.email, tabId: click.tabId } : '')
       return
+    }
+    if (message?.type === requestStartType) {
+      if (sender.id && sender.id !== api.runtime.id) return
+      dispatchStart(message).then(ok => reply(ok), () => reply(false))
+      return true
     }
     if (message?.type === focusType) {
       if (sender.id !== api.runtime.id || senderPage(sender) !== panelURL) return

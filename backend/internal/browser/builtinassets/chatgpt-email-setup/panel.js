@@ -1,5 +1,5 @@
 import { readChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
-import { runChatGPTEmailSetup, steps } from './run.js'
+import { steps } from './run.js'
 
 const versionLabel = document.getElementById('version')
 const accountLabel = document.getElementById('account')
@@ -34,6 +34,8 @@ function render(record, current = {}, items = []) {
     status.textContent = current.message || '请点击「开始登录并设密」，或使用工具栏中的「GPT 邮箱登录」图标。'
   }
   const activeStep = ['login', 'verify', 'password', 'totp', 'sync', 'sessions', 'apps'].includes(current.step)
+  if (current.step === 'done' || current.failed) running = false
+  else if (activeStep) running = true
   start.hidden = !record || running || (activeStep && !current.failed)
   start.disabled = !record || running
   showChatGPT.hidden = !record || (!activeStep && current.step !== 'error')
@@ -64,30 +66,58 @@ async function publish(record, current) {
   }).catch(() => {})
 }
 
+async function ensureRunner(windowId) {
+  const runnerURL = chrome.runtime.getURL('runner.html')
+  const existing = (await chrome.tabs.query({ url: runnerURL }))[0]
+    || (await chrome.tabs.query({})).find(item => (item.url || '').startsWith(runnerURL))
+  if (existing?.id) {
+    await chrome.tabs.update(existing.id, { autoDiscardable: false, active: false }).catch(() => {})
+    return existing.id
+  }
+  const created = await chrome.tabs.create({
+    windowId: Number.isInteger(windowId) ? windowId : undefined,
+    url: runnerURL,
+    active: false,
+  })
+  if (created?.id) await chrome.tabs.update(created.id, { autoDiscardable: false, active: false }).catch(() => {})
+  return created?.id
+}
+
 async function begin(email, sourceTabId) {
   if (running) return
   const record = await readChatGPTEmailSetup()
   if (!record || !sameEmailAddress(email, record.email)) return
   running = true
-  render(record, { step: 'login', message: '正在开始 GPT 邮箱登录。' }, steps)
-  try {
-    await runChatGPTEmailSetup({
-      api: chrome, windowId: (await chrome.tabs.getCurrent())?.windowId, record, sourceTabId,
-      onStatus: current => {
-        render(record, current, steps)
-        return publish(record, current)
-      },
-    })
-    const done = { step: 'done', message: '已登录 ChatGPT，并更新 KeyPouch 的密码和 2FA。' }
-    render(record, done, steps)
-    await publish(record, done)
-  } catch (error) {
-    const failed = { step: 'login', message: error.message || String(error), failed: true }
+  render(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' }, steps)
+  await publish(record, { step: 'login', message: '正在后台开始 GPT 邮箱登录。' })
+  const tab = await chrome.tabs.getCurrent()
+  const windowId = tab?.windowId
+  await ensureRunner(windowId)
+  let sent = false
+  const deadline = Date.now() + 8000
+  while (Date.now() < deadline) {
+    sent = await chrome.runtime.sendMessage({
+      type: 'chatgpt-email-setup-start',
+      email,
+      windowId,
+      sourceTabId,
+    }).catch(() => false)
+    if (sent) break
+    await new Promise(resolve => setTimeout(resolve, 200))
+  }
+  if (!sent) {
+    sent = await chrome.runtime.sendMessage({
+      type: 'chatgpt-email-setup-request-start',
+      email,
+      windowId,
+      sourceTabId,
+    }).catch(() => false)
+  }
+  if (!sent) {
+    running = false
+    const failed = { step: 'login', message: '未能在后台启动 GPT 邮箱登录。', failed: true }
     render(record, failed, steps)
     await publish(record, failed)
-  } finally {
-    running = false
-    await loadRecordView()
   }
 }
 
