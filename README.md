@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-107` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-108` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 ## 推荐内核项目
 
@@ -163,6 +163,7 @@ Ant Browser 适合以下场景：
 对应功能点：
 
 - 统一查看和管理所有浏览器实例
+- Linux 版 Ant 运行时会自动确认 Chromium 的[保存和更新密码](docs/browser-password-autosave.md)提示。每个实例使用自己的密码库。
 - 已有和新建实例默认恢复上次的窗口和标签。即使上次异常退出，启动时也会自动恢复 Chromium 已保存的会话，无需点击「Restore」。Ant 会在后台补开缺少的 [ChatGPT 帮助](https://help.openai.com/en/collections/3742473-chatgpt) 和 [OpenAI Analytics](https://platform.openai.com/settings/organization/analytics/overview)。两个页面都就绪后，Ant 会去掉一个多余的空白标签，保留有浏览历史的标签和自定义启动页。
 - 按状态、代理、内核、分组、关键字筛选实例
 - 支持 `新建配置`、启动、停止、重启、配置、克隆、删除

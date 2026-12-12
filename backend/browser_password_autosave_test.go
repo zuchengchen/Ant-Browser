@@ -62,7 +62,7 @@ func TestBrowserPasswordActivateActionPrefersPressThenOpen(t *testing.T) {
 }
 
 func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
-	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "missing_password", "panel", "open_action", "window_frame", "wrong_title", "never", "disabled", "ambiguous"} {
+	for _, variant := range []string{"save", "update", "cross_origin", "duplicate_reference", "web_fake", "embedded_fake", "html_fake", "form_fake", "foreign_bus", "missing_password", "panel", "open_action", "window_frame", "wrong_title", "never", "disabled", "ambiguous"} {
 		t.Run(variant, func(t *testing.T) {
 			ref := func(path string) browserPasswordAccessible {
 				return browserPasswordAccessible{Bus: ":1.22", Path: path}
@@ -78,12 +78,13 @@ func TestBrowserPasswordAccessibleRejectsWebAndAmbiguousDialogs(t *testing.T) {
 				r.nodes[dialog].name = "Save password for auth.example.test?"
 			case "duplicate_reference":
 				r.nodes[root].children = append(r.nodes[root].children, dialog)
-			case "web_fake":
-				r.nodes[other] = &passwordAXTestNode{role: 95, children: []browserPasswordAccessible{dialog}}
+			case "web_fake", "embedded_fake", "html_fake", "form_fake":
+				role := map[string]uint32{"web_fake": 95, "embedded_fake": 78, "html_fake": 25, "form_fake": 87}[variant]
+				r.nodes[other] = &passwordAXTestNode{role: role, children: []browserPasswordAccessible{dialog}}
 				r.nodes[root].children = []browserPasswordAccessible{other}
-			case "embedded_fake":
-				r.nodes[other] = &passwordAXTestNode{role: 78, children: []browserPasswordAccessible{dialog}}
-				r.nodes[root].children = []browserPasswordAccessible{other}
+			case "foreign_bus":
+				// This child must be ignored before even asking for its role.
+				r.nodes[dialog].children = []browserPasswordAccessible{{Bus: ":1.55", Path: "/button"}}
 			case "missing_password":
 				r.nodes[dialog].children = []browserPasswordAccessible{button}
 			case "panel":

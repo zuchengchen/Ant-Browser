@@ -110,7 +110,7 @@ func browserPasswordActivateAction(actions []string) (int32, bool) {
 }
 func browserPasswordAXPruned(role uint32) bool {
 	switch role {
-	case 0, 40, 60, 61, 78, 79, 82, 92, 93, 94, 95, 96:
+	case 0, 25, 40, 60, 61, 78, 79, 82, 87, 92, 93, 94, 95, 96:
 		return true
 	}
 	return false
@@ -197,27 +197,11 @@ func inspectBrowserPasswordAccessible(reader browserPasswordAccessibleReader, ro
 		if err != nil {
 			return nil, err
 		}
-		var first, rest []entry
+		// Defer all lookups until the bus, path and visited checks above.
+		// A full scan is required to reject ambiguous dialogs.
 		for _, child := range children {
-			next := entry{ref: child, dialog: item.dialog, title: item.title, labels: item.labels, depth: item.depth + 1}
-			childRole, err := reader.Role(child)
-			if err != nil {
-				return nil, err
-			}
-			if childRole == 2 || childRole == 16 || childRole == 101 || childRole == 102 {
-				name, err := reader.Name(child)
-				if err != nil {
-					return nil, err
-				}
-				if len(browserPasswordDialogLabels(name)) > 0 {
-					first = append(first, next)
-					continue
-				}
-			}
-			rest = append(rest, next)
+			queue = append(queue, entry{ref: child, dialog: item.dialog, title: item.title, labels: item.labels, depth: item.depth + 1})
 		}
-		queue = append(queue, rest...)
-		queue = append(queue, first...)
 	}
 	var buttons []browserPasswordAccessibleButton
 	for _, candidates := range byDialog {

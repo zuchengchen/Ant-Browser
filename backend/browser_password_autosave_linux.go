@@ -60,8 +60,26 @@ type browserPasswordProcess struct {
 }
 type browserPasswordSeenButton struct {
 	firstSeen time.Time
+	button    browserPasswordAccessibleButton
 	submitted bool
 	profileID string
+}
+
+// Chromium can acknowledge an accessibility action while the password bubble
+// is still opening and leave it unsaved. Wait across scans, without blocking
+// other instances or sending a second action to an already submitted prompt.
+const browserPasswordPromptSettleTime = 750 * time.Millisecond
+
+func (s *browserPasswordSeenButton) ready(button browserPasswordAccessibleButton, now time.Time) bool {
+	if s.submitted {
+		return false
+	}
+	if s.firstSeen.IsZero() || s.button != button {
+		s.firstSeen = now
+		s.button = button
+		return false
+	}
+	return now.Sub(s.firstSeen) >= browserPasswordPromptSettleTime
 }
 
 func (a *App) browserPasswordTargets() []browserPasswordTarget {
@@ -250,10 +268,10 @@ func (a *App) watchBrowserPasswordAutosave(ctx context.Context) {
 						if len(seen) >= 4096 {
 							continue
 						}
-						state = &browserPasswordSeenButton{firstSeen: time.Now(), profileID: target.id}
+						state = &browserPasswordSeenButton{profileID: target.id}
 						seen[key] = state
 					}
-					if state.submitted {
+					if !state.ready(button, time.Now()) {
 						continue
 					}
 					current := func() bool {
@@ -281,9 +299,11 @@ func (a *App) watchBrowserPasswordAutosave(ctx context.Context) {
 						}
 					}
 					if !matched || !current() {
+						delete(seen, key)
 						continue
 					}
 					state.submitted = true // A timeout never authorizes a repeated press.
+					state.button = browserPasswordAccessibleButton{}
 					var accepted bool
 					_ = bus.call(button.Ref, "org.a11y.atspi.Action.DoAction", button.Action).Store(&accepted)
 				}

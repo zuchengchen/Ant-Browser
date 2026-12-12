@@ -11,7 +11,44 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestBrowserPasswordButtonWaitsForStablePromptOnce(t *testing.T) {
+	start := time.Unix(1000, 0)
+	button := browserPasswordAccessibleButton{
+		Ref:    browserPasswordAccessible{Bus: ":1.2", Path: "/save"},
+		Dialog: browserPasswordAccessible{Bus: ":1.2", Path: "/dialog"},
+		Title:  "Save password?",
+		Label:  "Save",
+	}
+	var first, second browserPasswordSeenButton
+	if first.ready(button, start) || first.ready(button, start.Add(500*time.Millisecond)) {
+		t.Fatal("submitted a newly opened prompt")
+	}
+	stable := start.Add(browserPasswordPromptSettleTime)
+	if !first.ready(button, stable) || second.ready(button, stable) {
+		t.Fatal("independent instances did not keep independent prompt timers")
+	}
+	first.submitted = true
+	if first.ready(button, stable.Add(time.Minute)) {
+		t.Fatal("retried an action whose result may be unknown")
+	}
+	for _, change := range []func(*browserPasswordAccessibleButton){
+		func(b *browserPasswordAccessibleButton) { b.Dialog.Path = "/other" },
+		func(b *browserPasswordAccessibleButton) { b.Ref.Path = "/other-save" },
+		func(b *browserPasswordAccessibleButton) { b.Title = "Save password for example.test?" },
+		func(b *browserPasswordAccessibleButton) { b.Label = "Save password" },
+		func(b *browserPasswordAccessibleButton) { b.Action = 1 },
+	} {
+		state, changed := second, button
+		change(&changed)
+		now := stable.Add(time.Second)
+		if state.ready(changed, now) || !state.ready(changed, now.Add(browserPasswordPromptSettleTime)) {
+			t.Fatal("a changed dialog, button or action must first become stable again")
+		}
+	}
+}
 
 func TestBrowserPasswordActionsUseBoundedIndexedNames(t *testing.T) {
 	for _, count := range []any{int32(2), uint32(2)} {
