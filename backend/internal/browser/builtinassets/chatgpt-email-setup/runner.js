@@ -36,14 +36,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (message?.type !== startType) return
   if (sender.id && sender.id !== chrome.runtime.id) return
   reply(true)
-  void (async () => {
-    const tab = await chrome.tabs.getCurrent().catch(() => null)
-    if (tab?.id) return
-    await begin(message)
-  })()
+  void begin(message)
 })
 
 void chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-runner-ready' }).catch(() => {})
-void chrome.tabs.getCurrent().then(tab => {
-  if (tab?.id) return chrome.tabs.remove(tab.id)
-}).catch(() => {})
