@@ -276,6 +276,37 @@ async function hasEmailVerification(windowId, tabId) {
   return (await chrome.tabs.query({ windowId })).some(tab => /email-verification/i.test(tab.url || ''))
 }
 
+async function hasPasswordLogin(windowId, tabId) {
+  const href = (await chrome.tabs.get(tabId).catch(() => ({}))).url || ''
+  if (/log-in\/password/i.test(href)) return true
+  return (await chrome.tabs.query({ windowId })).some(tab => /log-in\/password/i.test(tab.url || ''))
+}
+
+async function completeReauth(windowId, tabId, record, say) {
+  if (await hasEmailVerification(windowId, tabId)) {
+    say('verify', '需要再次邮箱验证。')
+    return completeEmailCode(windowId, tabId, record, say)
+  }
+  const tabs = await chrome.tabs.query({ windowId })
+  const passwordTab = tabs.find(tab => /log-in\/password/i.test(tab.url || ''))
+  if (passwordTab?.id) {
+    say('login', '安全操作需要再次登录，改用一次性验证码，不修改密码。')
+    await chrome.tabs.update(passwordTab.id, { active: true })
+    const oneTime = await exec(passwordTab.id, 'clickOneTimeCode')
+    if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
+    await waitFor(passwordTab.id, 'loginState', undefined, 25000, value => value === 'email-code')
+    return completeEmailCode(windowId, passwordTab.id, record, say)
+  }
+  if (await exec(tabId, 'sessionExpired').catch(() => false)) {
+    say('login', '会话已过期，正在重新登录。')
+    await exec(tabId, 'clickLogin').catch(() => {})
+    const login = await loginWithEmail(tabId, record.email, say)
+    if (login === 'code') return completeEmailCode(windowId, tabId, record, say)
+    return tabId
+  }
+  return tabId
+}
+
 async function passwordFormTabId(windowId) {
   const tabs = await chrome.tabs.query({ windowId })
   return (tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || '')) || {}).id || 0
@@ -288,11 +319,8 @@ async function ensureSecurityPage(tabId, record, say, ready) {
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
       const windowId = (await chrome.tabs.get(tabId)).windowId
-      if (await hasEmailVerification(windowId, tabId)) {
-        say('password', '打开安全设置需要再次邮箱验证。')
-        tabId = await completeEmailCode(windowId, tabId, record, say)
-        const formId = await passwordFormTabId((await chrome.tabs.get(tabId)).windowId)
-        if (formId) return { tabId: formId, state: { canAddPassword: true, newPasswordForm: true } }
+      if (await hasEmailVerification(windowId, tabId) || await hasPasswordLogin(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+        tabId = await completeReauth(windowId, tabId, record, say)
         break
       }
       const state = await exec(tabId, 'securityState').catch(() => null)
@@ -370,34 +398,50 @@ async function addPassword(tabId, password, record, say) {
   return { tabId: opened.tabId, password }
 }
 
+async function revealAuthenticatorSecret(tabId) {
+  await exec(tabId, 'clickSetupKey').catch(() => {})
+  await exec(tabId, 'reveal2FASecret').catch(() => {})
+  const secret = await exec(tabId, 'read2FASecret').catch(() => '')
+  return extractAuthenticatorSecret(secret) || secret || ''
+}
+
 async function addAuthenticator(tabId, record, say) {
   say('totp', '正在开启验证器。')
-  const opened = await ensureSecurityPage(tabId, record, say, state => state.canEnable2FA || state.has2FA)
-  tabId = opened.tabId
-  const state = opened.state
-  if (state?.has2FA) {
-    say('totp', '账号已开启 2FA，不修改。')
-    return ''
+  for (let round = 0; round < 3; round++) {
+    const opened = await ensureSecurityPage(tabId, record, say, state => state.canEnable2FA || state.has2FA)
+    tabId = opened.tabId
+    if (opened.state.has2FA) {
+      say('totp', '账号已开启 2FA，不修改。')
+      return ''
+    }
+    await exec(tabId, 'clickMFASwitch')
+    const deadline = Date.now() + 25000
+    while (Date.now() < deadline) {
+      const windowId = (await chrome.tabs.get(tabId)).windowId
+      if (await hasEmailVerification(windowId, tabId) || await hasPasswordLogin(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false)) {
+        say('totp', '开启 2FA 需要再次登录。')
+        tabId = await completeReauth(windowId, tabId, record, say)
+        break
+      }
+      const secret = await revealAuthenticatorSecret(tabId)
+      if (!secret) {
+        await sleep(400)
+        continue
+      }
+      await exec(tabId, 'clickDialogContinue').catch(() => {})
+      await sleep(600)
+      const otp = await authenticatorCode(secret)
+      if (!otp?.value) throw new Error('2FA 种子无法生成动态码。')
+      say('totp', '已读取 2FA 种子，正在提交动态码。')
+      const submitted = await exec(tabId, 'submitTOTP', otp.value)
+      if (submitted !== 'submitted') throw new Error('未能提交验证器动态码。')
+      await sleep(1200)
+      await exec(tabId, 'clickDialogContinue').catch(() => {})
+      await exec(tabId, 'clickNotNow').catch(() => {})
+      return secret
+    }
   }
-  await exec(tabId, 'clickMFASwitch')
-  await sleep(800)
-  await exec(tabId, 'clickDialogContinue').catch(() => {})
-  await sleep(800)
-  await exec(tabId, 'clickSetupKey').catch(() => {})
-  const secret = await waitFor(tabId, 'read2FASecret', undefined, 15000, value => !!value)
-  const normalized = extractAuthenticatorSecret(secret) || secret
-  if (!normalized) throw new Error('未能读取 ChatGPT 显示的 2FA 种子。')
-  await exec(tabId, 'clickDialogContinue').catch(() => {})
-  await sleep(600)
-  const otp = await authenticatorCode(normalized)
-  if (!otp?.value) throw new Error('2FA 种子无法生成动态码。')
-  say('totp', '已读取 2FA 种子，正在提交动态码。')
-  const submitted = await exec(tabId, 'submitTOTP', otp.value)
-  if (submitted !== 'submitted') throw new Error('未能提交验证器动态码。')
-  await sleep(1200)
-  await exec(tabId, 'clickDialogContinue').catch(() => {})
-  await exec(tabId, 'clickNotNow').catch(() => {})
-  return normalized
+  throw new Error('未能读取 ChatGPT 显示的 2FA 种子。')
 }
 
 export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId, onStatus }) {

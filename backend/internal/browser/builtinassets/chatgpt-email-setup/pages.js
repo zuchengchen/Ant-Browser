@@ -178,9 +178,11 @@ export function pageCall(action, arg) {
       return true
     },
     clickNotNow: () => clickNamed(/^(Not now|Skip|以后再说)$/i),
+    sessionExpired: () => /session has expired|please log in again|会话已过期|请重新登录/i.test(document.body?.innerText || ''),
     clickSetupKey: () => {
       const box = dialogs().at(-1) || document
-      return clickNamed(/^(Key|Can'?t scan|Enter (?:a |the )?key|手动输入)$/i, box)
+      if (clickNamed(/^(Key)$/i, box)) return true
+      return clickNamed(/Can'?t scan|Enter the code manually|Enter (?:a |the )?key|手动输入/i, box)
     },
     clickMFASwitch: () => {
       const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
