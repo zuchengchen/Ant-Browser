@@ -207,15 +207,21 @@ export function pageCall(action, arg) {
         fillInput(input, digits)
         if (String(input.value || '').replace(/\D/g, '') !== digits) fillInput(input, digits, true)
       }
-      const confirm = [...document.querySelectorAll('button')].filter(visible).find(el => /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(labelOf(el).split('\n')[0].trim()))
+      const confirm = [...document.querySelectorAll('button')].filter(visible).find(el => /^(Continue|Confirm|Verify|Submit(?:\s+code)?|继续|确认|验证|提交(?:验证码)?)$/i.test(labelOf(el).split('\n')[0].trim()))
       const filled = (input && String(input.value || '').replace(/\D/g, '') === digits)
         || (slots.length >= 6 && slots.slice(0, 6).every((el, i) => el.value === digits[i]))
       if (!filled) return 'not-filled'
-      if (confirm) {
-        await waitEnabled(confirm, 2500)
-        submitControl((slots[0] || input)?.form || confirm.form, confirm)
-        confirm.click()
+      if (!confirm) {
+        const form = (slots[0] || input)?.form
+        if (form && typeof form.requestSubmit === 'function') {
+          form.requestSubmit()
+          return 'submitted'
+        }
+        return 'missing-submit'
       }
+      await waitEnabled(confirm, 2500)
+      submitControl((slots[0] || input)?.form || confirm.form, confirm)
+      confirm.click()
       return 'submitted'
     },
     hotmailReady: () => !!document.getElementById('singleLineInput') && !!document.getElementById('heroReadSingleBtn'),
@@ -331,7 +337,7 @@ export function pageCall(action, arg) {
       } else {
         return 'missing-form'
       }
-      const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Enable|Submit|继续|确认|验证|启用)$/i.test(labelOf(el).split('\n')[0].trim()))
+      const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Enable|Submit(?:\s+code)?|继续|确认|验证|启用|提交(?:验证码)?)$/i.test(labelOf(el).split('\n')[0].trim()))
       if (confirm) {
         await waitEnabled(confirm)
         submitControl((slots[0] || input)?.form || confirm.form, confirm)

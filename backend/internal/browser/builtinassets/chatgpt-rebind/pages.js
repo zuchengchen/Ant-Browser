@@ -180,7 +180,7 @@ export function pageCall(action, arg) {
       }
       const confirm = [...box.querySelectorAll('button')].find(el => {
         const line = labelOf(el).split('\n')[0].trim()
-        return /^(Continue|Confirm|Verify|Submit|继续|确认|验证)$/i.test(line)
+        return /^(Continue|Confirm|Verify|Submit(?:\s+code)?|继续|确认|验证|提交(?:验证码)?)$/i.test(line)
       })
       if (!confirm) return 'missing-form'
       await waitEnabled(confirm, 2500)
