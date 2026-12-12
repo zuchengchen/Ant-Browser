@@ -41,14 +41,23 @@ function normalizeComparableURL(value) {
   }
 }
 
-function isOpenAIAnalyticsURL(value) {
+function openAIStartupPage(value) {
   try {
-    const url = new URL(value);
+    let url = new URL(value);
+    if (url.origin === 'https://help.openai.com' && url.pathname.replace(/\/$/, '') === '/en/collections/3742473-chatgpt') {
+      return 'help';
+    }
+    if (url.origin === 'https://platform.openai.com' && url.pathname.replace(/\/$/, '') === '/login') {
+      url = new URL(url.searchParams.get('next') || '/', url.origin);
+    }
     const pathname = url.pathname.replace(/\/$/, '');
-    return url.origin === 'https://platform.openai.com' &&
-      (pathname === '/settings/organization/analytics/overview' || pathname === '/settings/organization/usage');
+    if (url.origin === 'https://platform.openai.com' &&
+      (pathname === '/settings/organization/analytics/overview' || pathname === '/settings/organization/usage')) {
+      return 'analytics';
+    }
+    return '';
   } catch {
-    return false;
+    return '';
   }
 }
 
@@ -205,7 +214,7 @@ async function runScriptTask(payload, chromium) {
           connectedBrowsers.add(browser);
           const context = browser.contexts()[0] || null;
           const pages = context ? context.pages() : [];
-          const page = pages.find(candidate => !isOpenAIAnalyticsURL(getPageURL(candidate))) || pages[0] || null;
+          const page = pages.find(candidate => !openAIStartupPage(getPageURL(candidate))) || pages[0] || null;
           return {
             browser,
             context,
@@ -335,13 +344,13 @@ async function runScriptTask(payload, chromium) {
 
     let page = null;
     const currentPage = connection && connection.page ? connection.page : null;
-    const preserveAnalyticsPage = targetURL !== '' &&
-      isOpenAIAnalyticsURL(getPageURL(currentPage)) && !isOpenAIAnalyticsURL(targetURL);
+    const startupPage = openAIStartupPage(getPageURL(currentPage));
+    const preserveStartupPage = targetURL !== '' && startupPage && startupPage !== openAIStartupPage(targetURL);
     if (
       currentPage &&
       typeof currentPage.isClosed === 'function' &&
       !currentPage.isClosed() &&
-      !preserveAnalyticsPage &&
+      !preserveStartupPage &&
       (shouldReuseCurrentPage ||
         (!hasReuseCurrentPageOption && shouldReuseExistingPageByDefault(currentPage, targetURL)))
     ) {

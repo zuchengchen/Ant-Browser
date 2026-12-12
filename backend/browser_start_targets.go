@@ -2,6 +2,7 @@ package backend
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -20,6 +21,9 @@ func browserLightStartEnabled(cfg *config.Config) bool {
 func resolveConfiguredStartTargets(startURLs []string, defaultStartURLs []string, skipDefaultStartURLs bool) []string {
 	normalizedStartURLs := normalizeNonEmptyStrings(startURLs)
 	if len(normalizedStartURLs) > 0 {
+		if !skipDefaultStartURLs {
+			return appendOpenAIStartPages(normalizedStartURLs, defaultStartURLs)
+		}
 		return normalizedStartURLs
 	}
 
@@ -146,9 +150,15 @@ func cdpBrowserCallResult(debugPort int, method string, params map[string]any) (
 }
 
 func createBrowserStartTarget(debugPort int, url string) error {
-	_, err := cdpBrowserCallResult(debugPort, "Target.createTarget", map[string]any{
-		"url": url,
-	})
+	return createBrowserTab(debugPort, url, false)
+}
+
+func createBrowserTab(debugPort int, address string, background bool) error {
+	params := map[string]any{"url": address}
+	if background {
+		params["background"] = true
+	}
+	_, err := cdpBrowserCallResult(debugPort, "Target.createTarget", params)
 	return err
 }
 
@@ -179,13 +189,26 @@ func openBrowserStartTargets(debugPort int, targets []string) error {
 }
 
 func openBrowserStartTargetsInNewTabs(debugPort int, targets []string) error {
-	normalized := normalizeNonEmptyStrings(targets)
-	for _, url := range normalized {
-		if err := createBrowserStartTarget(debugPort, url); err != nil {
-			return err
+	var seen map[string]bool
+	var failures []error
+	for _, address := range normalizeNonEmptyStrings(targets) {
+		page := openAIStartPage(address)
+		if page != "" {
+			if seen == nil {
+				seen = restoredOpenAIStartPages(debugPort)
+			}
+			if seen[page] {
+				continue
+			}
+		}
+		// 保持之前选中的标签和显式指定的其他启动页在前台。
+		if err := createBrowserTab(debugPort, address, page != ""); err != nil {
+			failures = append(failures, err)
+		} else if page != "" {
+			seen[page] = true
 		}
 	}
-	return nil
+	return errors.Join(failures...)
 }
 
 func openDeferredStartTargets(debugPort int, plan deferredStartTargetsPlan) error {

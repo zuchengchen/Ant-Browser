@@ -113,7 +113,7 @@ function browserFixture(initialTabs = []) {
   }
 
   return {
-    alarms, chrome, created, tabs, reloaded, windows, settle,
+    alarms, chrome, created, tabs, reloaded, windows, session, settle,
     async finishStartup() {
       await settle()
       const callbacks = [...timers.values()]
@@ -139,6 +139,7 @@ test('reuses a restored Analytics tab on install and browser startup', async () 
 
   assert.deepEqual(fixture.created, [])
   assert.equal(fixture.tabs.size, 3)
+  assert.equal(fixture.session.analyticsTabId, 2)
   assert.equal(fixture.alarms.get(alarmName).periodInMinutes, 5)
 
   fixture.tabs.set(2, tab(2, analytics))
@@ -147,7 +148,29 @@ test('reuses a restored Analytics tab on install and browser startup', async () 
   assert.deepEqual(fixture.reloaded, [2])
 })
 
-test('opens the missing Analytics tab in the background and refreshes it on the five-minute alarm', async () => {
+test('leaves startup tab creation to Ant even when a previous alarm fires during restore', async () => {
+  const fixture = browserFixture([tab(1, 'https://example.test/')])
+  const previousAlarm = { name: alarmName, periodInMinutes: 5 }
+  fixture.alarms.set(alarmName, previousAlarm)
+  fixture.chrome.runtime.onStartup.emit()
+  fixture.chrome.windows.onCreated.emit(browserWindow)
+  fixture.alarm()
+  await fixture.finishStartup()
+
+  assert.deepEqual(fixture.created, [])
+  assert.deepEqual(fixture.reloaded, [])
+  assert.equal(fixture.alarms.get(alarmName).periodInMinutes, 5)
+  assert.notEqual(fixture.alarms.get(alarmName), previousAlarm)
+
+  fixture.tabs.set(2, tab(2, analytics))
+  fixture.alarm()
+  await fixture.settle()
+  assert.equal(fixture.session.analyticsTabId, 2)
+  assert.deepEqual(fixture.reloaded, [2])
+  assert.deepEqual(fixture.created, [])
+})
+
+test('only the five-minute alarm opens a missing Analytics tab in the background', async () => {
   const fixture = browserFixture([
     tab(1, analytics + '-other'),
     tab(2, usage + '-other'),
@@ -158,17 +181,22 @@ test('opens the missing Analytics tab in the background and refreshes it on the 
   fixture.chrome.runtime.onInstalled.emit()
   await fixture.finishStartup()
 
-  assert.deepEqual(fixture.created, [{ windowId: browserWindow.id, url: analytics, active: false }])
+  assert.deepEqual(fixture.created, [])
   assert.equal(fixture.alarms.size, 1)
   assert.equal(fixture.alarms.get(alarmName).periodInMinutes, 5)
   assert.deepEqual(fixture.reloaded, [])
 
-  const created = [...fixture.tabs.values()].find(item => item.url === analytics)
-  created.status = 'complete'
   fixture.alarm('unrelated')
   await fixture.settle()
+  assert.deepEqual(fixture.created, [])
+
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.created, [{ windowId: browserWindow.id, url: analytics, active: false }])
   assert.deepEqual(fixture.reloaded, [])
 
+  const created = [...fixture.tabs.values()].find(item => item.url === analytics)
+  created.status = 'complete'
   fixture.alarm()
   await fixture.settle()
   assert.deepEqual(fixture.reloaded, [created.id])
@@ -178,6 +206,7 @@ test('reuses the Usage fallback and prefers Overview when both are open', async 
   const fixture = browserFixture([tab(1, usage + '?range=7d')])
   fixture.chrome.runtime.onInstalled.emit()
   await fixture.finishStartup()
+  assert.equal(fixture.session.analyticsTabId, 1)
 
   fixture.alarm()
   await fixture.settle()
@@ -199,6 +228,7 @@ test('reuses the existing Analytics sign-in tab and resumes after it reaches Usa
   const fixture = browserFixture([tab(1, platformSignIn(new URL(analytics).pathname))])
   fixture.chrome.runtime.onStartup.emit()
   await fixture.finishStartup()
+  assert.equal(fixture.session.analyticsTabId, 1)
 
   fixture.alarm()
   await fixture.settle()

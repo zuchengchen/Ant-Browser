@@ -7,7 +7,11 @@ import (
 	"strings"
 )
 
-var defaultBrowserStartURLs = []string{}
+const (
+	BrowserStartupDefaultsVersion = 1
+	ChatGPTHelpURL                = "https://help.openai.com/en/collections/3742473-chatgpt"
+	OpenAIAnalyticsURL            = "https://platform.openai.com/settings/organization/analytics/overview"
+)
 
 const (
 	// BrowserConnectorXray 表示 Xray + sing-box 组合连接栈。
@@ -60,7 +64,7 @@ func NormalizeBrowserConnectorType(value string) string {
 }
 
 func DefaultBrowserStartURLs() []string {
-	return append([]string{}, defaultBrowserStartURLs...)
+	return []string{ChatGPTHelpURL, OpenAIAnalyticsURL}
 }
 
 // normalizeConfig 对历史配置进行字段补齐，不覆盖用户已配置值。
@@ -407,7 +411,7 @@ func DefaultConfig() *Config {
 			DefaultLaunchArgs:         []string{"--disable-sync", "--no-first-run"},
 			DefaultStartURLs:          DefaultBrowserStartURLs(),
 			LightStartEnabled:         boolPtr(true),
-			RestoreLastSession:        false,
+			RestoreLastSession:        true,
 			StartReadyTimeoutMs:       3000,
 			StartStableWindowMs:       1200,
 			DefaultConnectorType:      BrowserConnectorXray,

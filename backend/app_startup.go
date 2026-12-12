@@ -220,6 +220,9 @@ func (a *App) startupInitManagers(cfg *config.Config, db *database.DB) error {
 	if err := a.migrateToSQLite(); err != nil {
 		return err
 	}
+	if err := a.migrateBrowserStartupDefaults(conn); err != nil {
+		return fmt.Errorf("更新实例启动设置失败: %w", err)
+	}
 
 	a.browserMgr.InitData()
 	a.keyPouchActionMu.Lock()

@@ -45,9 +45,12 @@ browser:
     default_launch_args:
         - --disable-sync
         - --no-first-run
-    default_start_urls: []
+    default_start_urls:
+        - https://help.openai.com/en/collections/3742473-chatgpt
+        - https://platform.openai.com/settings/organization/analytics/overview
+    startup_defaults_version: 1
     light_start_enabled: true
-    restore_last_session: false
+    restore_last_session: true
     start_ready_timeout_ms: 3000
     start_stable_window_ms: 1200
     cores:

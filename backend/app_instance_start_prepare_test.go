@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -90,8 +91,10 @@ func TestPrepareBrowserLaunchContextRejectsRecoveredRuntimeForPortableSession(t 
 }
 
 func TestPrepareBrowserStartPlanAddsOutlookBookmarkWithoutLaunchingIt(t *testing.T) {
-	app, _ := startPersistenceTestApp(t)
-	app.config.Browser.RestoreLastSession = true
+	app, db := startPersistenceTestApp(t)
+	if err := app.migrateBrowserStartupDefaults(db.GetConn()); err != nil {
+		t.Fatal(err)
+	}
 	core := filepath.Join(app.appRoot, "chrome.exe")
 	if err := os.WriteFile(core, nil, 0o755); err != nil {
 		t.Fatal(err)
@@ -99,16 +102,27 @@ func TestPrepareBrowserStartPlanAddsOutlookBookmarkWithoutLaunchingIt(t *testing
 	app.config.Browser.Cores = []config.BrowserCore{{CoreId: "test", CorePath: core, IsDefault: true}}
 	profile := app.browserMgr.Profiles["target"]
 	profile.CoreId = "test"
+	sessionFile := filepath.Join(app.browserMgr.ResolveUserDataDir(profile), "Default", "Sessions", "Session_1")
+	if err := os.MkdirAll(filepath.Dir(sessionFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sessionFile, []byte("previous session"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	input := newBrowserStartInput(profile.ProfileId, nil, nil, false, false, true, "", "")
 	plan, err := app.prepareBrowserStartPlan(input, profile)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(plan.deferredStartTargets) != 0 {
-		t.Fatalf("default launch scheduled pages: %v", plan.deferredStartTargets)
+	if data, err := os.ReadFile(sessionFile); err != nil || string(data) != "previous session" {
+		t.Fatalf("session file changed before startup: %q, %v", data, err)
+	}
+	if !slices.Contains(plan.args, "--restore-last-session") || !plan.deferredStartNewTabs ||
+		!slices.Equal(plan.deferredStartTargets, []string{config.ChatGPTHelpURL, config.OpenAIAnalyticsURL}) {
+		t.Fatalf("expected session restore then both startup pages, got %v, %v", plan.args, plan.deferredStartTargets)
 	}
 	for _, arg := range plan.args {
-		if strings.Contains(arg, browser.OutlookBookmarkURL) || strings.Contains(arg, browser.ChatGPTBookmarkURL) {
+		if strings.Contains(arg, browser.OutlookBookmarkURL) || strings.Contains(arg, browser.ChatGPTBookmarkURL) || openAIStartPage(arg) != "" || arg == "about:blank" {
 			t.Fatalf("default launch argument includes a bookmark URL: %q", arg)
 		}
 	}

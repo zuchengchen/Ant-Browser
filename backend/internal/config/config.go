@@ -280,6 +280,7 @@ type BrowserConfig struct {
 	DefaultFingerprintArgs []string `yaml:"default_fingerprint_args"`
 	DefaultLaunchArgs      []string `yaml:"default_launch_args"`
 	DefaultStartURLs       []string `yaml:"default_start_urls"`
+	StartupDefaultsVersion int      `yaml:"startup_defaults_version,omitempty"`
 	LightStartEnabled      *bool    `yaml:"light_start_enabled,omitempty"`
 	RestoreLastSession     bool     `yaml:"restore_last_session"`
 	StartReadyTimeoutMs    int      `yaml:"start_ready_timeout_ms,omitempty"`

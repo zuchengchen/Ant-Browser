@@ -25,7 +25,7 @@ var defaultBookmarkList = []BrowserBookmark{
 	{Name: "Gmail", URL: "https://mail.google.com/"},
 	{Name: "ChatGPT", URL: browser.ChatGPTBookmarkURL},
 	{Name: "Outlook", URL: browser.OutlookBookmarkURL},
-	{Name: "ChatGPT 帮助", URL: "https://help.openai.com/en/collections/3742473-chatgpt"},
+	{Name: "ChatGPT 帮助", URL: config.ChatGPTHelpURL},
 	{Name: "IPPure", URL: "https://ippure.com/"},
 	{Name: "IPLark", URL: "https://iplark.com/"},
 	{Name: "Ping0", URL: "https://ping0.cc/"},
