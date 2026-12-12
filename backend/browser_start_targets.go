@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -190,12 +191,14 @@ func openBrowserStartTargets(debugPort int, targets []string) error {
 
 func openBrowserStartTargetsInNewTabs(debugPort int, targets []string) error {
 	var seen map[string]bool
+	var blank chatGPTPageTarget
 	var failures []error
-	for _, address := range normalizeNonEmptyStrings(targets) {
+	normalized := normalizeNonEmptyStrings(targets)
+	for _, address := range normalized {
 		page := openAIStartPage(address)
 		if page != "" {
 			if seen == nil {
-				seen = restoredOpenAIStartPages(debugPort)
+				seen, blank = restoredOpenAIStartPages(debugPort)
 			}
 			if seen[page] {
 				continue
@@ -207,6 +210,12 @@ func openBrowserStartTargetsInNewTabs(debugPort int, targets []string) error {
 		} else if page != "" {
 			seen[page] = true
 		}
+	}
+	// 先补齐两个启动页，再移除 Chromium 留下的一个空白页，避免关闭最后的窗口。
+	if blank.Socket != "" && seen[config.ChatGPTHelpURL] && seen[config.OpenAIAnalyticsURL] &&
+		slices.Contains(normalized, config.ChatGPTHelpURL) && slices.Contains(normalized, config.OpenAIAnalyticsURL) &&
+		!slices.ContainsFunc(normalized, isBlankStartupPage) {
+		closeBlankStartupPage(blank)
 	}
 	return errors.Join(failures...)
 }

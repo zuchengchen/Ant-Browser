@@ -129,3 +129,85 @@ func TestDeferredStartPagesPreserveRestoredTabs(t *testing.T) {
 		})
 	}
 }
+
+func TestStartupRemovesOnlyOneUnusedBlankTab(t *testing.T) {
+	const newTab = "chrome://newtab/"
+	const historyPage = "https://example.test/history"
+	for _, tc := range []struct {
+		name, tabURL, currentURL string
+		history                  []string
+		opener, close            bool
+	}{
+		{"Chrome 150", newTab, newTab, []string{"chrome://new-tab-page-third-party/"}, false, true},
+		{"Chromium", newTab, newTab, []string{"chrome://new-tab-page/"}, false, true},
+		{"empty document", "about:blank", "about:blank", []string{"about:blank"}, false, true},
+		{"back history", newTab, newTab, []string{historyPage, newTab}, false, false},
+		{"unavailable history", newTab, newTab, nil, false, false},
+		{"page navigated", newTab, historyPage, []string{newTab}, false, false},
+		{"nonempty history entry", newTab, newTab, []string{historyPage}, false, false},
+		{"opened by another page", "about:blank", "about:blank", []string{"about:blank"}, true, false},
+		{"ordinary document", historyPage, historyPage, []string{historyPage}, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			closed := make(chan bool, 2)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/json/list":
+					socket := "ws://" + r.Host
+					_ = json.NewEncoder(w).Encode([]chatGPTPageTarget{
+						{ID: "help", Type: "page", URL: config.ChatGPTHelpURL, Socket: socket + "/help"},
+						{ID: "overview", Type: "page", URL: config.OpenAIAnalyticsURL, Socket: socket + "/overview"},
+						{ID: "first", Type: "page", URL: tc.tabURL, Socket: socket + "/first"},
+						{ID: "second", Type: "page", URL: tc.tabURL, Socket: socket + "/second"},
+					})
+				case "/first":
+					upgrader := websocket.Upgrader{}
+					conn, err := upgrader.Upgrade(w, r, nil)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					defer conn.Close()
+					for {
+						var cmd cdpMessage
+						if conn.ReadJSON(&cmd) != nil {
+							return
+						}
+						result := map[string]any{}
+						switch cmd.Method {
+						case "Page.getNavigationHistory":
+							var entries []map[string]string
+							for _, address := range tc.history {
+								entries = append(entries, map[string]string{"url": address})
+							}
+							result["entries"] = entries
+						case "Target.getTargetInfo":
+							info := map[string]string{"type": "page", "targetId": "first", "url": tc.currentURL}
+							if tc.opener {
+								info["openerId"] = "other-page"
+							}
+							result["targetInfo"] = info
+						case "Page.close":
+							closed <- true
+						default:
+							t.Errorf("unexpected call: %s", cmd.Method)
+							return
+						}
+						_ = conn.WriteJSON(cdpResponse{Id: cmd.Id, Result: result})
+					}
+				default:
+					t.Errorf("unexpected request to %s", r.URL.Path)
+					http.NotFound(w, r)
+				}
+			}))
+			defer server.Close()
+			port := server.Listener.Addr().(*net.TCPAddr).Port
+			if err := openBrowserStartTargetsInNewTabs(port, config.DefaultBrowserStartURLs()); err != nil {
+				t.Fatal(err)
+			}
+			if (len(closed) == 1) != tc.close {
+				t.Fatalf("closed %d tabs, expected cleanup=%v", len(closed), tc.close)
+			}
+		})
+	}
+}

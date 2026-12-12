@@ -1,12 +1,14 @@
 package backend
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
@@ -83,23 +85,64 @@ func openAIStartPage(address string) string {
 	return ""
 }
 
-func restoredOpenAIStartPages(debugPort int) map[string]bool {
+func isBlankStartupPage(address string) bool {
+	switch address {
+	case "about:blank", "chrome://newtab/", "chrome://new-tab-page/", "chrome://new-tab-page-third-party/":
+		return true
+	}
+	return false
+}
+
+// 在原标签自己的连接上复查历史和当前地址。新标签在标签列表中显示为
+// chrome://newtab/，历史条目则可能指向内核对应的内部新标签页。
+func closeBlankStartupPage(tab chatGPTPageTarget) {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	call, disconnect, err := chatGPTCDP(ctx, tab)
+	if err != nil {
+		return
+	}
+	defer disconnect()
+	history, err := call("Page.getNavigationHistory", nil)
+	entries, _ := history["entries"].([]any)
+	if err != nil || len(entries) != 1 {
+		return
+	}
+	entry, _ := entries[0].(map[string]any)
+	address, _ := entry["url"].(string)
+	if !isBlankStartupPage(address) || (address == "about:blank") != (tab.URL == "about:blank") {
+		return
+	}
+	result, err := call("Target.getTargetInfo", nil)
+	info, _ := result["targetInfo"].(map[string]any)
+	if err != nil || info["targetId"] != tab.ID || info["type"] != "page" || info["url"] != tab.URL ||
+		info["openerId"] != nil || info["subtype"] != nil {
+		return
+	}
+	_, _ = call("Page.close", nil)
+}
+
+func restoredOpenAIStartPages(debugPort int) (map[string]bool, chatGPTPageTarget) {
 	seen := make(map[string]bool, 2)
+	var blank chatGPTPageTarget
 	body, err := cdpGetEndpointBody(debugPort, "/json/list")
-	var targets []cdpTarget
+	var targets []chatGPTPageTarget
 	if err == nil {
 		err = json.Unmarshal(body, &targets)
 	}
 	if err != nil {
 		logger.New("Browser").Warn("无法读取已恢复标签，继续打开启动页", logger.F("error", err))
-		return seen
+		return seen, blank
 	}
 	for _, target := range targets {
-		if target.Type == "page" {
-			if page := openAIStartPage(target.URL); page != "" {
-				seen[page] = true
-			}
+		if target.Type != "page" {
+			continue
+		}
+		if page := openAIStartPage(target.URL); page != "" {
+			seen[page] = true
+		} else if blank.Socket == "" && target.ID != "" && isBlankStartupPage(target.URL) {
+			blank = target
 		}
 	}
-	return seen
+	return seen, blank
 }
