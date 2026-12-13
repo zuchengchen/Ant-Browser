@@ -1,9 +1,8 @@
 /** @jsxImportSource preact */
 import { useEffect, useState } from "preact/hooks";
 import { api, errMsg, fmtTime, type DraftSummary } from "../api";
-import { displayUsername } from "../biz";
 import { openSyncCenter } from "../navigation";
-import { Modal } from "./ui";
+import { Modal, renderUsername } from "./ui";
 
 export function DraftRows(props: {
   drafts: DraftSummary[];
@@ -13,7 +12,7 @@ export function DraftRows(props: {
 }) {
   return <div class="draft-list">{props.drafts.map((draft) => (
     <div class="draft-row" data-testid="draft-row" data-draft-id={draft.id} key={draft.id}>
-      <div><strong>{displayUsername(draft) || "（未填写用户名）"}</strong><div class="muted">{draft.record_id === null ? "新建记录" : "编辑记录"} · {fmtTime(draft.updated_at)}</div></div>
+      <div><strong>{renderUsername(draft) || "（未填写用户名）"}</strong><div class="muted">{draft.record_id === null ? "新建记录" : "编辑记录"} · {fmtTime(draft.updated_at)}</div></div>
       <div class="row">
         <button type="button" class="small" data-testid="restore-draft" disabled={props.busy} onClick={() => props.onRestore(draft)}>恢复草稿</button>
         <button type="button" class="small" data-testid="draft-versions" disabled={props.busy} onClick={() => openSyncCenter({ draft: draft.id })}>历史版本</button>

@@ -1,9 +1,21 @@
 /** @jsxImportSource preact */
 import type { ComponentChildren } from "preact";
 import { useEffect, useLayoutEffect, useRef, useState } from "preact/hooks";
-import { api } from "../api";
+import { api, type RecordItem } from "../api";
+import { displayUsername, SETTLED_PREFIX } from "../biz";
 import { isFullDate } from "../recordForm";
 import { totpCode } from "../totp";
+
+export function renderUsername(record: Pick<RecordItem, "prefix" | "username">): ComponentChildren {
+  const name = displayUsername(record);
+  if (!record.prefix?.includes(SETTLED_PREFIX)) return name;
+
+  const parts = record.prefix.split(SETTLED_PREFIX);
+  return <>
+    {parts.map((part, i) => <>{i > 0 && <mark class="settled-prefix">{SETTLED_PREFIX}</mark>}{part}</>)}
+    {name.slice(record.prefix.length)}
+  </>;
+}
 
 export function AppVersion() {
   const [version, setVersion] = useState("");

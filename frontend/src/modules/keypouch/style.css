@@ -95,6 +95,10 @@
 .key-desktop table.records { flex: 0 0 auto; min-width: 0; table-layout: fixed; border-collapse: collapse; background: var(--panel); }
 .key-desktop table.records th, .key-desktop table.records td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .key-desktop table.records td.prefixed-username { white-space: normal; overflow-wrap: anywhere; }
+.key-desktop .settled-prefix {
+  padding: 1px 4px; border-radius: 4px; white-space: nowrap;
+  background: #dcfce7; color: #066043; font-weight: 600;
+}
 .key-desktop table.records th { position: relative; padding: 0; font-weight: 500; color: var(--muted); font-size: 12px; }
 .key-desktop .record-column-heading { display: flex; align-items: center; }
 .key-desktop .record-action-heading { padding: 0 10px; }
@@ -393,3 +397,4 @@ nav > div:has(#key-navigation:not(:empty):not([hidden])) .key-home { display: no
 [data-theme='dark'] .key-desktop [data-flag-highlight="logged_in"] { --accent-ink: var(--primary); }
 [data-theme='dark'] .key-desktop .intelligence-degraded { color: #ff9084; }
 [data-theme='dark'] .key-desktop .intelligence-healthy { color: #71db9a; }
+[data-theme='dark'] .key-desktop .settled-prefix { background: #18332c; color: #71db9a; }

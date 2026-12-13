@@ -334,6 +334,8 @@ check('搜索命中与清空，使用键盘调整列宽和打开账号', async (
   assert.equal(Number(await separator.getAttribute('aria-valuenow')), before + 12)
   await separator.press('ArrowLeft')
   await click('clear-search')
+  // The query change replaces the rows. Focus the refreshed row before pressing Enter.
+  await frame()
   await row().press('Enter')
   await visible(id('record-view'))
 })
@@ -367,13 +369,21 @@ for (const [width, height] of [[1200, 700], [1750, 1000], [1366, 768]]) {
     await visible(id('record-view'))
   })
 }
-check('修改账号，重新读取后跳转到该记录的版本比较', async () => {
+check('追加已结算并检查高亮，重新读取后跳转到该记录的版本比较', async () => {
   await click('edit-record')
+  const prefix = '试用已结算'
   await id('input-prefix').fill('试用')
-  await transfer('desktop-edit-to-web', id('save-record-top'), webRow().filter({hasText:'试用'}))
+  await click('settled-prefix-top')
+  assert.equal(await id('input-prefix').inputValue(), prefix)
+  await transfer('desktop-edit-to-web', id('save-record-top'), webRow().filter({hasText:prefix}))
   await visible(id('record-view'))
-  await textIncludes(row(), '试用')
-  await textIncludes(webRow(), '试用')
+  for (const name of [row().getByTestId('row-username'), id('view-username'), id('panel-title')]) {
+    const mark = name.locator('mark')
+    await visible(mark)
+    assert.equal(await mark.textContent(), '已结算')
+    assert.equal(await name.textContent(), prefix + '：' + account)
+  }
+  await textIncludes(webRow(), prefix)
   await click('panel-close')
   await row().click()
   await click('tab-history')
@@ -420,7 +430,7 @@ check('删除到回收站，恢复到原分组', async () => {
   await hidden(row())
   await click('group-all')
   await visible(row())
-  await textIncludes(row(), '试用')
+  await textIncludes(row(), '试用已结算')
   await click('clear-search')
 })
 for (const key of ['groups', 'outlook-mailboxes', 'fields', 'business', 'users', 'account', 'status']) {

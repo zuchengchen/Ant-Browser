@@ -22,7 +22,7 @@ import { BatchImportDialog } from "./components/BatchImport";
 import { BatchExportDialog, type BatchExportTarget } from "./components/BatchExport";
 import { DraftsDialog } from "./components/Drafts";
 import { OutlookMailboxesPage } from "./components/OutlookMailboxes";
-import { copyText, toast, Toaster } from "./components/ui";
+import { copyText, renderUsername, toast, Toaster } from "./components/ui";
 import "./style.css";
 
 type View = "records" | "groups" | "fields" | "business" | "users" | "account" | "status" | "outlook-mailboxes";
@@ -731,10 +731,11 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       key: action.key, label: action.label, width: 68, minWidth: 64, sortable: false,
       cell: (r: RecordItem) => <td>{antButton(r, action)}</td>,
     })) : []),
-    { key: "username", label: "用户名", width: 170, cell: (r) => {
-      const name = displayUsername(r);
-      return <td data-testid="row-username" title={name} class={r.prefix ? "prefixed-username" : undefined}>{name || <span class="muted">（空）</span>}</td>;
-    } },
+    { key: "username", label: "用户名", width: 170, cell: (r) => (
+      <td data-testid="row-username" title={displayUsername(r)} class={r.prefix ? "prefixed-username" : undefined}>
+        {renderUsername(r) || <span class="muted">（空）</span>}
+      </td>
+    ) },
     { key: "login_status", label: "能否登录", width: 88, cell: (r) => {
       const label = loginStatusLabel(r.login_status);
       return <td title={label}><span data-testid="row-login-status" data-login-status={r.login_status}>{label}</span></td>;
@@ -779,7 +780,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
         <div class="key-reminders-scroll" tabIndex={0} aria-label={`${KEY_REMINDER_DAYS} 天内到期账号，可横向滚动`}>
           {reminderError && <span role="alert">{reminderError}，稍后自动重试</span>}
           {reminders.map(({ record, date }) => (
-            <button key={record.id} onClick={() => setOpen(record)}>{displayUsername(record)} · {date} 到期</button>
+            <button key={record.id} onClick={() => setOpen(record)}>{renderUsername(record)} · {date} 到期</button>
           ))}
         </div>
       </section>}
@@ -989,7 +990,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                       <span class="pick" onClick={(e) => e.stopPropagation()}>
                         <input type="checkbox" data-testid="pick-card" aria-label="选择此记录" checked={picked.has(r.id)} onChange={() => togglePick(r.id)} />
                       </span>
-                      <span class={r.prefix ? "prefixed-username" : "username-short"} title={displayUsername(r)}>{displayUsername(r) || "（空）"}</span>
+                      <span class={r.prefix ? "prefixed-username" : "username-short"} title={displayUsername(r)}>{renderUsername(r) || "（空）"}</span>
                       {refreshButton(r)}
                     </div>
                     <div class="meta">

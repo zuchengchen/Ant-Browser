@@ -1,6 +1,8 @@
 // Business rules use stable field roles; display names can be changed freely.
 import type { Field, FieldValues, Group, ProfitShare, RecordItem } from "./api";
 
+export const SETTLED_PREFIX = "已结算";
+
 export function displayUsername({ prefix, username }: Pick<RecordItem, "prefix" | "username">): string {
   return prefix && username ? `${prefix}：${username}` : prefix || username;
 }

@@ -566,7 +566,7 @@ func desktopBrowser(t *testing.T) {
 	d.synced()
 	eventually(t, "第二客户端收到网页和桌面修改", func() bool {
 		rows := decodeTest[struct{ Items []store.Record }](t, b.api.get(t, "/api/records")).Items
-		return len(rows) == 1 && rows[0].Prefix == "试用" && rows[0].Version == s.web.read(t, rows[0].ID).Version
+		return len(rows) == 1 && rows[0].Prefix == "试用已结算" && rows[0].Version == s.web.read(t, rows[0].ID).Version
 	})
 	need(t, d.Status().Conflicts == 0, "正常编辑产生冲突")
 }

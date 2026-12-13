@@ -21,17 +21,16 @@ import {
   type RecordItem,
   type RecordDraft,
 } from "../api";
-import { API_PROFIT_ROLE, API_SETTLED_ROLE, BILLING_CARD_EXPIRY_ROLE, BILLING_CARD_LAST4_ROLE, BILLING_CHARGED_ROLE, BILLING_DATE_ROLE, BILLING_INVOICE_ROLE, BILLING_POSTAL_CODE_ROLE, BUYER_ROLE, DEFAULT_SUBSCRIPTION, DELETED_GROUP, displayUsername, EMAIL_CODE_URL_ROLE, EXPIRY_DATE_ROLE, fieldLabel, fieldValueClass, fmtProfit, fmtShares, fmtValue, graceDeadline, hasGracePeriod, isBillingRole, isSensitiveField, isSettlementRole, isSold, loginStatusLabel, keyInfoText, NOTES_ROLE, OFFICIAL_API_KEY_ROLE, OUTLOOK_PASSWORD_ROLE, PAYMENT_CARD_NUMBER_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, PURCHASE_DATE_ROLE, RAW_INFO_ROLE, SALE_DATE_ROLE, saleInfoText, SETTLED_ROLE, SOLD_GROUP, split, SUBSCRIPTION_ROLE } from "../biz";
+import { API_PROFIT_ROLE, API_SETTLED_ROLE, BILLING_CARD_EXPIRY_ROLE, BILLING_CARD_LAST4_ROLE, BILLING_CHARGED_ROLE, BILLING_DATE_ROLE, BILLING_INVOICE_ROLE, BILLING_POSTAL_CODE_ROLE, BUYER_ROLE, DEFAULT_SUBSCRIPTION, DELETED_GROUP, EMAIL_CODE_URL_ROLE, EXPIRY_DATE_ROLE, fieldLabel, fieldValueClass, fmtProfit, fmtShares, fmtValue, graceDeadline, hasGracePeriod, isBillingRole, isSensitiveField, isSettlementRole, isSold, loginStatusLabel, keyInfoText, NOTES_ROLE, OFFICIAL_API_KEY_ROLE, OUTLOOK_PASSWORD_ROLE, PAYMENT_CARD_NUMBER_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, PURCHASE_DATE_ROLE, RAW_INFO_ROLE, SALE_DATE_ROLE, saleInfoText, SETTLED_PREFIX, SETTLED_ROLE, SOLD_GROUP, split, SUBSCRIPTION_ROLE } from "../biz";
 import { appendCredentialNotes, hasCredentialPrefix, parseCredentialImport } from "../credentialImport";
 import { isFullDate, newRecordForm, today, toRecordInput, type RecordForm as Form } from "../recordForm";
 import { base32Decode, newTOTPSecret, totpCode } from "../totp";
 import { DraftBackup, type DraftBackupStatus } from "../drafts";
 import { DraftRows } from "./Drafts";
-import { copyText, DateParts, Modal, SecretValue, toast, TotpCode } from "./ui";
+import { copyText, DateParts, Modal, renderUsername, SecretValue, toast, TotpCode } from "./ui";
 
 const SUBSCRIPTION_WARRANTY = "质保订阅，不质保封号和智商";
 const ACCOUNT_TRADE_PROCESS = "交易流程：先给帐密和一次2fa验证码，登录账号检查和测试；没问题则转账，然后交付2fa种子。";
-const SETTLED_PREFIX = "已结算";
 
 const apiTestLabels: Record<APITestResult["status"], string> = {
   available: "可用",
@@ -1099,7 +1098,7 @@ export function RecordPanel(props: {
     return rows;
   };
 
-  const username = rec ? displayUsername(rec) : "";
+  const username = rec ? renderUsername(rec) : "";
   const title = props.id === null ? "新建记录" : rec ? username || "（无用户名）" : "加载中…";
   const formDisabled = busy || !!duplicateConfirmation;
   const settledPrefixButton = (position: "top" | "bottom") => (
