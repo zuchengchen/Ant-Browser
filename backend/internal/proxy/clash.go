@@ -140,7 +140,7 @@ func (m *ClashManager) StopAll() {
 	bridges := make([]*MihomoNodeBridge, 0, len(m.NodeBridges))
 	for key, bridge := range m.NodeBridges {
 		if bridge != nil {
-			bridge.Running = false
+			bridge.markStoppedLocked()
 			bridges = append(bridges, bridge)
 		}
 		delete(m.NodeBridges, key)

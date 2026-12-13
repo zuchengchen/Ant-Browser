@@ -4,8 +4,12 @@
 package backend
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"math"
 	"os"
 	"os/exec"
 	"strconv"
@@ -22,15 +26,57 @@ func findBrowserUserDataProcessesOS(userDataDir string) ([]browserUserDataProces
 
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, "ps", "-axo", "pid=,command=")
-	output, err := command.Output()
+	result := make([]browserUserDataProcess, 0)
+	err := forEachBrowserProcess(ctx, func(pid int, commandLine string) {
+		args := splitProcessCommandLine(commandLine)
+		if normalizeProcessUserDataDir(processCommandLineFlagValue(args, "--user-data-dir")) == targetDir {
+			result = append(result, browserUserDataProcess{
+				PID:         pid,
+				DebugPort:   parseRemoteDebuggingPort(commandLine),
+				CommandLine: commandLine,
+			})
+		}
+	})
 	if ctx.Err() == context.DeadlineExceeded {
 		return nil, fmt.Errorf("查询浏览器进程超时")
 	}
 	if err != nil {
 		return nil, fmt.Errorf("查询浏览器进程失败: %w", err)
 	}
-	return parseBrowserProcessListOutput(string(output), targetDir), nil
+	return result, nil
+}
+
+func forEachBrowserProcess(ctx context.Context, visit func(int, string)) error {
+	cmd := exec.CommandContext(ctx, "ps", "-axo", "pid=,command=")
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		return err
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	if err := scanBrowserProcessList(stdout, visit); err != nil {
+		_ = stdout.Close()
+		_ = cmd.Wait()
+		return err
+	}
+	return cmd.Wait()
+}
+
+// Stream ps output so parallel launches do not each retain a copy of every
+// process command line. Some commands are longer than Scanner's 64 KiB default.
+func scanBrowserProcessList(r io.Reader, visit func(int, string)) error {
+	scanner := bufio.NewScanner(r)
+	scanner.Buffer(make([]byte, 16*1024), math.MaxInt)
+	for scanner.Scan() {
+		if !bytes.Contains(scanner.Bytes(), []byte("--user-data-dir")) {
+			continue
+		}
+		if pid, commandLine, ok := parseProcessListLine(scanner.Text()); ok {
+			visit(pid, commandLine)
+		}
+	}
+	return scanner.Err()
 }
 
 func terminateBrowserUserDataProcessOS(pid int, timeout time.Duration) error {
@@ -62,32 +108,6 @@ func terminateBrowserUserDataProcessOS(pid int, timeout time.Duration) error {
 		return nil
 	}
 	return fmt.Errorf("进程 %d 在 %s 内仍未退出", pid, timeout)
-}
-
-func parseBrowserProcessListOutput(output string, targetDir string) []browserUserDataProcess {
-	targetDir = normalizeProcessUserDataDir(targetDir)
-	if targetDir == "" {
-		return nil
-	}
-
-	result := make([]browserUserDataProcess, 0)
-	for _, line := range strings.Split(output, "\n") {
-		pid, commandLine, ok := parseProcessListLine(line)
-		if !ok || commandLine == "" {
-			continue
-		}
-		args := splitProcessCommandLine(commandLine)
-		userDataDir := processCommandLineFlagValue(args, "--user-data-dir")
-		if normalizeProcessUserDataDir(userDataDir) != targetDir {
-			continue
-		}
-		result = append(result, browserUserDataProcess{
-			PID:         pid,
-			DebugPort:   parseRemoteDebuggingPort(commandLine),
-			CommandLine: commandLine,
-		})
-	}
-	return result
 }
 
 func parseProcessListLine(line string) (int, string, bool) {

@@ -216,14 +216,19 @@ func (a *App) acquireBrowserProxyBridge(profileID string, profileName string, pr
 		if a.clashMgr == nil {
 			return "", profileProxyBridgeRef{}, false, fmt.Errorf("实例启动失败：mihomo 管理器未初始化，无法启动该协议代理。请先下载 Mihomo 内核。")
 		}
-		proxyURL, bridgeKey, bridgeErr := a.clashMgr.AcquireNodeBridge(proxyConfig, proxies, proxyID)
+		proxyURL, bridge, bridgeErr := a.clashMgr.AcquireNodeBridge(proxyConfig, proxies, proxyID)
 		if bridgeErr != nil {
 			startErr := fmt.Errorf("实例启动失败：mihomo 代理桥接失败：%v", bridgeErr)
 			log.Error("代理桥接失败(mihomo)", logger.F("error", bridgeErr.Error()), logger.F("reason", startErr.Error()))
 			a.reportProxyBridgeFailure(profileID, profileName, proxyID, profileProxyBridgeEngineMihomo, connectorType, bridgeErr)
 			return "", profileProxyBridgeRef{}, false, startErr
 		}
-		return proxyURL, newProfileProxyBridgeRef(profileProxyBridgeEngineMihomo, bridgeKey, proxyID, connectorType), bridgeKey != "", nil
+		if bridge == nil {
+			return proxyURL, profileProxyBridgeRef{}, false, nil
+		}
+		ref := newProfileProxyBridgeRef(profileProxyBridgeEngineMihomo, bridge.NodeKey, proxyID, connectorType)
+		ref.mihomoBridge = bridge
+		return proxyURL, ref, true, nil
 	case proxy.ProxyKernelSingBox:
 		if a.singboxMgr == nil {
 			return "", profileProxyBridgeRef{}, false, fmt.Errorf("实例启动失败：sing-box 管理器未初始化，无法启动该协议代理。请检查 sing-box 内核配置。")

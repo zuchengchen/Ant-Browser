@@ -8,7 +8,8 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { api, ApiError, errMsg, fmtTime, setCsrf, setUnauthorizedHandler, type BusinessSettings, type ChangeEvent, type DraftSummary, type Field, type Group, type OutlookMailboxBatchTarget, type ProfitStats, type RecordItem, type User } from "./api";
 import { AccountPage, BusinessPage, ExportDialog, FieldsPage, ForcePasswordChange, GroupsPage, Login, StatusPage, UsersPage } from "./components/pages";
 import { InitialSync } from "./components/InitialSync";
-import { keyReminderDate, KEY_REMINDER_DAYS, API_PROFIT_ROLE, API_SETTLED_ROLE, BUYER_ROLE, compareGroupNames, DELETED_GROUP, displayUsername, EXPIRY_DATE_ROLE, fieldValueClass, fmtProfit, fmtShares, fmtValue, isBillingRole, isSensitiveField, isSold, loginStatusLabel, PURCHASE_DATE_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, SALE_DATE_ROLE, SALE_ROLE, SETTLED_ROLE, splitTotals, SUBSCRIPTION_ROLE } from "./biz";
+import { localReminderDay, useKeyFieldsAndReminders } from "./reminders";
+import { KEY_REMINDER_DAYS, API_PROFIT_ROLE, API_SETTLED_ROLE, BUYER_ROLE, compareGroupNames, DELETED_GROUP, displayUsername, EXPIRY_DATE_ROLE, fieldValueClass, fmtProfit, fmtShares, fmtValue, isBillingRole, isSensitiveField, isSold, loginStatusLabel, PURCHASE_DATE_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, SALE_DATE_ROLE, SALE_ROLE, SETTLED_ROLE, splitTotals, SUBSCRIPTION_ROLE } from "./biz";
 import { RecordPanel } from "./components/RecordPanel";
 import { AntBrowser, type AntBrowserHandle } from "./components/AntBrowser";
 import { BatchLocalInstances, type LocalBatch } from "./components/BatchLocalInstances";
@@ -277,8 +278,13 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const [loadedGroups, setGroups] = useState<Group[]>([]);
   const groups = useMemo(() => [...loadedGroups].sort((a, b) => compareGroupNames(a.name, b.name) || a.id - b.id), [loadedGroups]);
   const groupChoices = useMemo(() => recordGroupChoices(groups), [groups]);
-  const [fields, setFields] = useState<Field[]>([]);
-  const [fieldsLoaded, setFieldsLoaded] = useState(false);
+  const [rev, setRev] = useState({ records: 0, groups: 0, fields: 0, users: 0, business: 0 });
+  const [reminderDay, setReminderDay] = useState(() => localReminderDay());
+  const { fields, fieldsLoaded, reminders, reminderError } = useKeyFieldsAndReminders(rev, reminderDay, MAX_PAGE);
+  useEffect(() => {
+    const timer = setInterval(() => setReminderDay(localReminderDay()), 60000);
+    return () => clearInterval(timer);
+  }, []);
   const [sel, setSel] = useState<GroupSel>("all");
   const showDeleted = sel === "deleted";
   const selectedGroup = typeof sel === "number" ? groups.find((g) => g.id === sel) : undefined;
@@ -342,7 +348,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
   const canLeave = async () => (await leaveGuard.current?.()) !== false;
   const openRequest = useRef(0);
-  const setOpen = async (record: RecordItem | null | undefined) => {
+  const setOpen = async (record: Pick<RecordItem, "id" | "username"> | null | undefined) => {
     const request = ++openRequest.current;
     const next = record == null ? record : record.id;
     if (next !== open) {
@@ -374,35 +380,12 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const [batchExport, setBatchExport] = useState<BatchExportTarget | null>(null);
   const [exporting, setExporting] = useState(false);
   const [lastEvent, setLastEvent] = useState<ChangeEvent | null>(null);
-  const [rev, setRev] = useState({ records: 0, groups: 0, fields: 0, users: 0, business: 0 });
   const [batchRevision, setBatchRevision] = useState(0);
   const [outlookRevision, setOutlookRevision] = useState(0);
   const reloadAfterBatch = useCallback(() => {
     setRev((r) => ({ ...r, records: r.records + 1 }));
     setLastEvent({ kind: "record", action: "sub2api_batch", id: 0, by: "" });
   }, []);
-  const [reminderRecords, setReminderRecords] = useState<RecordItem[]>([]);
-  const [reminderError, setReminderError] = useState("");
-  const [reminderClock, setReminderClock] = useState(() => new Date());
-  useEffect(() => {
-    const timer = setInterval(() => setReminderClock(new Date()), 60000);
-    return () => clearInterval(timer);
-  }, []);
-  useEffect(() => {
-    let cancelled = false;
-    void (async () => {
-      const records: RecordItem[] = [];
-      while (!cancelled) {
-        const page = await api.records({ offset: records.length, limit: MAX_PAGE, sort: "created_at", order: "asc" });
-        records.push(...page.items);
-        if (!page.items.length || records.length >= page.total) break;
-      }
-      if (!cancelled) { setReminderRecords(records); setReminderError(""); }
-    })().catch((e) => { if (!cancelled) setReminderError(errMsg(e)); });
-    return () => { cancelled = true; };
-  }, [rev.records, rev.fields]);
-  const reminders = reminderRecords.map((record) => ({ record, date: keyReminderDate(fields, record.fields, reminderClock) }))
-    .filter((item) => item.date).sort((a, b) => a.date.localeCompare(b.date) || a.record.id - b.record.id);
   const listReq = useRef(0);
   const loadedTarget = useRef(PAGE);
 
@@ -412,9 +395,6 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     api.groups().then((gs) => { if (current) setGroups(gs); }).catch((e) => { if (current) setError(errMsg(e)); });
     return () => { current = false; };
   }, [rev.groups, rev.records]);
-  useEffect(() => {
-    api.fields().then((fs) => { setFields(fs); setFieldsLoaded(true); }).catch((e) => setError(errMsg(e)));
-  }, [rev.fields]);
 
   const fetchPage = async (offset: number, pickCount?: number) => {
     const id = ++listReq.current;
@@ -797,9 +777,10 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       {Boolean(reminderError || reminders.length) && <section class="key-reminders" data-testid="key-reminders" aria-label="刷官key提醒">
         <strong>刷官key · {reminders.length}</strong>
         <div class="key-reminders-scroll" tabIndex={0} aria-label={`${KEY_REMINDER_DAYS} 天内到期账号，可横向滚动`}>
-          {reminderError ? <span role="alert">提醒加载失败：{reminderError}</span> : reminders.length ? reminders.map(({ record, date }) => (
+          {reminderError && <span role="alert">{reminderError}，稍后自动重试</span>}
+          {reminders.map(({ record, date }) => (
             <button key={record.id} onClick={() => setOpen(record)}>{displayUsername(record)} · {date} 到期</button>
-          )) : <span>暂无 {KEY_REMINDER_DAYS} 天内到期且未刷 key 的 Pro100 / 200 / 500 账号</span>}
+          ))}
         </div>
       </section>}
       <header class="topbar">

@@ -128,7 +128,9 @@ func (m *browserProcessMonitor) captureStderr() {
 	defer m.stderr.Close()
 
 	scanner := bufio.NewScanner(m.stderr)
-	scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	const bufferSize = 2 * browserStderrTailMaxBytes
+	scanner.Buffer(make([]byte, bufferSize), bufferSize)
+	scanner.Split(scanBrowserStderrLine)
 	close(m.stderrInit)
 	for scanner.Scan() {
 		line := scanner.Text()
@@ -140,6 +142,16 @@ func (m *browserProcessMonitor) captureStderr() {
 	if err := scanner.Err(); err != nil && !shouldIgnoreBrowserStderrReadError(err) {
 		m.stderrTail.Append(fmt.Sprintf("[stderr read error] %v", err))
 	}
+}
+
+// Keep draining even when one Chromium log line exceeds the scanner buffer.
+// Preserve the tail and a possible CR until we see the newline or EOF.
+func scanBrowserStderrLine(data []byte, atEOF bool) (int, []byte, error) {
+	advance, token, err := bufio.ScanLines(data, atEOF)
+	if advance == 0 && len(data) > browserStderrTailMaxBytes+1 {
+		return len(data) - browserStderrTailMaxBytes - 1, nil, nil
+	}
+	return advance, token, err
 }
 
 func shouldIgnoreBrowserStderrReadError(err error) bool {
@@ -199,18 +211,21 @@ func (b *tailTextBuffer) Append(line string) {
 	if len(trimmed) > b.maxBytes {
 		trimmed = trimmed[len(trimmed)-b.maxBytes:]
 	}
+	if len(trimmed) < len(line) {
+		trimmed = strings.Clone(trimmed)
+	}
 
 	b.mu.Lock()
 	defer b.mu.Unlock()
 
+	if len(b.lines) > 0 {
+		b.totalBytes++ // separator inserted by strings.Join
+	}
 	b.lines = append(b.lines, trimmed)
-	b.totalBytes += len(trimmed) + 1
+	b.totalBytes += len(trimmed)
 	for len(b.lines) > b.maxLines || b.totalBytes > b.maxBytes {
-		if len(b.lines) == 0 {
-			b.totalBytes = 0
-			break
-		}
 		b.totalBytes -= len(b.lines[0]) + 1
+		b.lines[0] = ""
 		b.lines = b.lines[1:]
 	}
 }

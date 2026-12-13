@@ -8,6 +8,13 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+func validateBrowserProcessMemoryLimit(memoryLimitMB int) error {
+	if memoryLimitMB > 0 && uintptr(memoryLimitMB) > ^uintptr(0)/(1024*1024) {
+		return fmt.Errorf("实例内存限制超过系统可表示的范围")
+	}
+	return nil
+}
+
 func applyBrowserProcessMemoryLimit(cmd *exec.Cmd, memoryLimitMB int) (func(), error) {
 	if memoryLimitMB <= 0 {
 		return nil, nil

@@ -97,14 +97,13 @@ func AcquireProxyHTTPClient(
 		if clashMgr == nil {
 			return nil, nil, fmt.Errorf("Mihomo 管理器未初始化")
 		}
-		proxyAddr, key, bridgeErr := clashMgr.ensureNodeBridgeContext(ctx, src, proxies, proxyId, true)
+		proxyAddr, bridge, bridgeErr := clashMgr.ensureNodeBridgeContext(ctx, src, proxies, proxyId, true)
 		if bridgeErr != nil {
 			return nil, nil, fmt.Errorf("Mihomo 桥接启动失败: %w", bridgeErr)
 		}
 		client, err = buildHTTPProxyClient(proxyAddr, timeout)
 		releaseBridge = func() {
-			clashMgr.ReleaseNodeBridge(key)
-			clashMgr.ReclaimBridgeIfIdle(key)
+			clashMgr.ReleaseNodeBridge(bridge)
 		}
 	case ProxyKernelSingBox:
 		if singboxMgr == nil {

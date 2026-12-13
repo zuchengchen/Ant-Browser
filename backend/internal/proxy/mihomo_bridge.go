@@ -22,6 +22,8 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
+const mihomoBridgeIdleTTL = 45 * time.Second
+
 type MihomoNodeBridge struct {
 	NodeKey        string
 	Port           int
@@ -34,6 +36,37 @@ type MihomoNodeBridge struct {
 	LastUsedAt     time.Time
 	ExitDone       chan struct{}
 	ExitErr        error
+	idleTimer      *time.Timer // 仅零引用预热时有效，由 ClashManager.mu 保护
+}
+
+func (bridge *MihomoNodeBridge) cancelIdleTimerLocked() {
+	if bridge.idleTimer != nil {
+		bridge.idleTimer.Stop()
+		bridge.idleTimer = nil
+	}
+}
+
+func (bridge *MihomoNodeBridge) markStoppedLocked() {
+	bridge.Running = false
+	bridge.cancelIdleTimerLocked()
+}
+
+func (m *ClashManager) touchMihomoNodeBridgeLocked(key string, bridge *MihomoNodeBridge) {
+	bridge.LastUsedAt = time.Now()
+	if bridge.RefCount > 0 || !bridge.Running {
+		bridge.cancelIdleTimerLocked()
+		return
+	}
+	if bridge.idleTimer != nil {
+		bridge.idleTimer.Reset(mihomoBridgeIdleTTL)
+		return
+	}
+	bridge.idleTimer = time.AfterFunc(mihomoBridgeIdleTTL, func() {
+		// 等待同一节点的复用探测完成，再检查是否已续期或被实例占用。
+		unlock := m.lockLaunchForKey(key)
+		defer unlock()
+		m.reclaimMihomoBridgeIfIdle(key, bridge)
+	})
 }
 
 func (m *ClashManager) EnsureNodeBridge(proxyConfig string, proxies []config.BrowserProxy, proxyId string) (string, error) {
@@ -46,55 +79,53 @@ func (m *ClashManager) EnsureNodeBridgeContext(ctx context.Context, proxyConfig 
 	return proxyURL, err
 }
 
-func (m *ClashManager) AcquireNodeBridge(proxyConfig string, proxies []config.BrowserProxy, proxyId string) (string, string, error) {
+func (m *ClashManager) AcquireNodeBridge(proxyConfig string, proxies []config.BrowserProxy, proxyId string) (string, *MihomoNodeBridge, error) {
 	return m.ensureNodeBridgeContext(context.Background(), proxyConfig, proxies, proxyId, true)
 }
 
-func (m *ClashManager) ReleaseNodeBridge(key string) {
-	key = strings.TrimSpace(key)
-	if key == "" || m == nil {
+// ReleaseNodeBridge releases only the acquired process. A restarted node reuses the same key.
+func (m *ClashManager) ReleaseNodeBridge(bridge *MihomoNodeBridge) {
+	if m == nil || bridge == nil {
 		return
 	}
-
-	var bridgeToStop *MihomoNodeBridge
 	m.mu.Lock()
-	bridge := m.NodeBridges[key]
-	if bridge != nil {
-		if bridge.RefCount > 0 {
-			bridge.RefCount--
-		}
-		bridge.LastUsedAt = time.Now()
-		if bridge.RefCount <= 0 {
-			bridge.Running = false
-			delete(m.NodeBridges, key)
-			bridgeToStop = bridge
-		}
+	if m.NodeBridges[bridge.NodeKey] != bridge || bridge.RefCount <= 0 {
+		m.mu.Unlock()
+		return
 	}
+	bridge.RefCount--
+	bridge.LastUsedAt = time.Now()
+	if bridge.RefCount > 0 {
+		m.mu.Unlock()
+		return
+	}
+	bridge.markStoppedLocked()
+	delete(m.NodeBridges, bridge.NodeKey)
 	m.mu.Unlock()
 
-	if bridgeToStop != nil && bridgeToStop.Cmd != nil && bridgeToStop.Cmd.Process != nil {
-		_ = bridgeToStop.Cmd.Process.Kill()
+	if bridge.Cmd != nil && bridge.Cmd.Process != nil {
+		_ = bridge.Cmd.Process.Kill()
 	}
 }
 
-func (m *ClashManager) ensureNodeBridge(proxyConfig string, proxies []config.BrowserProxy, proxyId string, pin bool) (string, string, error) {
+func (m *ClashManager) ensureNodeBridge(proxyConfig string, proxies []config.BrowserProxy, proxyId string, pin bool) (string, *MihomoNodeBridge, error) {
 	return m.ensureNodeBridgeContext(context.Background(), proxyConfig, proxies, proxyId, pin)
 }
 
-func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig string, proxies []config.BrowserProxy, proxyId string, pin bool) (string, string, error) {
+func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig string, proxies []config.BrowserProxy, proxyId string, pin bool) (string, *MihomoNodeBridge, error) {
 	log := logger.New("Mihomo")
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	src := strings.TrimSpace(resolveProxyConfig(proxyConfig, proxies, proxyId))
 	if src == "" {
-		return "", "", fmt.Errorf("未找到代理节点")
+		return "", nil, fmt.Errorf("未找到代理节点")
 	}
 	if strings.EqualFold(src, "direct://") {
-		return "direct://", "", nil
+		return "direct://", nil, nil
 	}
 
 	// 订阅 DNS 必须参与桥接键与配置：节点域名解析结果不同会直接导致握手失败
@@ -104,34 +135,34 @@ func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig 
 	defer unlock()
 
 	if proxyURL, reused, err := m.tryReuseMihomoNodeBridgeContext(ctx, key, pin); err != nil {
-		return "", "", err
-	} else if reused {
+		return "", nil, err
+	} else if reused != nil {
 		log.Info("复用 mihomo 桥接", logger.F("engine", "mihomo"), logger.F("key", key[:8]), logger.F("proxy_url", proxyURL))
-		return proxyURL, key, nil
+		return proxyURL, reused, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 
 	binaryPath, err := m.resolveMihomoBinary()
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	node, err := buildMihomoNode(src)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	port, err := nextAvailablePort()
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	controllerPort, err := nextAvailablePort()
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 	cfgPath, err := m.buildMihomoNodeConfig(key, node, port, controllerPort, dnsServers)
 	if err != nil {
-		return "", "", err
+		return "", nil, err
 	}
 
 	cmd := exec.Command(binaryPath, "-f", cfgPath, "-d", filepath.Dir(cfgPath))
@@ -146,7 +177,7 @@ func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig 
 		if stderrFile != nil {
 			stderrFile.Close()
 		}
-		return "", "", fmt.Errorf("mihomo 启动失败: %w", err)
+		return "", nil, fmt.Errorf("mihomo 启动失败: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		_ = cmd.Process.Kill()
@@ -154,9 +185,9 @@ func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig 
 		if stderrFile != nil {
 			stderrFile.Close()
 		}
-		return "", "", err
+		return "", nil, err
 	}
-	bridge := &MihomoNodeBridge{NodeKey: key, Port: port, ControllerPort: controllerPort, Cmd: cmd, Pid: cmd.Process.Pid, ConfigPath: cfgPath, Running: true, LastUsedAt: time.Now(), ExitDone: make(chan struct{})}
+	bridge := &MihomoNodeBridge{NodeKey: key, Port: port, ControllerPort: controllerPort, Cmd: cmd, Pid: cmd.Process.Pid, ConfigPath: cfgPath, Running: true, ExitDone: make(chan struct{})}
 	if pin {
 		bridge.RefCount = 1
 	}
@@ -166,21 +197,21 @@ func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig 
 			stderrFile.Close()
 		}
 		_ = cmd.Process.Kill()
-		return "", "", fmt.Errorf("mihomo mixed-port 未就绪: %w", err)
+		return "", nil, fmt.Errorf("mihomo mixed-port 未就绪: %w", err)
 	}
 	if err := waitTCPPortReadyContext(ctx, "127.0.0.1", controllerPort, 10*time.Second); err != nil {
 		if stderrFile != nil {
 			stderrFile.Close()
 		}
 		_ = cmd.Process.Kill()
-		return "", "", fmt.Errorf("mihomo 控制端口未就绪: %w", err)
+		return "", nil, fmt.Errorf("mihomo 控制端口未就绪: %w", err)
 	}
 	if err := ctx.Err(); err != nil {
 		m.discardMihomoNodeBridge(key, bridge)
 		if stderrFile != nil {
 			stderrFile.Close()
 		}
-		return "", "", err
+		return "", nil, err
 	}
 	if stderrFile != nil {
 		stderrFile.Close()
@@ -188,65 +219,63 @@ func (m *ClashManager) ensureNodeBridgeContext(ctx context.Context, proxyConfig 
 	m.registerMihomoNodeBridge(key, bridge)
 	if err := ctx.Err(); err != nil {
 		m.discardMihomoNodeBridge(key, bridge)
-		return "", "", err
+		return "", nil, err
 	}
 	log.Info("mihomo 内核进程已启动", logger.F("engine", "mihomo"), logger.F("key", key[:8]), logger.F("pid", bridge.Pid), logger.F("port", port))
-	return fmt.Sprintf("http://127.0.0.1:%d", port), key, nil
+	return fmt.Sprintf("http://127.0.0.1:%d", port), bridge, nil
 }
 
 func (m *ClashManager) tryReuseMihomoNodeBridge(key string, pin bool) (string, bool) {
 	proxyURL, reused, _ := m.tryReuseMihomoNodeBridgeContext(context.Background(), key, pin)
-	return proxyURL, reused
+	return proxyURL, reused != nil
 }
 
-func (m *ClashManager) tryReuseMihomoNodeBridgeContext(ctx context.Context, key string, pin bool) (string, bool, error) {
+func (m *ClashManager) tryReuseMihomoNodeBridgeContext(ctx context.Context, key string, pin bool) (string, *MihomoNodeBridge, error) {
 	if m == nil {
-		return "", false, nil
+		return "", nil, nil
 	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	m.mu.Lock()
 	if m.NodeBridges == nil {
 		m.NodeBridges = map[string]*MihomoNodeBridge{}
 	}
 	bridge := m.NodeBridges[key]
-	if bridge == nil || !bridge.Running || bridge.Cmd == nil || bridge.Cmd.Process == nil || bridge.Cmd.ProcessState != nil {
+	// 由 watchMihomoNodeBridge 在锁内更新 Running，避免与 Cmd.Wait 并发读写 ProcessState。
+	if bridge == nil || !bridge.Running || bridge.Cmd == nil || bridge.Cmd.Process == nil {
+		if bridge != nil {
+			bridge.markStoppedLocked()
+		}
 		delete(m.NodeBridges, key)
 		m.mu.Unlock()
-		return "", false, nil
+		return "", nil, nil
 	}
 	m.mu.Unlock()
 	if err := waitTCPPortReadyContext(ctx, "127.0.0.1", bridge.Port, 800*time.Millisecond); err != nil {
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			return "", false, ctxErr
+			return "", nil, ctxErr
 		}
-		_ = bridge.Cmd.Process.Kill()
-		m.mu.Lock()
-		if m.NodeBridges[key] == bridge {
-			bridge.Running = false
-			delete(m.NodeBridges, key)
-		}
-		m.mu.Unlock()
-		return "", false, nil
+		m.discardMihomoNodeBridge(key, bridge)
+		return "", nil, nil
 	}
 	if err := ctx.Err(); err != nil {
-		return "", false, err
+		return "", nil, err
 	}
 	m.mu.Lock()
 	if m.NodeBridges[key] != bridge || !bridge.Running {
 		m.mu.Unlock()
-		return "", false, nil
+		return "", nil, nil
 	}
 	if pin {
 		bridge.RefCount++
 	}
-	bridge.LastUsedAt = time.Now()
+	m.touchMihomoNodeBridgeLocked(key, bridge)
 	m.mu.Unlock()
-	return fmt.Sprintf("http://127.0.0.1:%d", bridge.Port), true, nil
+	return fmt.Sprintf("http://127.0.0.1:%d", bridge.Port), bridge, nil
 }
 
 func (m *ClashManager) discardMihomoNodeBridge(key string, bridge *MihomoNodeBridge) {
@@ -254,7 +283,7 @@ func (m *ClashManager) discardMihomoNodeBridge(key string, bridge *MihomoNodeBri
 		return
 	}
 	m.mu.Lock()
-	bridge.Running = false
+	bridge.markStoppedLocked()
 	if current, ok := m.NodeBridges[key]; ok && current == bridge {
 		delete(m.NodeBridges, key)
 	}
@@ -275,15 +304,15 @@ func (m *ClashManager) TestNodeDelay(proxyId string, proxies []config.BrowserPro
 	if m == nil {
 		return TestResult{ProxyId: proxyId, Ok: false, Engine: "mihomo", Error: "mihomo 管理器未初始化"}
 	}
-	if _, err := m.EnsureNodeBridge(src, proxies, proxyId); err != nil {
+	_, bridge, err := m.AcquireNodeBridge(src, proxies, proxyId)
+	if err != nil {
 		return TestResult{ProxyId: proxyId, Ok: false, Engine: "mihomo", Error: err.Error()}
 	}
-	dnsServers := BridgeDNSServers(m.Config, src, proxies, proxyId)
-	key := ComputeBridgeKey(src, dnsServers, ProxyKernelMihomo)
+	defer m.ReleaseNodeBridge(bridge)
 	m.mu.Lock()
-	bridge := m.NodeBridges[key]
+	ready := bridge != nil && m.NodeBridges[bridge.NodeKey] == bridge && bridge.Running && bridge.ControllerPort > 0
 	m.mu.Unlock()
-	if bridge == nil || !bridge.Running || bridge.ControllerPort <= 0 {
+	if !ready {
 		return TestResult{ProxyId: proxyId, Ok: false, Engine: "mihomo", Error: "mihomo 控制端口未就绪"}
 	}
 	timeout := 10 * time.Second
@@ -337,11 +366,14 @@ func (m *ClashManager) registerMihomoNodeBridge(key string, bridge *MihomoNodeBr
 	if m.NodeBridges == nil {
 		m.NodeBridges = map[string]*MihomoNodeBridge{}
 	}
-	if old := m.NodeBridges[key]; old != nil && old.Cmd != nil && old.Cmd.Process != nil {
-		old.Running = false
-		_ = old.Cmd.Process.Kill()
+	if old := m.NodeBridges[key]; old != nil && old != bridge {
+		old.markStoppedLocked()
+		if old.Cmd != nil && old.Cmd.Process != nil {
+			_ = old.Cmd.Process.Kill()
+		}
 	}
 	m.NodeBridges[key] = bridge
+	m.touchMihomoNodeBridgeLocked(key, bridge)
 }
 
 func (m *ClashManager) watchMihomoNodeBridge(bridge *MihomoNodeBridge) {
@@ -352,7 +384,7 @@ func (m *ClashManager) watchMihomoNodeBridge(bridge *MihomoNodeBridge) {
 		err := bridge.Cmd.Wait()
 		m.mu.Lock()
 		unexpected := bridge.Running && m.NodeBridges[bridge.NodeKey] == bridge
-		bridge.Running = false
+		bridge.markStoppedLocked()
 		bridge.ExitErr = err
 		if current := m.NodeBridges[bridge.NodeKey]; current == bridge {
 			delete(m.NodeBridges, bridge.NodeKey)

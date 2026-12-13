@@ -23,6 +23,7 @@ type profileProxyBridgeRef struct {
 	Key           string
 	ProxyID       string
 	ConnectorType string
+	mihomoBridge  *proxy.MihomoNodeBridge
 }
 
 func (ref profileProxyBridgeRef) valid() bool {
@@ -93,7 +94,7 @@ func (a *App) releaseProxyBridgeRef(ref profileProxyBridgeRef) {
 		}
 	case profileProxyBridgeEngineMihomo:
 		if a.clashMgr != nil {
-			a.clashMgr.ReleaseNodeBridge(ref.Key)
+			a.clashMgr.ReleaseNodeBridge(ref.mihomoBridge)
 		}
 	case profileProxyBridgeEngineMieru:
 		if a.mieruMgr != nil {

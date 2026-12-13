@@ -45,20 +45,34 @@ export function useOpenAntRecords(enabled: boolean): ReadonlySet<number> {
     setOpen(EMPTY);
     if (!enabled) return;
     let active = true;
-    let requestId = 0;
+    let running = false;
+    let pending = false;
+    let previous = EMPTY;
     let timer: number | undefined;
     const refresh = async () => {
-      const id = ++requestId;
       window.clearTimeout(timer);
-      if (document.hidden) return;
-      try {
-        const ids = await desktop().KeyDesktopRunning();
-        if (active && requestId === id) setOpen(new Set(ids));
-      } catch {
-        if (active && requestId === id) setOpen(EMPTY);
-      } finally {
-        if (active && requestId === id) timer = window.setTimeout(refresh, 3000);
+      if (!active || document.hidden) return;
+      // Each batch completion fires an event. Share one native scan and catch up once.
+      if (running) {
+        pending = true;
+        return;
       }
+      running = true;
+      pending = false;
+      let ids: number[];
+      try {
+        ids = await desktop().KeyDesktopRunning();
+      } catch {
+        ids = [];
+      }
+      running = false;
+      if (!active || document.hidden) return;
+      if (pending) return void refresh();
+      if (ids.length !== previous.size || ids.some((id) => !previous.has(id))) {
+        previous = ids.length ? new Set(ids) : EMPTY;
+        setOpen(previous);
+      }
+      timer = window.setTimeout(refresh, 3000);
     };
     void refresh();
     window.addEventListener("key:instance-opened", refresh);

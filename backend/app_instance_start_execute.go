@@ -9,6 +9,19 @@ import (
 	"strings"
 )
 
+func (a *App) monitorStartedBrowserProcess(monitor *browserProcessMonitor, memoryLimitMB int) (func(), error) {
+	cleanup, err := applyBrowserProcessMemoryLimit(monitor.cmd, memoryLimitMB)
+	// Every successful cmd.Start needs one Wait, even if attaching the job fails.
+	// The monitor also drains stderr while the process is being stopped.
+	monitor.Start()
+	if err != nil {
+		if stopErr := a.stopProcessCmd(monitor.cmd); stopErr != nil {
+			return nil, fmt.Errorf("%w。停止浏览器失败：%v", err, stopErr)
+		}
+	}
+	return cleanup, err
+}
+
 // startBrowserProfileWithPlan runs with browserMgr.Mutex held by
 // startBrowserInstanceWithInput, including updates to runtime warnings.
 func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browserStartPlan) (*BrowserProfile, error) {
@@ -16,6 +29,21 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 	profile := plan.profile
 	if input.desktopOpen != nil && input.desktopOpen.batch.Err() != nil {
 		return profile, errDesktopBatchStopped
+	}
+	memoryLimitFailure := func(err error) (*BrowserProfile, error) {
+		startErr := fmt.Errorf("实例启动失败：无法应用实例内存限制 %d MB。原因：%v。", profile.MemoryLimitMB, err)
+		log.Error("浏览器进程内存限制应用失败",
+			logger.F("profile_id", input.ProfileID),
+			logger.F("chrome", plan.chromeBinaryPath),
+			logger.F("memory_limit_mb", profile.MemoryLimitMB),
+			logger.F("error", err.Error()),
+			logger.F("reason", startErr.Error()),
+		)
+		profile.LastError = startErr.Error()
+		return profile, startErr
+	}
+	if err := validateBrowserProcessMemoryLimit(profile.MemoryLimitMB); err != nil {
+		return memoryLimitFailure(err)
 	}
 	a.clearDeferredStartTargets(input.ProfileID)
 	a.markProfileLastLaunchArgsLocked(profile, plan.args)
@@ -48,26 +76,15 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 		profile.LastError = startErr.Error()
 		return profile, startErr
 	}
-	memoryLimitCleanup, err := applyBrowserProcessMemoryLimit(cmd, profile.MemoryLimitMB)
+	memoryLimitCleanup, err := a.monitorStartedBrowserProcess(monitor, profile.MemoryLimitMB)
 	if err != nil {
-		_ = a.stopProcessCmd(cmd)
-		startErr := fmt.Errorf("实例启动失败：无法应用实例内存限制 %d MB。原因：%v。", profile.MemoryLimitMB, err)
-		log.Error("浏览器进程内存限制应用失败",
-			logger.F("profile_id", input.ProfileID),
-			logger.F("chrome", plan.chromeBinaryPath),
-			logger.F("memory_limit_mb", profile.MemoryLimitMB),
-			logger.F("error", err.Error()),
-			logger.F("reason", startErr.Error()),
-		)
-		profile.LastError = startErr.Error()
-		return profile, startErr
+		return memoryLimitFailure(err)
 	}
 	defer func() {
 		if memoryLimitCleanup != nil {
 			memoryLimitCleanup()
 		}
 	}()
-	monitor.Start()
 
 	var lastStartErr error
 	// Desktop opens use the existing monitored attachment path immediately.

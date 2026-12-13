@@ -2,6 +2,7 @@ package proxy
 
 import (
 	"strings"
+	"time"
 
 	"ant-chrome/backend/internal/logger"
 )
@@ -57,21 +58,28 @@ func (m *ClashManager) ReclaimBridgeIfIdle(key string) {
 	if m == nil || key == "" {
 		return
 	}
+	m.reclaimMihomoBridgeIfIdle(key, nil)
+}
+
+// 结束探测时立即回收。预热计时器可能在续期或更换进程后才获得锁，须额外核对进程和空闲时间。
+func (m *ClashManager) reclaimMihomoBridgeIfIdle(key string, expected *MihomoNodeBridge) {
 	m.mu.Lock()
-	bridge, ok := m.NodeBridges[key]
-	if !ok || bridge == nil || !bridge.Running || bridge.RefCount > 0 {
+	bridge := m.NodeBridges[key]
+	if bridge == nil || !bridge.Running || bridge.RefCount > 0 ||
+		(expected != nil && (bridge != expected || time.Since(bridge.LastUsedAt) < mihomoBridgeIdleTTL)) {
 		m.mu.Unlock()
 		return
 	}
+	bridge.markStoppedLocked()
 	delete(m.NodeBridges, key)
+	m.mu.Unlock()
 	if bridge.Cmd != nil && bridge.Cmd.Process != nil {
 		_ = bridge.Cmd.Process.Kill()
 	}
-	m.mu.Unlock()
 
 	logKey := key
 	if len(logKey) > 8 {
 		logKey = logKey[:8]
 	}
-	logger.New("Mihomo").Info("探测结束，回收空闲桥接进程", logger.F("key", logKey), logger.F("pid", bridge.Pid))
+	logger.New("Mihomo").Info("回收空闲桥接进程", logger.F("key", logKey), logger.F("pid", bridge.Pid))
 }
