@@ -12,6 +12,7 @@ import { keyReminderDate, KEY_REMINDER_DAYS, API_PROFIT_ROLE, API_SETTLED_ROLE, 
 import { RecordPanel } from "./components/RecordPanel";
 import { AntBrowser, type AntBrowserHandle } from "./components/AntBrowser";
 import { BatchLocalInstances, type LocalBatch } from "./components/BatchLocalInstances";
+import { QuickPick } from "./components/QuickPick";
 import { useOpenAntRecords, type AntIntent } from "./antRuntime";
 import { isPluginEmail } from "./components/GPTPluginGrants";
 import { RecordSortButton, RecordTable, type TableColumn } from "./components/RecordTable";
@@ -28,7 +29,6 @@ type GroupSel = number | "all" | "deleted";
 
 const PAGE = 50;
 const MAX_PAGE = 200;
-const QUICK_PICK_COUNT = 20;
 
 const RECORD_FLAGS = {
   logged_in: { label: "已登录", testId: "record-logged-in", save: api.setRecordLoggedIn },
@@ -416,7 +416,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     api.fields().then((fs) => { setFields(fs); setFieldsLoaded(true); }).catch((e) => setError(errMsg(e)));
   }, [rev.fields]);
 
-  const fetchPage = async (offset: number) => {
+  const fetchPage = async (offset: number, pickCount?: number) => {
     const id = ++listReq.current;
     if (offset > 0) loadedTarget.current = Math.max(loadedTarget.current, offset + PAGE);
     setLoading(true);
@@ -430,7 +430,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
         sort: querySort,
         order: queryOrder,
       };
-      const wanted = offset === 0 ? loadedTarget.current : PAGE;
+      const wanted = offset === 0 ? Math.max(loadedTarget.current, pickCount ?? 0) : PAGE;
       const r = await api.records({ ...params, offset, limit: Math.min(MAX_PAGE, wanted) });
       // Refresh every loaded page; the server caps each response at 200 records.
       while (offset === 0 && r.items.length < Math.min(wanted, r.total)) {
@@ -441,6 +441,10 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
         r.items.push(...next.items);
       }
       if (id !== listReq.current) return;
+      if (pickCount !== undefined) {
+        loadedTarget.current = Math.max(loadedTarget.current, r.items.length);
+        setPicked(new Set(r.items.slice(0, pickCount).map((record) => record.id)));
+      }
       setTotal(r.total);
       setItems(offset === 0 ? r.items : (prev) => [...prev, ...r.items]);
       setError("");
@@ -598,6 +602,14 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
 
   // Clear the shared bulk selection whenever the list's query changes.
   const [picked, setPicked] = useState<Set<number>>(new Set());
+  const pickFirst = (count: number) => {
+    const target = Math.min(count, total);
+    if (target > items.length) {
+      void fetchPage(0, target);
+    } else {
+      setPicked(new Set(items.slice(0, target).map((record) => record.id)));
+    }
+  };
   const [moveTo, setMoveTo] = useState("");
   const [usingMailboxes, setUsingMailboxes] = useState(false);
   const pickedRecords = items.filter((record) => picked.has(record.id));
@@ -891,10 +903,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                 <button class="primary" data-testid="new-record" disabled={groups.length === 0 || !fieldsLoaded} onClick={() => setOpen(null)}>
                   新建记录
                 </button>
-                <button type="button" data-testid="pick-first-records" disabled={!items.length || loading || q !== qDebounced}
-                  onClick={() => setPicked(new Set(items.slice(0, QUICK_PICK_COUNT).map((record) => record.id)))}>
-                  选中前 {QUICK_PICK_COUNT} 条
-                </button>
+                <QuickPick userId={me.id} disabled={!items.length || loading || q !== qDebounced} onPick={pickFirst} />
                 {selectedGroup && <button ref={importButton} type="button" data-testid="open-batch-import"
                   disabled={!fieldsLoaded} onClick={() => setBatchImport(selectedGroup)}>批量导入</button>}
                 {sel !== "all" && pickedIds.length === 0 && <button type="button" data-testid="group-outlook-mailboxes"

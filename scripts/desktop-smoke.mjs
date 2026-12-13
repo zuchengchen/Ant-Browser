@@ -185,6 +185,61 @@ async function init() {
   assert.equal((await send('KeyDesktopStatus')).initializing,false)
   assert.equal(report.calls.filter(c=>c.path==='POST /api/login').length,1)
 }
+async function verifyQuickPick() {
+  const count=id('pick-first-count')
+  const pick=id('pick-first-records')
+  const selected=()=>id('pick-row').evaluateAll(rows=>rows.map(row=>row.checked))
+  assert.equal(await count.inputValue(),'10')
+  await show(btn('选中前 10 条'))
+  // The default exceeds the six records currently loaded.
+  await pick.click()
+  await showing(id('bulk-bar'),'已选 6 条')
+  assert.deepEqual(await selected(),Array(6).fill(true))
+  for(const value of ['', '0', '-1', '1.5']) {
+    await count.fill(value)
+    assert.ok(await pick.isDisabled())
+  }
+  await count.fill('3')
+  await show(btn('选中前 3 条'))
+  assert.deepEqual(await selected(),Array(6).fill(true))
+  await pick.click()
+  await showing(id('bulk-bar'),'已选 3 条')
+  assert.deepEqual(await selected(),[true,true,true,false,false,false])
+  await shot('quick-pick')
+  await btn('取消选择').click()
+  await hide(id('bulk-bar'))
+  assert.deepEqual(await selected(),Array(6).fill(false))
+  // Changing the preference alone must persist without running a bulk action.
+  await count.fill('4')
+  await page.locator('nav a[href="/notifications"]').click()
+  await show(page.getByRole('heading',{name:'通知中心'}))
+  await page.locator('nav a[href="/key"]').click()
+  await show(id('record-row').nth(5))
+  assert.equal(await count.inputValue(),'4')
+  assert.deepEqual(await selected(),Array(6).fill(false))
+}
+async function verifyPagedQuickPick() {
+  // Exercise both the 50-row first page and the 200-row API boundary.
+  const records=JSON.parse((await send('KeyDesktopRequest',['GET','/api/records',''])).body).items
+  const text=Array.from({length:210},(_,i)=>`picktest${String(i).padStart(3,'0')}@example.test----synthetic-password----JBSWY3DPEHPK3PXP`).join('\n')
+  const reply=await send('KeyDesktopRequest',['POST','/api/records/import',JSON.stringify({group_id:records[0].group_id,text})])
+  assert.equal(reply.status,201)
+  await showing(id('record-total'),'共 216 条')
+  await showing(id('sync-status'),'已同步')
+  await id('search').fill('picktest')
+  await showing(id('record-total'),'共 210 条')
+  await id('sort-username').click()
+  await show(page.locator('[data-testid="record-row"][data-username="picktest000@example.test"]'))
+  assert.equal(await id('record-row').count(),50)
+  await id('pick-first-count').fill('205')
+  await id('pick-first-count').press('Enter')
+  await showing(id('bulk-bar'),'已选 205 条')
+  const chosen=await id('record-row').evaluateAll(rows=>rows.filter(row=>row.querySelector('[data-testid="pick-row"]').checked).map(row=>row.dataset.username))
+  assert.deepEqual(chosen,Array.from({length:205},(_,i)=>`picktest${String(i).padStart(3,'0')}@example.test`))
+  await id('search').fill('')
+  await showing(id('record-total'),'共 216 条')
+  await hide(id('bulk-bar'))
+}
 const picks=[0,2,3,4,5]
 let ids,names
 async function batch(stop=false) {
@@ -250,7 +305,8 @@ const exit = async value=>{
 }
 try {
   await step('首次拉取等待期间登录已完成，可切换 Ant 页面，返回后自动显示同步结果',init)
-  await step('已选账号仅保留批量打开实例入口',async()=>{
+  await step('默认选前 10 条，可修改并记住条数，已选账号仅保留批量打开实例入口',async()=>{
+    await verifyQuickPick()
     const records=JSON.parse((await send('KeyDesktopRequest',['GET','/api/records',''])).body).items
     const rows=await id('record-row').evaluateAll(xs=>xs.map(x=>x.dataset.username))
     assert.equal(rows.length,6)
@@ -273,6 +329,7 @@ try {
     await batch(true)
     assert.equal(await page.evaluate(()=>window.smoke.opens),7)
   })
+  await verifyPagedQuickPick()
   await step('设置本地密码、锁定、解锁，以及暂停和恢复同步',async()=>{
     await id('sync-status').click()
     await btn('本地安全').click()

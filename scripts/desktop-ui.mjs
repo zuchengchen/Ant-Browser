@@ -324,6 +324,7 @@ check('搜索命中与清空，使用键盘调整列宽和打开账号', async (
   await id('search').fill('absent-' + tag)
   await textIncludes(id('record-total'), '共 0 条')
   await hidden(row())
+  assert.ok(await id('pick-first-records').isDisabled())
   await id('search').fill(account)
   await visible(row())
   assert.equal(await id('record-row').count(), 1)
@@ -348,6 +349,10 @@ for (const [width, height] of [[1200, 700], [1750, 1000], [1366, 768]]) {
     await shot('detail')
     await click('panel-close')
     await hidden(id('record-panel'))
+    for (const key of ['pick-first-count', 'pick-first-records']) {
+      const box = await id(key).boundingBox()
+      assert.ok(box && box.width > 0 && box.x >= 0 && box.x + box.width <= width + 1, key + ' 水平越界')
+    }
     await shot('list')
     await row().getByTestId('pick-row').check()
     for (const key of ['bulk-ant-open', 'bulk-outlook-mailboxes', 'bulk-group']) await visible(id(key))

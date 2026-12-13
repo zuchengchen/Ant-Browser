@@ -74,6 +74,18 @@
 .key-desktop .list { flex: 1; overflow-y: auto; min-width: 0; }
 .key-desktop .list-head { display: flex; gap: 8px; align-items: center; padding: 10px 14px; position: sticky; top: 0; background: var(--bg); z-index: 1; flex-wrap: wrap; }
 .key-desktop .list-head select { width: auto; }
+.key-desktop .quick-pick { display: inline-flex; align-items: stretch; }
+.key-desktop .quick-pick button { border-radius: 6px 0 0 6px; padding-right: 9px; }
+.key-desktop .quick-pick label {
+  display: inline-flex; align-items: center; gap: 4px; padding-right: 9px; margin: 0;
+  font-size: inherit; border: 1px solid var(--border); border-left: 0; border-radius: 0 6px 6px 0; background: var(--panel);
+}
+.key-desktop .quick-pick input {
+  width: 4.5em; padding: 4px 2px 4px 6px; border: 0; border-radius: 0;
+  color: var(--text); text-align: center; font-variant-numeric: tabular-nums;
+}
+.key-desktop .quick-pick input:focus { outline: 2px solid var(--primary); outline-offset: -2px; }
+.key-desktop .quick-pick input[aria-invalid="true"] { outline: 2px solid var(--danger); outline-offset: -2px; }
 .key-desktop .table-wrap { display: flex; overflow-x: auto; }
 .key-desktop .table-wrap::after { content: ""; flex: 0 0 56px; }
 .key-desktop .pick input { width: auto; margin: 0; cursor: pointer; }
