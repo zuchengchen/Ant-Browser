@@ -239,6 +239,7 @@ export function SettingsPage() {
       if (siteChanged) {
         try {
           const result = await saveKeyPouchSettings(siteUrlDraft.trim())
+          window.dispatchEvent(new Event('key:site-saved'))
           setKeyPouch(result)
           setSiteUrlDraft(result.siteUrl)
           setSiteError('')

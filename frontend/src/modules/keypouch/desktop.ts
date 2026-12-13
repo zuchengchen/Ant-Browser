@@ -2,6 +2,8 @@ export interface DesktopStatus {
   state: "signed_out" | "locked" | "auth" | "online" | "offline" | "paused" | "recovery" | "syncing" | "error";
   pending: number;
   downloads?: number;
+  initializing: boolean;
+  imported: number;
   conflicts: number;
   last: string;
   error: string;
@@ -9,6 +11,14 @@ export interface DesktopStatus {
   passwordSet: boolean;
   minutes: number;
   username: string;
+}
+
+export function syncError(status: DesktopStatus) {
+  if (!status.initializing || (status.state !== "offline" && status.state !== "error")) return status.error;
+  const reason = status.error || (status.state === "offline"
+    ? "无法连接 KeyPouch，请检查网络。"
+    : "同步失败，请检查本机存储和站点连接。");
+  return reason + " 系统会自动重试。";
 }
 
 interface KeyBridge {

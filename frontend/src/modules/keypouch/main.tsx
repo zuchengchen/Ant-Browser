@@ -7,6 +7,7 @@ import { Fragment, render, type ComponentChildren, type JSX } from "preact";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "preact/hooks";
 import { api, ApiError, errMsg, fmtTime, setCsrf, setUnauthorizedHandler, type BusinessSettings, type ChangeEvent, type DraftSummary, type Field, type Group, type OutlookMailboxBatchTarget, type ProfitStats, type RecordItem, type User } from "./api";
 import { AccountPage, BusinessPage, ExportDialog, FieldsPage, ForcePasswordChange, GroupsPage, Login, StatusPage, UsersPage } from "./components/pages";
+import { InitialSync } from "./components/InitialSync";
 import { keyReminderDate, KEY_REMINDER_DAYS, API_PROFIT_ROLE, API_SETTLED_ROLE, BUYER_ROLE, compareGroupNames, DELETED_GROUP, displayUsername, EXPIRY_DATE_ROLE, fieldValueClass, fmtProfit, fmtShares, fmtValue, isBillingRole, isSensitiveField, isSold, loginStatusLabel, PURCHASE_DATE_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, SALE_DATE_ROLE, SALE_ROLE, SETTLED_ROLE, splitTotals, SUBSCRIPTION_ROLE } from "./biz";
 import { RecordPanel } from "./components/RecordPanel";
 import { AntBrowser, type AntBrowserHandle } from "./components/AntBrowser";
@@ -105,13 +106,13 @@ function SyncStatus({ status }: { status: DesktopStatus | null }) {
   const pending = status?.pending ?? 0;
   const conflicts = status?.conflicts ?? 0;
   const downloads = status?.downloads ?? 0;
-  const synced = state === "online" && !pending && !conflicts && !downloads && status?.last;
+  const synced = state === "online" && !status?.initializing && !pending && !conflicts && !downloads && status?.last;
   return (
     <button type="button" class="sync-state" data-testid="sync-status" data-state={conflicts ? "conflict" : state}
       onClick={() => openSyncCenter()} title={status?.last ? "最近同步 " + fmtTime(status.last, true) + " · 查看同步中心" : "查看同步中心"}>
       {synced ? "已同步" : state ? statusLabels[state] : "正在连接"}
       {pending > 0 && " · 待上传 " + pending}
-      {downloads > 0 && " · 待下载 " + downloads}
+      {!status?.initializing && downloads > 0 && " · 本批变更 " + downloads}
       {conflicts > 0 && " · 冲突 " + conflicts}
     </button>
   );
@@ -131,51 +132,85 @@ function KeyNavigation({ children }: { children: ComponentChildren }) {
   return null;
 }
 
+function vaultOpen(status: DesktopStatus) {
+  return !["locked", "auth", "signed_out"].includes(status.state);
+}
+
 function App({ navigate }: { navigate: Navigate }) {
   const [me, setMe] = useState<User | null>(null);
   const [antEnabled, setAntEnabled] = useState(false);
-  const [checked, setChecked] = useState(false);
   const [status, setStatus] = useState<DesktopStatus | null>(null);
   const [startupError, setStartupError] = useState("");
   const current = useRef<DesktopStatus | null>(null);
-  const logout = useCallback(() => {
+  const mounted = useRef(false);
+  const signedOut = useRef(false);
+  const clearSession = useCallback(() => {
     setMe(null);
     setCsrf("");
     clearTotpKeys();
   }, []);
+  const logout = useCallback(() => {
+    // The logout reply can beat the signed_out event. Invalidate the open
+    // snapshot before clearing me so it cannot start a session restore.
+    signedOut.current = true;
+    const prev = current.current;
+    if (prev && vaultOpen(prev)) {
+      current.current = {
+        ...prev, state: "signed_out", username: "", initializing: false, imported: 0,
+        error: "", last: "", pending: 0, downloads: 0, conflicts: 0,
+      };
+      setStatus(current.current);
+    }
+    clearSession();
+  }, [clearSession]);
   const login = (s: Session) => {
+    signedOut.current = false;
+    setStartupError("");
     setCsrf(s.csrf, s.user.id);
     setAntEnabled(s.ant_enabled);
     setMe(s.user);
   };
   const updateStatus = (next: DesktopStatus) => {
     const prev = current.current;
-    if (prev && ((prev.state !== next.state && ["auth", "locked", "signed_out"].includes(next.state))
-      || prev.site !== next.site || (prev.username && next.username && prev.username !== next.username))) {
-      logout();
+    const switched = prev && (prev.site !== next.site || (prev.username && next.username && prev.username !== next.username));
+    // A queued pre-logout progress event cannot establish a new session.
+    if (!switched && signedOut.current && vaultOpen(next)) return;
+    if (switched || prev && ((vaultOpen(prev) && !vaultOpen(next)) || (next.state === "auth" && prev.state !== "auth"))) {
+      signedOut.current = !switched;
+      clearSession();
     }
     current.current = next;
     setOrigin(next.site);
     setStatus(next);
   };
+  const refreshStatus = async () => {
+    const previous = current.current;
+    const next = await desktop().KeyDesktopStatus();
+    if (!mounted.current) return null;
+    // A status event delivered during this call supersedes its snapshot.
+    if (current.current === previous) updateStatus(next);
+    return current.current;
+  };
+  const checkStatus = (unlock = false) => {
+    void refreshStatus().then((next) => {
+      if (unlock && next?.state === "locked") openSyncCenter();
+    }).catch((err) => { if (mounted.current) setStartupError(errMsg(err)); });
+  };
+  const reload = () => {
+    setStartupError("");
+    setMe(null);
+    setStatus(null);
+    checkStatus(true);
+  };
 
   useEffect(() => {
-    let active = true;
+    mounted.current = true;
     setUnauthorizedHandler(logout);
     const off = listen<DesktopStatus>("key:status", updateStatus);
     const offLock = listen("key:locking", () => { void preserveKeyEditor(); });
-    void (async () => {
-      const status = await desktop().KeyDesktopStatus();
-      if (!active) return;
-      if (!current.current) updateStatus(status);
-      if (["locked", "auth", "signed_out"].includes(current.current?.state ?? "")) return;
-      const s = await api.session();
-      if (active) login(s);
-    })().catch((e) => {
-      if (active && !(e instanceof ApiError && e.status === 401)) setStartupError(errMsg(e));
-    }).finally(() => { if (active) setChecked(true); });
+    checkStatus();
     return () => {
-      active = false;
+      mounted.current = false;
       off?.();
       offLock?.();
       setUnauthorizedHandler(() => {});
@@ -184,7 +219,22 @@ function App({ navigate }: { navigate: Navigate }) {
     };
   }, []);
 
-  if (me && checked && !me.must_change_password && status?.state !== "locked") {
+  // A previous page can finish signing in after this one has mounted. Restore
+  // its session on the transition to an open vault, not on every sync page.
+  const open = status && vaultOpen(status);
+  const restore = open && !me;
+  useEffect(() => {
+    if (!restore || signedOut.current) return;
+    let active = true;
+    void api.session().then((s) => {
+      if (active && !signedOut.current) login(s);
+    }).catch((err) => {
+      if (active && !(err instanceof ApiError && err.status === 401) && err?.name !== "AbortError") setStartupError(errMsg(err));
+    });
+    return () => { active = false; };
+  }, [restore, status?.site, status?.username]);
+
+  if (me && open && !me.must_change_password && !status.initializing) {
     return <Shell key={me.id} status={status} antEnabled={antEnabled} me={me} setMe={setMe} onLogout={logout} />;
   }
   return (
@@ -196,22 +246,23 @@ function App({ navigate }: { navigate: Navigate }) {
         <button class="small" onClick={() => navigate("/settings")}>站点设置</button>
       </header>
       <div class="session-page">
-        {startupError && <div class="err" role="alert">{startupError}</div>}
-        {!checked ? <p class="muted">正在读取本地账号…</p> :
-          status?.state === "locked" ? (
+        {startupError && <div class="err" role="alert">{startupError} <button onClick={reload}>重试</button></div>}
+        {status?.state === "auth" && status.error && <div class="err" role="alert">{status.error}</div>}
+        {status?.state === "locked" ? (
             <section class="login" data-testid="key-locked">
               <h1>KeyPouch 已锁定</h1>
               <button class="primary" onClick={() => openSyncCenter()}>前往同步中心解锁</button>
             </section>
           ) : me?.must_change_password ? (
-            <ForcePasswordChange me={me} onDone={setMe} onLogout={logout} />
+            <ForcePasswordChange me={me} onDone={reload} onLogout={logout} />
+          ) : open && status.initializing ? (
+            <InitialSync status={status} refresh={refreshStatus} onLogout={logout} />
+          ) : !status || open || me ? (
+            !startupError && <p class="muted">正在读取本地账号…</p>
           ) : (
-            <Login site={status?.site ?? ""} onLogin={(user, csrf, ant_enabled) => {
-              login({ user, csrf, ant_enabled });
-              void desktop().KeyDesktopStatus().then((s) => {
-                updateStatus(s);
-                if (s.state === "locked") openSyncCenter();
-              }).catch(() => {});
+            <Login site={status.site} onLogin={(s) => {
+              login(s);
+              checkStatus(true);
             }} />
           )}
       </div>

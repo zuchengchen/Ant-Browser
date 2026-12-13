@@ -21,24 +21,31 @@ func (c *Client) loop() {
 		case <-c.wake:
 		}
 		c.mu.Lock()
-		if c.v != nil {
-			if c.status.Minutes > 0 && time.Since(c.lastUse) > time.Duration(c.status.Minutes)*time.Minute {
-				if !c.warning {
-					c.warning = true
-					c.emit("key:locking", true)
-				}
-				if time.Since(c.lastUse) > time.Duration(c.status.Minutes)*time.Minute+3*time.Second {
-					c.drop("locked", "", false)
-					c.report()
-				}
-			}
-			if c.v != nil && c.status.State != "paused" && !c.busy {
-				c.synchronize()
-			}
+		if c.v != nil && !c.lockIfIdle() && c.status.State != "paused" && !c.busy {
+			c.synchronize()
 		}
 		c.mu.Unlock()
 	}
 }
+
+// Check between pages too. A first download can outlast the idle timeout.
+func (c *Client) lockIfIdle() bool {
+	excess := time.Since(c.lastUse) - time.Duration(c.status.Minutes)*time.Minute
+	if c.status.Minutes <= 0 || excess <= 0 {
+		return false
+	}
+	if !c.warning {
+		c.warning = true
+		c.emit("key:locking", true)
+	}
+	if excess <= 3*time.Second {
+		return false
+	}
+	c.drop("locked", "", false)
+	c.report()
+	return true
+}
+
 func (c *Client) call(unlock bool) rpc {
 	return func(ctx context.Context, op string, b store.DesktopBatch, out any) error {
 		r, h, err := c.request(ctx, "POST", "/api/desktop/"+op, encode(b), c.auth, unlock)
@@ -90,21 +97,38 @@ func (c *Client) synchronize() {
 	}
 	c.busy = true
 	defer func() { c.busy = false }()
-	if c.status.State != "online" && c.status.State != "recovery" {
+	// Keep the error and retry controls visible while an automatic retry
+	// is in flight. Resume progress only once a page actually commits.
+	if c.status.State != "online" && c.status.State != "recovery" && !c.status.Initializing {
 		c.status.State = "syncing"
 		c.report()
 	}
 	var err error
 	if recovery == "" {
-		err = v.exchange(c.ctx, c.call(true), func(n int) { c.status.Downloads = n; c.report() })
+		err = c.exchange()
 		if c.epoch != epoch {
-			c.report()
+			if c.ctx.Err() == nil {
+				c.report()
+			}
 			return
 		}
 		if errors.Is(err, store.ErrDesktopReset) {
 			recovery = "needed"
 			err = v.set("recovery", recovery)
 		}
+	}
+	syncedAt := now()
+	if recovery == "" && err == nil && c.status.Initializing {
+		// An interrupted download can have many committed pages but no
+		// successful sync. Persist readiness before allowing edits, even if
+		// resuming at an empty final page after a crash.
+		err = v.set("last", syncedAt)
+		if err == nil {
+			c.status.Initializing = false
+			c.change("record", "sync", 0)
+		}
+	} else if recovery == "" && err == nil && (pending > 0 || from != v.cursor.Seq || time.Now().Unix()%60 == 0) {
+		_ = v.set("last", syncedAt)
 	}
 	if recovery != "" {
 		c.status.State = "recovery"
@@ -122,19 +146,22 @@ func (c *Client) synchronize() {
 		c.status.State = "online"
 		c.status.Error = ""
 		c.status.Downloads = 0
-		c.status.Last = now()
+		c.status.Last = syncedAt
 		if previous != "online" || pending > 0 || from != v.cursor.Seq {
 			v.log(fmt.Sprintf("已核对变更位置 %d → %d", from, v.cursor.Seq))
-		}
-		if v.get("last") == "" || pending > 0 || from != v.cursor.Seq || time.Now().Unix()%60 == 0 {
-			_ = v.set("last", c.status.Last)
 		}
 	} else if errors.Is(err, errOffline) {
 		c.status.State = "offline"
 		c.status.Error = errOffline.Error()
+		if c.status.Initializing {
+			c.status.Error = "暂时无法连接 KeyPouch，请检查网络。"
+		}
 	} else {
 		c.status.State = "error"
 		c.status.Error = "同步未完成，已保留本地内容，请重试"
+		if c.status.Initializing {
+			c.status.Error = "本地数据初始化未完成，已保留同步进度。"
+		}
 	}
 	if c.v != nil && c.status.State != previous && c.status.Error != "" {
 		v.log(c.status.Error)
@@ -146,7 +173,8 @@ func (v *vault) log(msg string) {
 	_, _ = v.db.Exec("INSERT INTO desk_log(at,message) VALUES(?,?)", now(), msg)
 	_, _ = v.db.Exec("DELETE FROM desk_log WHERE seq<=(SELECT max(seq)-256 FROM desk_log)")
 }
-func (v *vault) exchange(ctx context.Context, call rpc, progress func(int)) error {
+func (c *Client) exchange() error {
+	v, ctx, call := c.v, c.ctx, c.call(true)
 	for i := 0; i < 128 && v.cursor.Database != ""; i++ {
 		b, err := v.batch(ctx)
 		if err != nil {
@@ -175,11 +203,15 @@ func (v *vault) exchange(ctx context.Context, call rpc, progress func(int)) erro
 		if err := call(ctx, "pull", store.DesktopBatch{Cursor: v.cursor}, &page); err != nil {
 			return err
 		}
-		if page.More && len(page.Changes) == 0 {
+		if c.lockIfIdle() {
+			return errStopped
+		}
+		if page.Cursor.Database == "" || page.Cursor.Generation == "" || page.More && len(page.Changes) == 0 {
 			return store.ErrDesktopReset
 		}
-		if len(page.Changes) > 0 {
-			progress(len(page.Changes))
+		if !c.status.Initializing && len(page.Changes) > 0 {
+			c.status.Downloads = len(page.Changes)
+			c.report()
 		}
 		var dirty bool
 		if err := v.db.QueryRow("SELECT EXISTS(SELECT 1 FROM desk_dirty)").Scan(&dirty); err != nil {
@@ -188,6 +220,12 @@ func (v *vault) exchange(ctx context.Context, call rpc, progress func(int)) erro
 		if dirty || page.Cursor != v.cursor || len(page.Changes) > 0 {
 			if err := v.applyPage(ctx, page); err != nil {
 				return err
+			}
+			if c.status.Initializing {
+				c.status.Imported += int64(len(page.Changes))
+				c.status.State = "syncing"
+				c.status.Error = ""
+				c.report()
 			}
 		}
 		if !page.More {

@@ -35,6 +35,7 @@ import { EventsOn } from "../../wailsjs/runtime/runtime";
 import { getAppUpdatePreferences } from "../../modules/profile/api";
 import { UpdateCheckModal } from "../../modules/profile/UpdateCheckModal";
 import type { AppUpdateInfo } from "../../modules/profile/types";
+import { KeySyncIndicator } from "./KeySyncIndicator";
 
 // 导入应用logo
 import logoImage from "../../resources/images/logo.png";
@@ -187,6 +188,8 @@ export function Sidebar() {
                   <Link
                     key={item.path}
                     to={item.path}
+                    aria-label={item.path === "/key/sync" ? item.name : undefined}
+                    aria-describedby={item.path === "/key/sync" ? "key-sync-hint" : undefined}
                     title={sidebarCollapsed ? item.name : undefined}
                     className={clsx(
                       "relative flex items-center rounded-lg transition-all duration-150",
@@ -200,7 +203,9 @@ export function Sidebar() {
                     )}
                   >
                     <Icon className="w-[18px] h-[18px] flex-shrink-0" />
-                    {!sidebarCollapsed && (
+                    {item.path === "/key/sync" ? (
+                      <KeySyncIndicator label={item.name} collapsed={sidebarCollapsed} />
+                    ) : !sidebarCollapsed && (
                       <span className="min-w-0 truncate text-sm font-medium">
                         {item.name}
                       </span>

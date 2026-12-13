@@ -65,10 +65,6 @@ func Open(path string, key []byte, opt Options) (*Store, error) {
 	case slices.Contains(migs, loginVerificationMigration):
 		s.recordColumns = rawCols + ",r.login_status,'',0,0,NULL"
 	}
-	if err := s.initBusiness(context.Background()); err != nil {
-		db.Close()
-		return nil, err
-	}
 	if err := s.fields.load(context.Background(), db); err != nil {
 		db.Close()
 		return nil, err

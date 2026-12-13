@@ -14,7 +14,9 @@ const TYPE_LABELS: Record<FieldType, string> = {
   secret: "敏感文本",
 };
 
-export function Login(props: { site: string; onLogin: (user: User, csrf: string, antEnabled: boolean) => void }) {
+type SessionHandler = (session: Awaited<ReturnType<typeof api.session>>) => void;
+
+export function Login(props: { site: string; onLogin: SessionHandler }) {
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
@@ -27,8 +29,7 @@ export function Login(props: { site: string; onLogin: (user: User, csrf: string,
     setBusy(true);
     setError("");
     try {
-      const r = await api.login(username, password, needTotp ? totp : undefined);
-      props.onLogin(r.user, r.csrf, r.ant_enabled);
+      props.onLogin(await api.login(username, password, needTotp ? totp : undefined));
     } catch (err) {
       const code = (err as { code?: string }).code;
       if (code === "totp_required") {
@@ -65,7 +66,7 @@ export function Login(props: { site: string; onLogin: (user: User, csrf: string,
 }
 
 // Shown instead of the app while the account still has a password someone else set.
-export function ForcePasswordChange(props: { me: User; onDone: (user: User) => void; onLogout: () => void }) {
+export function ForcePasswordChange(props: { me: User; onDone: () => void; onLogout: () => void }) {
   const [oldPw, setOldPw] = useState("");
   const [newPw, setNewPw] = useState("");
   const [again, setAgain] = useState("");
@@ -79,9 +80,8 @@ export function ForcePasswordChange(props: { me: User; onDone: (user: User) => v
     setError("");
     try {
       await api.changePassword(oldPw, newPw);
-      const s = await api.session();
       toast("密码已修改");
-      props.onDone(s.user);
+      props.onDone();
     } catch (err) {
       setError(errMsg(err));
     } finally {

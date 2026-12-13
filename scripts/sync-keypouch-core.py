@@ -47,6 +47,9 @@ extra+=span(load('sub2api_info'),'const sub2APIFieldsMigration','type RecordInfo
 extra+=span(load('sub2api_info'),'func schedulingChange','func (s *Store) SetRecordSchedulable')
 save('store/extra.go',extra)
 d=load('db')
+# Only the server seeds business_config. Creating it on a partially downloaded
+# desktop replica would give the row a different UID before its first pull.
+d=d.replace(span(d, '\tif err := s.initBusiness(', '\tif err := s.fields.load('), '')
 save('store/db.go','package store\nimport ("context";"database/sql";"errors";"fmt";"os";"path/filepath";"slices";"sync";"time")\n'+span(d,'// Store wraps','// ParseKey')+span(d,'// Options control','// BackupTo')+d[d.index('func now()'):])
 s=(src/'server/server.go').read_text().replace("s.infoBatches.removeGroup(id)", "")
 routes='\n'.join(l for l in span(s,'func (s *Server) Handler()', 'func securityHeaders').splitlines()

@@ -104,6 +104,11 @@ async function init() {
       }
       if(!method.startsWith('KeyDesktop')) return async()=>fixtures[method]??(method.includes('List')?[]:undefined)
       return async(...args)=>{
+        if(method==='KeyDesktopRequest'&&args[0]==='POST'&&args[1]==='/api/login'){
+          const reply=await window.__app(method,args)
+          st.loginStatus=reply.status
+          return reply
+        }
         if(method==='KeyDesktopRequest'&&args[0]==='PUT'&&args[1].startsWith('/api/drafts/')){
           const t=performance.now()
           const entry={fromInput:t-st.lastInput,fromConfirmation:st.confirmed>=st.lastInput?t-st.confirmed:-1}
@@ -130,7 +135,43 @@ async function init() {
   await id('login-username').fill('alice')
   await id('login-password').fill(login)
   await id('login-submit').click()
+  await page.waitForFunction(()=>window.smoke.loginStatus===200)
+  await show(id('key-initializing'))
+  await showing(id('key-imported'),'已同步 0 条变更')
+  await hide(id('login-submit'))
+  assert.equal((await send('KeyDesktopStatus')).initializing,true)
+  assert.equal((await send('KeyDesktopRequest',['GET','/api/session',''])).status,200)
+  assert.equal((await send('KeyDesktopRequest',['GET','/api/records',''])).status,503)
+  assert.equal(await id('record-row').count(),0)
+  const indicator=id('key-global-sync')
+  await showing(indicator,'后台同步中')
+  await shot('initializing')
+  await page.locator('nav a[href="/notifications"]').click()
+  await show(page.getByRole('heading',{name:'通知中心'}))
+  await showing(indicator,'后台同步中')
+  await showing(indicator,'已保存 0 条')
+  await shot('background-sync')
+  await page.locator('nav a[href="/key/sync"]').click()
+  await show(id('sync-imported'))
+  await page.locator('nav a[href="/key"]').click()
+  await show(id('key-initializing'))
+  await hide(id('login-submit'))
+  await id('key-init-pause').click()
+  await show(id('key-init-resume'))
+  await showing(indicator,'已暂停')
+  const paused=await send('KeyDesktopStatus')
+  assert.equal(paused.initializing,true)
+  assert.equal(paused.state,'paused')
+  await id('key-init-resume').click()
+  await show(id('key-init-pause'))
+  await showing(indicator,'后台同步中')
+  assert.equal(await send('releaseFirstPull'),true)
+  await showing(indicator,'已同步')
   await show(id('record-row').nth(3))
+  await hide(id('key-initializing'))
+  await hide(indicator)
+  assert.equal((await send('KeyDesktopStatus')).initializing,false)
+  assert.equal(report.calls.filter(c=>c.path==='POST /api/login').length,1)
 }
 let ids,names
 async function batch(action,count,failIndex=-1) {
@@ -168,8 +209,8 @@ const exit = async value=>{
   await btn('仅退出应用').press('Enter')
 }
 try {
+  await step('首次拉取等待期间登录已完成，可切换 Ant 页面，返回后自动显示同步结果',init)
   await step('批量创建逐条调度，中间失败后继续，跳过未勾选项',async()=>{
-    await init()
     const records=JSON.parse((await send('KeyDesktopRequest',['GET','/api/records',''])).body).items
     const rows=await id('record-row').evaluateAll(xs=>xs.map(x=>x.dataset.username))
     assert.equal(rows.length,4)

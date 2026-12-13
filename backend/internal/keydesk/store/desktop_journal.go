@@ -42,6 +42,8 @@ type DesktopPage struct {
 	Changes []DesktopChange `json:"changes"`
 }
 
+const DesktopPageBytes = 4 << 20
+
 // ErrDesktopReset requires an explicit recovery decision. Never recover by
 // silently retrying with an empty cursor, even when the old sequence exists.
 var ErrDesktopReset = errors.New("desktop_reset")
@@ -111,9 +113,18 @@ func scanDesktopEntry(row interface{ Scan(...any) error }) (desktopEntry, error)
 // complete reconstructs a full object from its nearest checkpoint and changed
 // SQL columns. Unmarshalling into an existing map preserves all absent keys,
 // whereas SQL NULL values explicitly replace their prior values.
-func (e *desktopEntry) complete(ctx context.Context, q queryer) error {
+func (e *desktopEntry) complete(ctx context.Context, q queryer, previous map[string]DesktopChange) error {
 	if e.full {
 		return nil
+	}
+	// Reuse a full row already reconstructed in this page. Never cross an
+	// owner or revision gap, and keep the cache local to this read.
+	var data map[string]json.RawMessage
+	if base, ok := previous[e.UID]; ok && base.Owner == e.Owner && !base.Deleted && base.Revision+1 == e.Revision {
+		if json.Unmarshal(base.Data, &data) != nil || data == nil {
+			return fmt.Errorf("变更 %d 的历史版本损坏", e.Seq)
+		}
+		return e.patch(data)
 	}
 	rows, err := q.QueryContext(ctx, `SELECT revision, full, data FROM desktop_journal
 		WHERE uid=? AND owner=? AND revision >= (
@@ -124,7 +135,6 @@ func (e *desktopEntry) complete(ctx context.Context, q queryer) error {
 	}
 	defer rows.Close()
 	var prev int64
-	var data map[string]json.RawMessage
 	for rows.Next() {
 		var revision int64
 		var full bool
@@ -140,9 +150,17 @@ func (e *desktopEntry) complete(ctx context.Context, q queryer) error {
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	if prev == 0 || prev+1 != e.Revision || json.Unmarshal(e.Data, &data) != nil || data == nil {
+	if prev == 0 || prev+1 != e.Revision {
 		return fmt.Errorf("变更 %d 的历史版本不完整", e.Seq)
 	}
+	return e.patch(data)
+}
+
+func (e *desktopEntry) patch(data map[string]json.RawMessage) error {
+	if json.Unmarshal(e.Data, &data) != nil || data == nil {
+		return fmt.Errorf("变更 %d 的历史版本不完整", e.Seq)
+	}
+	var err error
 	e.Data, err = json.Marshal(data)
 	return err
 }
@@ -161,7 +179,7 @@ func desktopVersion(ctx context.Context, q queryer, userID, seq int64) (DesktopC
 	if err != nil {
 		return DesktopChange{}, err
 	}
-	if err = e.complete(ctx, q); err != nil {
+	if err = e.complete(ctx, q, nil); err != nil {
 		return DesktopChange{}, err
 	}
 	return e.DesktopChange, nil
@@ -188,11 +206,10 @@ func (s *Store) DesktopChanges(ctx context.Context, userID int64, after DesktopC
 	}
 	defer rows.Close()
 	page := DesktopPage{Cursor: cur, Changes: []DesktopChange{}}
-	const pageBytes = 4 << 20
 	var entries []desktopEntry
 	var size int
 	for rows.Next() {
-		if len(entries) == limit || size >= pageBytes {
+		if len(entries) == limit || size >= DesktopPageBytes {
 			page.More = true
 			break
 		}
@@ -210,15 +227,17 @@ func (s *Store) DesktopChanges(ctx context.Context, userID int64, after DesktopC
 		return DesktopPage{}, err
 	}
 	size = 0
+	previous := make(map[string]DesktopChange, len(entries))
 	for _, e := range entries {
-		if size >= pageBytes {
+		if err = e.complete(ctx, s.db, previous); err != nil {
+			return DesktopPage{}, err
+		}
+		if size > 0 && size+len(e.Data) > DesktopPageBytes {
 			page.More = true
 			break
 		}
-		if err = e.complete(ctx, s.db); err != nil {
-			return DesktopPage{}, err
-		}
 		size += len(e.Data)
+		previous[e.UID] = e.DesktopChange
 		page.Changes = append(page.Changes, e.DesktopChange)
 		page.Cursor.Seq = e.Seq
 		page.Cursor.Token = e.Token

@@ -19,7 +19,7 @@ func (c *Client) Profile(id int64) (p Profile, err error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := c.v
-	if v == nil || c.status.State == "recovery" {
+	if v == nil || c.status.Initializing || c.status.State == "recovery" {
 		return p, errSession
 	}
 	r, err := v.st.GetRecord(c.ctx, id, true)
@@ -49,7 +49,7 @@ func (c *Client) Profile(id int64) (p Profile, err error) {
 func (c *Client) Links() (map[int64]string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	if c.v == nil || c.status.State == "recovery" {
+	if c.v == nil || c.status.Initializing || c.status.State == "recovery" {
 		return nil, errSession
 	}
 	rows, err := c.v.db.Query("SELECT id,profile FROM desk_links")
@@ -72,7 +72,7 @@ func (c *Client) Bind(id int64, uid, profile string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := c.v
-	if v == nil || c.status.State == "recovery" {
+	if v == nil || c.status.Initializing || c.status.State == "recovery" {
 		return errSession
 	}
 	tx, err := v.db.Begin()

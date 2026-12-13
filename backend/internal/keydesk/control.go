@@ -52,6 +52,13 @@ func (c *Client) Control(action, payload string) (string, error) {
 	if v == nil {
 		return "", errSession
 	}
+	if c.status.Initializing {
+		switch action {
+		case "pause", "resume", "sync", "lock", "password", "activity", "queue", "recovery", "recover":
+		default:
+			return "", errors.New("请等待首次同步完成")
+		}
+	}
 	if action != "queue" && action != "conflicts" {
 		c.lastUse = time.Now()
 		c.warning = false
@@ -106,6 +113,10 @@ func (c *Client) Control(action, payload string) (string, error) {
 			if err = v.set("paused", "1"); err == nil {
 				c.epoch++
 				c.status.State = "paused"
+				c.status.Error = ""
+				if c.stopPull != nil {
+					c.stopPull()
+				}
 				if c.stopStream != nil {
 					c.stopStream()
 				}
@@ -117,6 +128,10 @@ func (c *Client) Control(action, payload string) (string, error) {
 				}
 				c.status.State = "syncing"
 				c.startStream()
+			}
+			if c.status.Initializing && !review {
+				c.status.State = "syncing"
+				c.status.Error = ""
 			}
 			c.signal()
 		}

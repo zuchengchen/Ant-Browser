@@ -20,6 +20,26 @@ import (
 	"ant-chrome/backend/internal/keydesk/store"
 )
 
+// Hold the initial pull across pause and resume. A successful handoff proves
+// the browser completed its checks before any replica data could arrive.
+type smokePullGate struct {
+	released atomic.Bool
+	release  chan struct{}
+}
+
+func (g *smokePullGate) RoundTrip(r *http.Request) (*http.Response, error) {
+	if r.URL.Path == "/api/desktop/pull" && !g.released.Load() {
+		select {
+		case <-g.release:
+			g.released.Store(true)
+		case <-r.Context().Done():
+			r.Body.Close()
+			return nil, r.Context().Err()
+		}
+	}
+	return http.DefaultTransport.RoundTrip(r)
+}
+
 // TestDesktopSmoke reuses the isolated KeyPouch and encrypted desktop fixtures.
 // The browser controls quit, while the host checks local persistence twice.
 func TestDesktopSmoke(t *testing.T) {
@@ -37,6 +57,8 @@ func TestDesktopSmoke(t *testing.T) {
 		events = append(events, testRow{"name": name, "data": data})
 		mu.Unlock()
 	})
+	gate := &smokePullGate{release: make(chan struct{})}
+	d.http.Transport = gate
 	local := "Lock-9-" + fixtureID()
 	finalInput := "unfinished-" + fixtureID() + "@"
 	var rejected, quit atomic.Int32
@@ -92,6 +114,13 @@ func TestDesktopSmoke(t *testing.T) {
 			out = reply
 		case req.Method == "KeyDesktopControl" && len(req.Args) == 2:
 			out, err = d.Control(req.Args[0], req.Args[1])
+		case req.Method == "releaseFirstPull":
+			select {
+			case gate.release <- struct{}{}:
+				out = true
+			case <-time.After(3 * time.Second):
+				out = false
+			}
 		case req.Method == "failWrites":
 			out = fault(true)
 		case req.Method == "allowWrites":
@@ -127,7 +156,7 @@ func TestDesktopSmoke(t *testing.T) {
 		Cases  []struct{ Passed bool }
 	}
 	check(t, json.Unmarshal(data, &report))
-	need(t, report.Passed && len(report.Cases) == 6, "浏览器步骤不完整")
+	need(t, report.Passed && len(report.Cases) == 7, "浏览器步骤不完整")
 	for _, c := range report.Cases {
 		need(t, c.Passed, "浏览器检查失败")
 	}

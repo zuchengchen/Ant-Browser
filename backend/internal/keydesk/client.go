@@ -22,16 +22,18 @@ import (
 )
 
 type Status struct {
-	State       string `json:"state"`
-	Pending     int    `json:"pending"`
-	Conflicts   int    `json:"conflicts"`
-	Downloads   int    `json:"downloads"`
-	Last        string `json:"last"`
-	Error       string `json:"error"`
-	Username    string `json:"username"`
-	Site        string `json:"site"`
-	PasswordSet bool   `json:"passwordSet"`
-	Minutes     int    `json:"minutes"`
+	State        string `json:"state"`
+	Pending      int    `json:"pending"`
+	Conflicts    int    `json:"conflicts"`
+	Downloads    int    `json:"downloads"`
+	Initializing bool   `json:"initializing"`
+	Imported     int64  `json:"imported"`
+	Last         string `json:"last"`
+	Error        string `json:"error"`
+	Username     string `json:"username"`
+	Site         string `json:"site"`
+	PasswordSet  bool   `json:"passwordSet"`
+	Minutes      int    `json:"minutes"`
 }
 type Reply struct {
 	Status int    `json:"status"`
@@ -64,6 +66,7 @@ type Client struct {
 	ctx                     context.Context
 	cancel                  context.CancelFunc
 	stopStream              context.CancelFunc
+	stopPull                context.CancelFunc
 	wake                    chan struct{}
 	http                    *http.Client
 	v                       *vault
@@ -145,13 +148,31 @@ func (c *Client) open(password string, online bool) error {
 			return err
 		}
 	}
+	// A durable cursor may point into the middle of the first download.
+	// Existing replicas already have a last successful synchronization time.
+	last := v.get("last")
+	initializing := last == "" || v.cursor.Database == ""
+	var imported int64
+	if initializing && v.cursor.Database != "" {
+		// Sequence numbers can skip changes private to another account.
+		if err = v.db.QueryRow("SELECT count(*) FROM desk_archive").Scan(&imported); err != nil {
+			return err
+		}
+	}
 	v.user, v.device = c.auth.User, c.auth.Device
 	v.api = api.New(v.st, v.user, c.change)
 	c.v = v
 	c.epoch++
 	c.lastUse = time.Now()
 	c.warning = false
-	c.status = Status{State: "offline", Username: v.user.Username, Site: c.site, PasswordSet: k.PasswordSet, Minutes: int(number(v.get("minutes"))), Last: v.get("last")}
+	c.status = Status{
+		State: "offline", Username: v.user.Username, Site: c.site,
+		PasswordSet: k.PasswordSet, Minutes: int(number(v.get("minutes"))),
+		Last: last, Initializing: initializing, Imported: imported,
+	}
+	if initializing {
+		c.status.State = "syncing"
+	}
 	if v.get("paused") == "1" {
 		c.status.State = "paused"
 	} else {
@@ -166,6 +187,9 @@ func (c *Client) open(password string, online bool) error {
 }
 func (c *Client) drop(state, msg string, block bool) {
 	c.epoch++
+	if c.stopPull != nil {
+		c.stopPull()
+	}
 	if c.stopStream != nil {
 		c.stopStream()
 		c.stopStream = nil
@@ -196,6 +220,10 @@ func (c *Client) counts() {
 }
 func (c *Client) report() { c.counts(); c.emit("key:status", c.status) }
 func (c *Client) change(kind, action string, id int64) {
+	if c.status.Initializing {
+		// Do not refresh profiles or publish partial lists between pages.
+		return
+	}
 	c.emit("key:change", map[string]any{"kind": kind, "action": action, "id": id})
 }
 func (c *Client) signal() {
@@ -249,6 +277,14 @@ func (c *Client) request(ctx context.Context, method, route, body string, a sess
 		return offline, nil, errOffline
 	}
 	r.Header.Set("Content-Type", "application/json")
+	if route == "/api/desktop/pull" && unlock {
+		if c.status.Initializing {
+			// Old servers ignore this hint and keep their default page size.
+			r.Header.Set("X-Key-Page-Size", "500")
+		}
+		c.stopPull = cancel
+		defer func() { c.stopPull = nil }()
+	}
 	if route == "/api/login" {
 		r.Header.Set("X-Key-Desktop", a.Device)
 	} else {
@@ -322,13 +358,8 @@ func (c *Client) login(body string) Reply {
 		}
 		return s.public()
 	}
-	// The first screen must not use seed defaults or stale permissions.
-	if c.v.cursor.Database == "" && !c.busy {
-		c.synchronize()
-	}
-	if c.v == nil {
-		return signedOut
-	}
+	// open signalled the background loop. Never hold the login RPC open
+	// for an entire download. Business data stays gated until the last page.
 	return s.public()
 }
 
@@ -372,6 +403,9 @@ func (c *Client) Request(method, route, body string) Reply {
 	}
 	if c.auth.User.MustChangePassword && route != "/api/me/password" {
 		return signedOut
+	}
+	if c.status.Initializing {
+		return Reply{503, `{"error":"initializing","message":"首次同步尚未完成，请在同步中心查看进度"}`}
 	}
 	if c.status.State == "recovery" && method != "GET" {
 		return Reply{409, `{"error":"recovery","message":"请先到同步中心核对网站恢复范围"}`}

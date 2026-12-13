@@ -153,7 +153,7 @@ func seedDesktopProfileVault(t *testing.T, dir, site string, userID int64) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	f.exec("INSERT INTO desk_kv(key,value) VALUES('paused','1'),('cursor',?)", encode(cursor))
+	f.exec("INSERT INTO desk_kv(key,value) VALUES('paused','1'),('cursor',?),('last',?)", encode(cursor), now())
 }
 
 func TestDesktopProfileLoginLockAndSiteIsolation(t *testing.T) {

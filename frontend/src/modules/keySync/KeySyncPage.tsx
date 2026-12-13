@@ -1,8 +1,7 @@
-import { watchActivity } from "../keypouch/desktop";
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { AlertTriangle, ArrowLeft, Lock, Pause, Play, RefreshCw } from 'lucide-react'
-import { desktop, listen } from '../keypouch/desktop'
+import { desktop, listen, syncError, watchActivity } from '../keypouch/desktop'
 import type { DesktopStatus } from '../keypouch/desktop'
 import { preserveKeyEditor } from '../keypouch/leave'
 import { command, errorText, timeOf, useQuery } from './control'
@@ -78,7 +77,13 @@ function Center({ status, refresh }: {status: DesktopStatus; refresh: () => Prom
   const reviewing = status.state === 'recovery'
   const blocked = ['locked', 'auth', 'signed_out'].includes(status.state)
   const paused = status.state === 'paused'
-  const [section, setSection] = useState<Section>(kind ? 'history' : reviewing ? 'recovery' : 'queue')
+  const issue = syncError(status)
+  const [selected, setSection] = useState<Section>(kind ? 'history' : reviewing ? 'recovery' : 'queue')
+  const available = (Object.keys(sections) as Section[]).filter(key => {
+    if (key === 'recovery') return reviewing
+    return !status.initializing || (key !== 'history' && key !== 'conflicts')
+  })
+  const section = available.includes(selected) ? selected : reviewing ? 'recovery' : 'queue'
   const [busy, setBusy] = useState(false)
   const [feedback, setFeedback] = useState({message: '', failed: false})
   const [revision, setRevision] = useState(0)
@@ -86,11 +91,8 @@ function Center({ status, refresh }: {status: DesktopStatus; refresh: () => Prom
   const [queueVersion, setQueueVersion] = useState(0)
   const executing = useRef(false)
   useEffect(() => {
-    if (!reviewing && section === 'recovery') setSection('queue')
-  }, [reviewing, section])
-  useEffect(() => {
     if (section === 'queue' || section === 'conflicts') setQueueVersion(prev => prev + 1)
-  }, [status.pending, status.conflicts, status.downloads, status.last])
+  }, [status.pending, status.conflicts, status.downloads, status.last, status.initializing])
   const run: Operations['run'] = async (action, payload, message) => {
     if (executing.current) return false
     executing.current = true
@@ -135,7 +137,7 @@ function Center({ status, refresh }: {status: DesktopStatus; refresh: () => Prom
         {status.passwordSet && <button type="button" disabled={busy} onClick={() => void run('lock', {}, '')}><Lock size={15}/>立即锁定</button>}
       </>}
     </header>
-    {status.error && <p className="ks-notice ks-danger" role="alert">{status.error}</p>}
+    {issue && <p className="ks-notice ks-danger" role="alert">{issue}</p>}
     {feedback.message && <p className={'ks-notice ' + (feedback.failed ? 'ks-danger' : 'ks-ok')} role={feedback.failed ? 'alert' : 'status'}>
       {feedback.message}
     </p>}
@@ -148,11 +150,13 @@ function Center({ status, refresh }: {status: DesktopStatus; refresh: () => Prom
       <div className="ks-summary">
         <span>上次同步 <b>{timeOf(status.last)}</b></span>
         <span>待上传 <b>{status.pending}</b></span>
-        <span>待下载 <b>{status.downloads ?? 0}</b></span>
+        {status.initializing
+          ? <span data-testid="sync-imported">本地数据初始化 · 已同步 <b>{status.imported}</b> 条变更</span>
+          : !!status.downloads && <span>本批变更 <b>{status.downloads}</b></span>}
         <span>冲突 <b>{status.conflicts}</b></span>
       </div>
       <nav className="ks-tabs" aria-label="同步管理">
-        {(Object.keys(sections) as Section[]).filter(key => key !== 'recovery' || reviewing).map(key =>
+        {available.map(key =>
           <button type="button" key={key} disabled={busy} aria-current={section === key ? 'page' : undefined}
             onClick={() => change(key)}>{sections[key]}
             {key === 'conflicts' && status.conflicts > 0 && <b className="ks-danger">{status.conflicts}</b>}

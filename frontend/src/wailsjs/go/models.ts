@@ -2714,6 +2714,8 @@ export namespace keydesk {
 	    pending: number;
 	    conflicts: number;
 	    downloads: number;
+	    initializing: boolean;
+	    imported: number;
 	    last: string;
 	    error: string;
 	    username: string;
@@ -2731,6 +2733,8 @@ export namespace keydesk {
 	        this.pending = source["pending"];
 	        this.conflicts = source["conflicts"];
 	        this.downloads = source["downloads"];
+	        this.initializing = source["initializing"];
+	        this.imported = source["imported"];
 	        this.last = source["last"];
 	        this.error = source["error"];
 	        this.username = source["username"];

@@ -272,6 +272,7 @@ type wireEntry struct {
 	Sent, Received, Edits, Changes int
 	From, To                       int64
 	More, Lost, Applied            bool
+	PageSize                       string `json:",omitempty"`
 	Kinds                          []string
 	op                             string
 }
@@ -302,6 +303,7 @@ func (s *testSite) link(name string) *testLink {
 	proxy.ModifyResponse = func(resp *http.Response) error {
 		req := resp.Request
 		item := wireEntry{Path: req.URL.Path, Status: resp.StatusCode, At: time.Now()}
+		item.PageSize = req.Header.Get("X-Key-Page-Size")
 		if req.GetBody != nil {
 			b, err := req.GetBody()
 			if err != nil {
@@ -447,7 +449,7 @@ func (d *testDesktop) synced() {
 	}()
 	eventually(t, "等待 "+d.name+" 的待传队列清空", func() bool {
 		st := d.Status()
-		return st.State == "online" && st.Last != "" && st.Pending == 0 && st.Downloads == 0 && st.Conflicts == 0
+		return st.State == "online" && !st.Initializing && st.Last != "" && st.Pending == 0 && st.Downloads == 0 && st.Conflicts == 0
 	})
 }
 func (d *testDesktop) control(action string, x any) string {
@@ -604,10 +606,10 @@ func (d *testDesktop) snapshot(id string) testItem {
 }
 func desktopOffline(t *testing.T) {
 	s := newTestSite(t)
-	// At least two 128-entry pages. Verify real cursor continuation and
-	// query results using records from both ends of the import.
+	// Each record also has a history entry, so even a 500-change initial
+	// page requires a continuation. Old servers can still use 128 per page.
 	var lines []string
-	for i := 0; i < 130; i++ {
+	for i := 0; i < 260; i++ {
 		lines = append(lines, fmt.Sprintf("import%03d@example.test----synthetic-password----JBSWY3DPEHPK3PXP", i))
 	}
 	data := s.web.call(t, 201, "POST", "/api/records/import", testRow{"group_id": s.group, "text": strings.Join(lines, "\n")})
@@ -615,11 +617,18 @@ func desktopOffline(t *testing.T) {
 	need(t, len(ids) == len(lines), "网站批量导入数不符")
 	a := s.desktop("offline", nil)
 	a.signIn("alice")
-	need(t, a.api.count(t, "import") == len(ids) && a.api.read(t, ids[0]).Username == "import000@example.test" && a.api.read(t, ids[len(ids)-1]).Username == "import129@example.test", "首次分页导入不完整")
+	need(t, a.api.count(t, "import") == len(ids) && a.api.read(t, ids[0]).Username == "import000@example.test" && a.api.read(t, ids[len(ids)-1]).Username == "import259@example.test", "首次分页导入不完整")
 	tip := int64(0)
 	pages := 0
+	initial := true
 	for _, entry := range a.link.entries() {
 		if entry.Path == "/api/desktop/pull" && entry.Status == 200 {
+			if initial {
+				need(t, entry.PageSize == "500", "首次同步没有申请大页")
+				initial = entry.More
+			} else {
+				need(t, entry.PageSize == "", "普通同步仍在申请首次同步页大小")
+			}
 			need(t, entry.From == tip && entry.To >= tip, "首次同步游标不连续")
 			tip = entry.To
 			if entry.Changes > 0 {
@@ -627,7 +636,7 @@ func desktopOffline(t *testing.T) {
 			}
 		}
 	}
-	need(t, pages >= 2 && tip > 0, "没有实际执行分页")
+	need(t, !initial && pages >= 2 && tip > 0, "没有实际完成分页")
 	a.stopped()
 	grp := decodeTest[store.Group](t, a.api.call(t, 201, "POST", "/api/groups", testRow{"name": "离线分组"}))
 	rec := a.api.create(t, grp.ID, "local@example.test")
@@ -672,6 +681,7 @@ func desktopOffline(t *testing.T) {
 	cursor := tip
 	for _, entry := range a.link.entries()[firstRequest:] {
 		if entry.Path == "/api/desktop/pull" && entry.Status == 200 {
+			need(t, entry.PageSize == "", "重连增量拉取仍在申请首次同步页大小")
 			need(t, entry.From == cursor && entry.Changes < len(lines), "重连未按最后一次提交的游标增量下载")
 			cursor = entry.To
 		}
