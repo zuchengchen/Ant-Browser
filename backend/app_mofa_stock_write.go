@@ -34,6 +34,7 @@ var (
 	errMofaStockOAuthInactive   = errors.New("MOFA 账号已停用，请在后台核对账号状态并重新授权")
 	errMofaStockCreate          = errors.New("MOFA 未确认账号已创建，请重新核对")
 	errMofaStockReauthorize     = errors.New("MOFA 未确认原账号的授权已更新，请重新核对")
+	errMofaStockRefresh         = errors.New("MOFA 访问令牌已过期，未能确认刷新成功，请在后台核对原账号的授权")
 	errMofaStockRenewalSettings = errors.New("MOFA 已更新原账号授权。请在后台核对原有分组、代理和调度设置")
 	errMofaStockGroupWrite      = errors.New("MOFA 未确认账号已加入目标分组，请重新核对")
 	errMofaStockScheduling      = errors.New("MOFA 未确认账号调度已打开，请在后台打开调用后重试")
@@ -321,7 +322,7 @@ func (c *mofaClient) reauthorizeStockOAuthAccount(ctx context.Context, email str
 }
 
 func (c *mofaClient) addStockTargetGroup(ctx context.Context, email string, target mofaStockResult) (mofaStockResult, error) {
-	if target.Action != "group_required" || target.AccountID <= 0 || target.GroupID <= 0 {
+	if (target.Action != "group_required" && target.Action != "refresh_required") || target.AccountID <= 0 || target.GroupID <= 0 {
 		return mofaStockResult{}, errMofaStockTargetChanged
 	}
 	if err := c.verifyStockTargetGroup(ctx, target.GroupID); err != nil {
@@ -331,10 +332,45 @@ func (c *mofaClient) addStockTargetGroup(ctx context.Context, email string, targ
 	if err != nil {
 		return mofaStockResult{}, err
 	}
-	if !mofaStockIdentityFieldMatches(target.workspaceID, account.Credentials.ChatGPTAccountID) {
+	if !mofaStockIdentityFieldMatches(target.workspaceID, account.Credentials.ChatGPTAccountID) ||
+		(target.InTargetGroup && !slices.Contains(account.GroupIDs, target.GroupID)) {
 		return mofaStockResult{}, errMofaStockTargetChanged
 	}
+	if target.Action == "refresh_required" {
+		account, err = c.refreshStockAccount(ctx, email, account)
+		if err != nil {
+			return mofaStockResult{}, err
+		}
+	}
 	return c.addStockGroup(ctx, email, target.GroupID, account)
+}
+
+func (c *mofaClient) refreshStockAccount(ctx context.Context, email string, account mofaStockAccount) (mofaStockAccount, error) {
+	expiry, ok := account.refreshableAccessExpiry()
+	if !ok {
+		return mofaStockAccount{}, errMofaStockTargetChanged
+	}
+	if expiry.After(time.Now()) {
+		return account, nil // MOFA refreshed it between the list and detail requests.
+	}
+	// MOFA refreshes the stored grant without reactivating inactive accounts.
+	// Request it once since the server may rotate the refresh token.
+	path := mofaStockAccountPath(account.ID) + "/refresh"
+	if _, err := mofaStockAdminRequest[struct{}](ctx, c, http.MethodPost, path, struct{}{}, nil, errMofaStockRefresh); err != nil {
+		return mofaStockAccount{}, err
+	}
+	saved, err := c.stockWriteAccount(ctx, account.ID, email)
+	if err != nil {
+		return mofaStockAccount{}, err
+	}
+	expiry, ok = saved.refreshableAccessExpiry()
+	if !ok || !expiry.After(time.Now()) || saved.Status != account.Status || !saved.preservesStockGroupsAndProxy(account) ||
+		!mofaStockIdentityFieldMatches(account.Credentials.ChatGPTAccountID, saved.Credentials.ChatGPTAccountID) ||
+		!mofaStockIdentityFieldMatches(account.Credentials.ChatGPTUserID, saved.Credentials.ChatGPTUserID) ||
+		!mofaStockIdentityFieldMatches(account.Credentials.OrganizationID, saved.Credentials.OrganizationID) {
+		return mofaStockAccount{}, errMofaStockRefresh
+	}
+	return saved, nil
 }
 
 func (c *mofaClient) addStockGroup(ctx context.Context, email string, groupID int64, account mofaStockAccount) (mofaStockResult, error) {

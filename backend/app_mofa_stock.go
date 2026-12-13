@@ -122,7 +122,11 @@ func (c *mofaClient) lookupStockAccount(ctx context.Context, email string) (mofa
 	if account == nil {
 		return mofaStockResult{Action: "creation_required", GroupID: groupID, SearchHint: email}, nil
 	}
-	reauthorize, err := account.needsReauthorization(time.Now())
+	now := time.Now()
+	if expiry, ok := account.refreshableAccessExpiry(); ok && !expiry.After(now) {
+		return account.stockResult("refresh_required", groupID), nil
+	}
+	reauthorize, err := account.needsReauthorization(now)
 	if err != nil {
 		return mofaStockResult{}, err
 	}
@@ -249,6 +253,17 @@ func (a mofaStockAccount) nonChatGPTGrant() bool {
 		}
 	}
 	return a.CredentialStatus != nil && a.CredentialStatus.HasAgentKey
+}
+
+// Check the provider identity and access token expiry before and after refresh.
+func (a mofaStockAccount) refreshableAccessExpiry() (time.Time, bool) {
+	if (a.Status != "active" && a.Status != "inactive") || strings.TrimSpace(a.ErrorMessage) != "" ||
+		mofaStockEmail(a.Credentials.Email) == "" || a.CredentialStatus == nil ||
+		!a.CredentialStatus.HasAccessToken || !a.CredentialStatus.HasRefreshToken {
+		return time.Time{}, false
+	}
+	expiry, valid := mofaStockExpiry(a.Credentials.ExpiresAt)
+	return expiry, valid && !expiry.IsZero()
 }
 
 func (a mofaStockAccount) needsReauthorization(now time.Time) (bool, error) {

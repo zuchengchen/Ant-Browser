@@ -496,6 +496,71 @@ func TestMofaStockLegacyOAuthNeedsWorkspace(t *testing.T) {
 	}
 }
 
+func TestMofaStockRefreshAndReadback(t *testing.T) {
+	email := mofaStockFixtureEmail
+	ready := mofaWriteAccountFixture("inactive", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34, mofaWriteGroupID)
+	delete(ready, "error_message")
+	ready["schedulable"] = true
+	ready["concurrency"] = mofaStockConcurrency
+	expired := mofaWriteCloneAccount(ready)
+	expired["credentials"].(map[string]any)["expires_at"] = "2020-01-01T00:00:00Z"
+	lookup, _ := mofaStockFixture(t, mofaStockFixtureGroups(), []map[string]any{expired})
+	target, err := lookup.lookupStockAccount(context.Background(), email)
+	if err != nil || target.Action != "refresh_required" || !target.InTargetGroup {
+		t.Fatalf("refresh lookup yielded %+v, %v", target, err)
+	}
+	read := func(data any) mofaWriteStep {
+		return mofaWriteStep{method: http.MethodGet, path: mofaWriteAccountURL, data: data}
+	}
+	refresh := mofaWriteStep{method: http.MethodPost, path: mofaWriteAccountURL + "/refresh", data: ready, check: func(_ *http.Request, body map[string]any) {
+		if len(body) != 0 {
+			t.Error("refresh should use only the server's stored credentials")
+		}
+	}}
+	failed := refresh
+	failed.data = http.StatusBadGateway
+	missingExpiry := mofaWriteCloneAccount(ready)
+	delete(missingExpiry["credentials"].(map[string]any), "expires_at")
+	changedWorkspace := mofaWriteCloneAccount(ready)
+	changedWorkspace["credentials"].(map[string]any)["chatgpt_account_id"] = "different"
+	reactivated := mofaWriteCloneAccount(ready)
+	reactivated["status"] = "active"
+	removed := mofaWriteCloneAccount(expired)
+	removed["group_ids"] = []int64{34}
+	lostGroup := mofaWriteCloneAccount(ready)
+	lostGroup["group_ids"] = []int64{mofaWriteGroupID}
+	revoked := mofaWriteCloneAccount(expired)
+	revoked["error_message"] = mofaStockFixtureUpstreamRevoked401
+	for _, tc := range []struct {
+		name  string
+		steps []mofaWriteStep
+		want  error
+	}{
+		{"inactive in target group", []mofaWriteStep{read(expired), refresh, read(ready)}, nil},
+		{"already refreshed before write", []mofaWriteStep{read(ready)}, nil},
+		{"workspace changed before write", []mofaWriteStep{read(changedWorkspace)}, errMofaStockTargetChanged},
+		{"removed from target group before write", []mofaWriteStep{read(removed)}, errMofaStockTargetChanged},
+		{"authorization revoked before write", []mofaWriteStep{read(revoked)}, errMofaStockTargetChanged},
+		{"refresh failed without retry", []mofaWriteStep{read(expired), failed}, errMofaStockRefresh},
+		{"still expired despite success", []mofaWriteStep{read(expired), refresh, read(expired)}, errMofaStockRefresh},
+		{"missing expiry after refresh", []mofaWriteStep{read(expired), refresh, read(missingExpiry)}, errMofaStockRefresh},
+		{"workspace changed after refresh", []mofaWriteStep{read(expired), refresh, read(changedWorkspace)}, errMofaStockRefresh},
+		{"lost original group after refresh", []mofaWriteStep{read(expired), refresh, read(lostGroup)}, errMofaStockRefresh},
+		{"inactive status lost", []mofaWriteStep{read(expired), refresh, read(reactivated)}, errMofaStockRefresh},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := mofaWriteFixture(t, append([]mofaWriteStep{mofaWriteGroupStep()}, tc.steps...)...)
+			result, err := client.addStockTargetGroup(context.Background(), email, target)
+			if !errors.Is(err, tc.want) || (err != nil && (result != (mofaStockResult{}) || strings.Contains(err.Error(), "fixture-sensitive-response"))) {
+				t.Fatalf("refresh returned %+v, %v, want %v", result, err, tc.want)
+			}
+			if err == nil && (result.Action != "skipped" || !result.InTargetGroup || result.AccountID != target.AccountID) {
+				t.Fatalf("unexpected refreshed result: %+v", result)
+			}
+		})
+	}
+}
+
 func TestMofaStockGroupUpdateAndReadback(t *testing.T) {
 	email := mofaStockFixtureEmail
 	old := mofaWriteAccountFixture("active", mofaWriteLabel, email, mofaWriteWorkspace, mofaWriteProxyID, 34)

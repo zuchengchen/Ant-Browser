@@ -108,10 +108,21 @@ func TestMofaStockLookup(t *testing.T) {
 	expired := account("active", 7)
 	expired["credentials"].(map[string]any)["expires_at"] = 1
 	expired["credentials_status"] = map[string]bool{"has_access_token": true}
-	refreshableExpired := account("active", 7)
-	refreshableExpired["credentials"].(map[string]any)["expires_at"] = "1"
-	rejectedExpired := account("error", 7)
-	rejectedExpired["credentials"].(map[string]any)["expires_at"] = "1"
+	expiredWithRefresh := func(status string) map[string]any {
+		existing := account(status, 7)
+		existing["credentials"].(map[string]any)["expires_at"] = "1"
+		return existing
+	}
+	nameOnly := expiredWithRefresh("inactive")
+	nameOnly["name"] = email
+	nameOnly["credentials"].(map[string]any)["email"] = ""
+	invalidExpiry := account("inactive", 7)
+	invalidExpiry["credentials"].(map[string]any)["expires_at"] = "unknown"
+	refreshOnly := expiredWithRefresh("inactive")
+	refreshOnly["credentials_status"] = map[string]bool{"has_refresh_token": true}
+	expiredWithError := expiredWithRefresh("inactive")
+	expiredWithError["error_message"] = "Rate limited (429): fixture-error-detail"
+	rejectedExpired := expiredWithRefresh("error")
 	rejectedExpired["error_message"] = mofaStockFixtureExpired401
 	expiryMention := account("error", 7)
 	expiryMention["error_message"] = `Authentication failed (401): {"error":{"code":"other_error","message":"token_expired"}}`
@@ -162,7 +173,13 @@ func TestMofaStockLookup(t *testing.T) {
 		{"expiry code in rate limit error", []map[string]any{wrongStatus}, mofaStockResult{}, errMofaStockHealth},
 		{"inactive without credentials", []map[string]any{empty}, result("reauthorization_required", "Fixture ChatGPT", 31, true), nil},
 		{"missing credential indicators", []map[string]any{unknownCredentials}, mofaStockResult{}, errMofaStockHealth},
-		{"expired with refresh", []map[string]any{refreshableExpired}, mofaStockResult{}, errMofaStockHealth},
+		{"active expired with refresh", []map[string]any{expiredWithRefresh("active")}, result("refresh_required", "Fixture ChatGPT", 31, true), nil},
+		{"inactive expired with refresh", []map[string]any{expiredWithRefresh("inactive")}, result("refresh_required", "Fixture ChatGPT", 31, true), nil},
+		{"name alone cannot confirm refresh identity", []map[string]any{nameOnly}, mofaStockResult{}, errMofaStockHealth},
+		{"invalid expiry with refresh", []map[string]any{invalidExpiry}, mofaStockResult{}, errMofaStockHealth},
+		{"refresh without access token", []map[string]any{refreshOnly}, mofaStockResult{}, errMofaStockHealth},
+		{"expired with error status", []map[string]any{expiredWithRefresh("error")}, mofaStockResult{}, errMofaStockHealth},
+		{"expired with unrelated error message", []map[string]any{expiredWithError}, mofaStockResult{}, errMofaStockHealth},
 		{"unrelated failure", []map[string]any{unhealthy}, mofaStockResult{}, errMofaStockHealth},
 		{"identity conflict", []map[string]any{mofaStockFixtureAccount(31, email, "other@example.invalid", "active", 7)}, mofaStockResult{}, errMofaStockAccount},
 		{"target identity conflict blocks outside account", []map[string]any{mofaStockFixtureAccount(30, email, "other@example.invalid", "active", 7), account("active", 8)}, mofaStockResult{}, errMofaStockAccount},

@@ -247,7 +247,7 @@ func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress f
 			return mofaStockResult{}, err
 		}
 		return a.finishMofaImport(job, instance, profileID, email, result, progress)
-	case "group_required":
+	case "group_required", "refresh_required":
 		progress("saving")
 		result, err = client.addStockTargetGroup(ctx, email, result)
 		if err != nil {
