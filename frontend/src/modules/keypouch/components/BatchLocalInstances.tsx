@@ -1,62 +1,116 @@
 /** @jsxImportSource preact */
-import { useEffect, useRef, useState } from "preact/hooks";
+import { useLayoutEffect, useRef, useState } from "preact/hooks";
 import { errMsg, type RecordItem } from "../api";
 import { desktop, openLocal } from "../desktop";
 import { Modal } from "./ui";
 
 export interface LocalBatch {
   records: Pick<RecordItem, "id" | "username">[];
-  action: "open" | "create";
 }
 
-export function BatchLocalInstances({ records, action, onClose }: LocalBatch & { onClose: () => void }) {
-  const [results, setResults] = useState<{ error: string }[]>([]);
-  const [stopped, setStopped] = useState(false);
-  const stop = useRef(false);
-  const verb = action === "open" ? "打开" : "创建";
-  const current = records[results.length];
-  const running = current && !stopped;
-  const failed = results.filter((result) => result.error).length;
-  useEffect(() => {
+type Result = "opening" | "opened" | "stopped" | { error: string };
+
+export function BatchLocalInstances({ records, onClose }: LocalBatch & { onClose: () => void }) {
+  const [results, setResults] = useState<Result[]>([]);
+  const [phase, setPhase] = useState<"starting" | "running" | "stopping" | "done">("starting");
+  const [error, setError] = useState("");
+  const cancel = useRef<() => void>();
+
+  useLayoutEffect(() => {
     let active = true;
-    void (async () => {
-      for (const { id } of records) {
-        if (stop.current || !active) break;
-        let error = "";
-        try {
-          if (action === "open") await openLocal(id);
-          else await desktop().KeyDesktopCreate(id);
-        } catch (e) {
-          error = errMsg(e) || "操作失败，请重试";
-        }
-        if (active) setResults((prev) => [...prev, { error }]);
+    let stopping = false;
+    let batch = "";
+    const stop = async () => {
+      if (stopping) return;
+      stopping = true;
+      if (active) {
+        setPhase("stopping");
+        setError("");
       }
-      if (active && stop.current) setStopped(true);
-    })();
-    return () => { active = false; };
-  }, [records, action]);
+      if (!batch) return;
+      try {
+        await desktop().KeyDesktopCancelBatch(batch);
+      } catch (e) {
+        if (active && batch) {
+          stopping = false;
+          setPhase("running");
+          setError(errMsg(e) || "停止失败，请重试");
+        }
+      }
+    };
+    cancel.current = stop;
+    const run = async () => {
+      batch = await desktop().KeyDesktopBeginBatch();
+      if (!batch) throw new Error("无法开始批量打开实例");
+      try {
+        if (!active) return;
+        if (stopping) {
+          setResults(records.map(() => "stopped"));
+          return;
+        }
+        setPhase("running");
+        const progress: Result[] = records.map(() => "opening");
+        setResults(progress.slice());
+        // Submit every record together. Ant's native launch gate owns the
+        // running-instance limit. Preserve list order as each request settles.
+        await Promise.all(records.map(async ({ id }, index) => {
+          try {
+            await openLocal(id, batch);
+            progress[index] = "opened";
+          } catch (e) {
+            const message = errMsg(e);
+            progress[index] = message === "已停止后续打开" ? "stopped" : { error: message || "打开失败，请重试" };
+          }
+          if (active) setResults(progress.slice());
+        }));
+      } finally {
+        const id = batch;
+        batch = "";
+        await desktop().KeyDesktopCancelBatch(id);
+      }
+    };
+    void run().catch((e) => {
+      if (active) setError(errMsg(e) || "批量打开实例失败，请重试");
+    }).finally(() => {
+      if (active) setPhase("done");
+    });
+    return () => {
+      active = false;
+      void stop();
+    };
+  }, [records]);
 
   const finish = () => {
-    if (running) stop.current = true;
-    else onClose();
+    if (phase === "done") onClose();
+    else cancel.current?.();
   };
+  const current = results.flatMap((result, i) => result === "opening" ? [records[i].username || "（空）"] : []);
+  const opened = results.filter((result) => result === "opened").length;
+  const stopped = results.filter((result) => result === "stopped").length;
+  const failed = results.filter((result) => typeof result === "object").length;
 
   return (
-    <Modal title={`批量${verb}实例`} testid="batch-ant-dialog" onClose={finish}>
+    <Modal title="批量打开实例" testid="batch-ant-dialog" onClose={finish}>
       <p role="status" data-testid="batch-ant-progress">
-        共 {records.length} 条 · 已{verb} {results.length - failed} 条 · 失败 {failed} 条
+        共 {records.length} 条 · 已打开 {opened} 条 · 失败 {failed} 条
       </p>
-      {running && <p class="batch-ant-current" data-testid="batch-ant-current">
-        正在{verb} {current.username}
+      {error && <p class="err" role="alert">{error}</p>}
+      {current.length > 0 && <p class="batch-ant-current" data-testid="batch-ant-current">
+        正在打开 {current.join("、")}
       </p>}
-      {stopped && current && <p>已停止，剩余 {records.length - results.length} 条未处理。</p>}
+      {phase === "done" && stopped > 0 && <p>已停止，剩余 {stopped} 条未处理。</p>}
       <ul class="batch-ant-results" data-testid="batch-ant-results">
-        {results.map(({ error }, i) => (
-          <li key={records[i].id}>{records[i].username} · <span class={error ? "err" : "ok"}>{error || "已" + verb}</span></li>
+        {results.map((result, i) => result !== "opening" && (
+          <li key={records[i].id}>{records[i].username || "（空）"} · {typeof result === "object"
+            ? <span class="err">{result.error}</span>
+            : result === "stopped" ? <span class="muted">已停止</span> : <span class="ok">已打开</span>}
+          </li>
         ))}
       </ul>
       <div class="actions">
-        <button type="button" onClick={finish}>{running ? "完成当前实例后停止" : "关闭"}</button>
+        <button type="button" onClick={finish} disabled={phase === "stopping"}>
+          {phase === "done" ? "关闭" : phase === "stopping" ? "等待进行中的实例完成…" : "停止后续打开"}
+        </button>
       </div>
     </Modal>
   );

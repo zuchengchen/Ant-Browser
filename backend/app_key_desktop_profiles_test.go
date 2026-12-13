@@ -13,6 +13,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ant-chrome/backend/internal/keypouch"
 )
@@ -129,6 +130,81 @@ func TestKeyDesktopOfflineProfiles(t *testing.T) {
 	}
 	if err := do(desktopCreate); err != nil || s.binds != 1 || s.links[r.ID] != want {
 		t.Fatal("recovered profile did not reuse binding", err)
+	}
+}
+
+func TestKeyDesktopQueuedOpen(t *testing.T) {
+	for _, mode := range []string{"stop", "account", "binding", "name", "directory"} {
+		t.Run(mode, func(t *testing.T) {
+			a, s := desktopProfileFixture(t)
+			a.setInstanceLaunchLimit(1)
+			release, _ := a.acquireInstanceLaunchSlot("already-running")
+			defer release()
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			done := make(chan error, 1)
+			go func() {
+				done <- a.applyDesktopProfileContext(ctx, s, s.rec.ID, desktopOpen, nil)
+			}()
+			gate := a.launchGate()
+			deadline := time.Now().Add(5 * time.Second)
+			for {
+				gate.mu.Lock()
+				waiting := gate.waiting
+				gate.mu.Unlock()
+				if waiting == 1 {
+					break
+				}
+				if time.Now().After(deadline) {
+					t.Fatal("desktop open did not respect the running-instance limit")
+				}
+				time.Sleep(5 * time.Millisecond)
+			}
+			if !a.keyPouchActionMu.TryLock() {
+				t.Fatal("queue held the site and binding lock")
+			}
+			a.keyPouchActionMu.Unlock()
+			profileID := s.links[s.rec.ID]
+			if profileID == "" || s.binds != 1 {
+				t.Fatal("missing automatic creation and binding")
+			}
+			want := errDesktopProfileChanged
+			switch mode {
+			case "stop":
+				cancel()
+				want = errDesktopBatchStopped
+			case "account":
+				s.rec.UID = "changed-while-queued"
+			case "binding":
+				s.links[s.rec.ID] = "another-instance"
+				want = errDesktopProfileConflict
+			case "name", "directory":
+				a.browserMgr.Mutex.Lock()
+				p := a.browserMgr.Profiles[profileID]
+				if mode == "name" {
+					p.ProfileName = "another@example.invalid"
+				} else {
+					p.UserDataDir = "another-directory"
+				}
+				a.browserMgr.Mutex.Unlock()
+			}
+			if mode != "stop" {
+				release()
+			}
+			select {
+			case err := <-done:
+				if !errors.Is(err, want) {
+					t.Fatalf("queued open returned %v, want %v", err, want)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("queued open did not return")
+			}
+			gate.mu.Lock()
+			defer gate.mu.Unlock()
+			if gate.waiting != 0 || gate.admitted[profileID] != nil || (mode == "stop") != (gate.admitted["already-running"] != nil) {
+				t.Fatal("wrong admission after aborted open")
+			}
+		})
 	}
 }
 

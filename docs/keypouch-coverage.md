@@ -59,7 +59,7 @@ Ant 的入口依据 `frontend/src/config/navigation.config.ts`、`routes/AppRout
 | D05 | 两设备离线领同一邮箱给不同记录，再让同一记录领不同邮箱 | 校验库存、去重、顺序、备注、版本、历史和争议标记。冲突未解决前不重复发放，处理后各端结果一致 | 通过。Mailboxes、TestDesktopPushMailboxAtomicity，核对两类争议和可用库存。 |
 | D06 | 编辑无效输入、停输、立即切页、正常退出、强制中断、模拟写盘失败 | 计时验证停输 500 毫秒内触发保存。切页与正常退出前立即保存，失败有提示并保留编辑内容，重启恢复已落盘原文。迟到请求不复活已删除草稿 | 通过。Browser、Interrupted 及 TestDesktopSmoke。事务故障阻止退出，成功后断网重开核对原文。 |
 | D07 | 全新设备同步版本历史，比较和恢复字段、整条或草稿 | 正式记录和草稿独立，用户隔离。历史含人、设备、时间及前后值，恢复新增版本。验证重复内容、快照与增量、手动清理确认及待传和冲突保护 | 通过。Config、Conflicts、Offline。新设备恢复、删除标记、清理保护及迟到请求。 |
-| D08 | 离线按需创建、批量创建和打开、改名换组、删除恢复 | 复用模板或原绑定，同名确认、拒绝和确认中变更。绑定按设备隔离，保留目录与分组。UID 冲突或待写回密码不覆盖，双方删除互不连带。覆盖 `TestKeyDesktop*` 和原 `TestKeyPouch*` | 通过。TestKeyDesktop*、TestDesktopProfileMappingAndAtomicBinding 和 TestDesktopSmoke 批量调度。 |
+| D08 | 离线按需创建、批量并行打开并自动创建缺失实例、改名换组、删除恢复 | 复用模板或原绑定，同名确认、拒绝和确认中变更。绑定按设备隔离，保留目录与分组。UID 冲突或待写回密码不覆盖，双方删除互不连带。覆盖 `TestKeyDesktop*` 和原 `TestKeyPouch*` | 通过。TestKeyDesktop*、TestDesktopProfileMappingAndAtomicBinding 和 TestDesktopSmoke 批量调度。 |
 | D09 | 查看同步中心，暂停、恢复、手动同步和失败重试 | 连接状态、最近同步、上传下载数量、失败原因和脱敏日志准确。区分保存失败、本地已存、待同步、网站已确认。检查磁盘加密、独立备份及网络请求不含浏览器配置、会话或目录 | 通过。Security、Interrupted 和 TestDesktopSmoke。暂停恢复、立即同步、加密及脱敏。 |
 | D10 | 旧版升级、恢复旧库、复用数字 ID、模拟日志不连续 | 及时暂停并冻结双方快照，比较遗漏记录、字段、邮箱、草稿及历史。取消无回写。确认后先验证备份，再按选择补回，冲突保留，校验一致后重启同步。验证旧版兼容和独立加密备份还原 | 通过。Recovery、TestRecovery* 和 TestDesktopJournalMigrationAndReplay。实测旧备份的 CLI 恢复。 |
 | D11 | 1200×700、1750×1000 及常用桌面尺寸逐项复核 | 账号首页、两侧导航和详情、长列表、表格列宽、短表单及复杂编辑、同步中心、主题、Tab 顺序、Esc、快捷启动和窗口控件。记录每个尺寸、遮挡或截断差异、焦点返回和关键截图 | 通过。Browser 及 Wails 原生窗口。小窗口保留表格滚动、可收起详情和可达的操作。 |

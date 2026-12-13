@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -133,11 +134,15 @@ func (a *App) reconcileInstanceLaunchSlots() {
 // queued=true 表示该请求经历过排队（前端据此提示"已进入启动队列"）。
 // 同一实例重复的启动请求不重复占名额（启动逻辑内部会按"已在运行"处理）。
 func (a *App) acquireInstanceLaunchSlot(profileId string) (release func(), queued bool) {
+	return a.acquireInstanceLaunchSlotContext(context.Background(), profileId)
+}
+
+func (a *App) acquireInstanceLaunchSlotContext(ctx context.Context, profileId string) (release func(), queued bool) {
 	gate := a.launchGate()
 	queued = false
 	for {
 		gate.mu.Lock()
-		if !a.browserInstanceStartAllowed() {
+		if ctx.Err() != nil || !a.browserInstanceStartAllowed() {
 			if queued {
 				gate.waiting--
 			}
@@ -187,6 +192,7 @@ func (a *App) acquireInstanceLaunchSlot(profileId string) (release func(), queue
 			})
 		}
 		select {
+		case <-ctx.Done():
 		case <-releaseCh:
 		case <-time.After(300 * time.Millisecond):
 			// 定期复查名额状态；正常释放通过 releaseCh 立即唤醒。

@@ -67,6 +67,7 @@ type Client struct {
 	cancel                  context.CancelFunc
 	stopStream              context.CancelFunc
 	stopPull                context.CancelFunc
+	openBatches             map[string]openBatch
 	wake                    chan struct{}
 	http                    *http.Client
 	v                       *vault
@@ -187,6 +188,10 @@ func (c *Client) open(password string, online bool) error {
 }
 func (c *Client) drop(state, msg string, block bool) {
 	c.epoch++
+	for _, batch := range c.openBatches {
+		batch.cancel()
+	}
+	c.openBatches = nil
 	if c.stopPull != nil {
 		c.stopPull()
 	}

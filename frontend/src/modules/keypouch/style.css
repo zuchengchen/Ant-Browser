@@ -312,6 +312,7 @@
 .key-desktop .ant-controls { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin: 6px 0; }
 .key-desktop .ant-browser-actions, .key-desktop .ant-browser-actions > p { margin: 0; }
 .key-desktop .batch-ant-current, .key-desktop .batch-ant-results { overflow-wrap: anywhere; }
+.key-desktop .batch-ant-current { max-height: 20vh; overflow-y: auto; }
 .key-desktop .batch-ant-results { margin: 12px 0; padding-left: 20px; max-height: 34vh; overflow-y: auto; }
 .key-desktop .batch-ant-results li { padding: 3px 0; }
 

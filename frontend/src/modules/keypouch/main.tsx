@@ -940,12 +940,17 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
               </div>
               {pickedIds.length > 0 && (
                 <div class="bulk" data-testid="bulk-bar">
-                  {showAnt && (["create", "open"] as const).map((action) => (
-                    <button key={action} type="button" class="small" data-testid={`bulk-ant-${action}`}
-                      onClick={() => setAntBatch({ action, records: pickedRecords.map(({ id, username }) => ({ id, username })) })}>
-                      {action === "open" ? "批量打开实例" : "批量创建实例"}
+                  {showAnt && (
+                    <button type="button" class="small" data-testid="bulk-ant-open"
+                      title="并行打开所选账号的实例，没有实例时自动创建"
+                      disabled={!!antBatch || pickedIds.some((id) => opening.has(id))}
+                      onClick={() => {
+                        const names = new Map(pickedRecords.map(({ id, username }) => [id, username]));
+                        setAntBatch({ records: Array.from(names, ([id, username]) => ({ id, username })) });
+                      }}>
+                      批量打开实例
                     </button>
-                  ))}
+                  )}
                   <button type="button" class="primary small" data-testid="bulk-export"
                     onClick={() => setBatchExport({ ids: pickedIds, deleted: showDeleted, format: "fields" })}>导出信息</button>
                   <button type="button" class="small" data-testid="bulk-export-credentials"

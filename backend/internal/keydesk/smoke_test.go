@@ -47,7 +47,9 @@ func TestDesktopSmoke(t *testing.T) {
 		need(t, os.Getenv(name) != "", "请通过 scripts/test-keypouch-smoke.sh 运行测试")
 	}
 	s := newTestSite(t)
-	for _, name := range []string{"one", "two", "three", "four"} {
+	// Select five of six rows. All five must reach the opener before the
+	// first one completes, and the unchecked row must never be dispatched.
+	for _, name := range []string{"one", "two", "three", "four", "five", "six"} {
 		s.web.create(t, s.group, name+"@example.test")
 	}
 	var mu sync.Mutex

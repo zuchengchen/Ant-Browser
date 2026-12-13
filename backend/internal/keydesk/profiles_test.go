@@ -14,6 +14,9 @@ import (
 
 func requireDesktopProfileDenied(t *testing.T, c *Client, uid string) {
 	t.Helper()
+	if batch, err := c.BeginOpenBatch(); batch != "" || !errors.Is(err, errSession) {
+		t.Fatal("unavailable vault accepted a batch")
+	}
 	if p, err := c.Profile(1); !errors.Is(err, errSession) || p != (Profile{}) {
 		t.Fatal("unavailable vault disclosed profile data")
 	}
@@ -253,8 +256,25 @@ func TestDesktopProfileLoginLockAndSiteIsolation(t *testing.T) {
 	if links, err := a.Links(); err != nil || len(links) != 0 {
 		t.Fatal("second user inherited first user's binding", err)
 	}
+	firstBatch, err := a.BeginOpenBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondBatch, err := a.BeginOpenBatch()
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstCtx, secondCtx := a.OpenBatchContext(firstBatch), a.OpenBatchContext(secondBatch)
+	a.CancelOpenBatch(firstBatch)
+	a.CancelOpenBatch(firstBatch)
+	if firstCtx.Err() == nil || a.OpenBatchContext(firstBatch) != nil || secondCtx.Err() != nil {
+		t.Fatal("cancellation did not isolate the selected batch")
+	}
 	if r := a.Request("POST", "/api/logout", ""); r.Status != 204 {
 		t.Fatal("logout failed")
+	}
+	if secondCtx.Err() == nil || a.OpenBatchContext(secondBatch) != nil {
+		t.Fatal("logout left a batch active")
 	}
 	requireDesktopProfileDenied(t, a, p.UID)
 	a.Close()

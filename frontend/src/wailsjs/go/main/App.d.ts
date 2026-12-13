@@ -431,6 +431,10 @@ export function InstallAutomationRuntime():Promise<Record<string, any>>;
 
 export function IsAppReady():Promise<boolean>;
 
+export function KeyDesktopBeginBatch():Promise<string>;
+
+export function KeyDesktopCancelBatch(arg1:string):Promise<void>;
+
 export function KeyDesktopControl(arg1:string,arg2:string):Promise<string>;
 
 export function KeyDesktopCreate(arg1:number):Promise<void>;
@@ -440,6 +444,8 @@ export function KeyDesktopExport(arg1:string,arg2:string):Promise<void>;
 export function KeyDesktopLink(arg1:string):Promise<void>;
 
 export function KeyDesktopOpen(arg1:number):Promise<void>;
+
+export function KeyDesktopOpenBatch(arg1:number,arg2:string):Promise<void>;
 
 export function KeyDesktopRequest(arg1:string,arg2:string,arg3:string):Promise<keydesk.Reply>;
 

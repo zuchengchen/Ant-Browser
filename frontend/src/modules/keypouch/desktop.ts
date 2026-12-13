@@ -26,7 +26,9 @@ interface KeyBridge {
   KeyDesktopStatus(): Promise<DesktopStatus>;
   KeyDesktopControl(action: string, payload: string): Promise<string>;
   KeyDesktopOpen(record: number): Promise<void>;
-  KeyDesktopCreate(record: number): Promise<void>;
+  KeyDesktopBeginBatch(): Promise<string>;
+  KeyDesktopOpenBatch(record: number, batch: string): Promise<void>;
+  KeyDesktopCancelBatch(batch: string): Promise<void>;
   KeyDesktopRunning(): Promise<number[]>;
   KeyDesktopLink(link: string): Promise<void>;
   KeyDesktopExport(name: string, content: string): Promise<void>;
@@ -47,8 +49,9 @@ export function listen<T>(event: string, receiver: (value: T) => void) {
   return runtime?.EventsOnMultiple?.(event, receiver, -1);
 }
 
-export async function openLocal(id: number) {
-  await desktop().KeyDesktopOpen(id);
+export async function openLocal(id: number, batch?: string) {
+  if (batch === undefined) await desktop().KeyDesktopOpen(id);
+  else await desktop().KeyDesktopOpenBatch(id, batch);
   window.dispatchEvent(new Event("key:instance-opened"));
 }
 

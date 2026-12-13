@@ -842,6 +842,14 @@ export function IsAppReady() {
   return window['go']['main']['App']['IsAppReady']();
 }
 
+export function KeyDesktopBeginBatch() {
+  return window['go']['main']['App']['KeyDesktopBeginBatch']();
+}
+
+export function KeyDesktopCancelBatch(arg1) {
+  return window['go']['main']['App']['KeyDesktopCancelBatch'](arg1);
+}
+
 export function KeyDesktopControl(arg1, arg2) {
   return window['go']['main']['App']['KeyDesktopControl'](arg1, arg2);
 }
@@ -860,6 +868,10 @@ export function KeyDesktopLink(arg1) {
 
 export function KeyDesktopOpen(arg1) {
   return window['go']['main']['App']['KeyDesktopOpen'](arg1);
+}
+
+export function KeyDesktopOpenBatch(arg1, arg2) {
+  return window['go']['main']['App']['KeyDesktopOpenBatch'](arg1, arg2);
 }
 
 export function KeyDesktopRequest(arg1, arg2, arg3) {

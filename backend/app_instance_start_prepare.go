@@ -23,6 +23,9 @@ type browserStartInput struct {
 	TemporaryProxyID      string
 	TemporaryProxyConfig  string
 	RejectExistingRuntime bool
+	// Desktop opens wait for the window outside the manager lock. A
+	// cancelled batch may drop a queued start until the process is spawned.
+	desktopOpen *desktopOpenTarget
 }
 
 type browserStartPlan struct {
@@ -91,6 +94,15 @@ func (a *App) resolveBrowserStartProfile(input browserStartInput) (*BrowserProfi
 	log := logger.New("Browser")
 
 	profile, exists := a.browserMgr.Profiles[input.ProfileID]
+	if target := input.desktopOpen; target != nil {
+		if target.batch.Err() != nil {
+			return nil, false, errDesktopBatchStopped
+		}
+		if profile == nil || profile.DeletedAt != "" || profile.ProfileName != target.name ||
+			a.browserMgr.ResolveUserDataDir(profile) != target.directory || !a.uniqueGPTProfileDirLocked(profile) {
+			return nil, false, errDesktopProfileChanged
+		}
+	}
 	if !exists {
 		err := fmt.Errorf("实例启动失败：未找到实例配置（ID=%s）。请刷新列表后重试。", input.ProfileID)
 		log.Error("实例不存在", logger.F("profile_id", input.ProfileID), logger.F("reason", err.Error()))
@@ -175,7 +187,7 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		browserLightStartEnabled(a.config),
 	)
 
-	assignedDebugPort, err := nextAvailablePort()
+	assignedDebugPort, err := a.nextBrowserDebugPortLocked()
 	if err != nil {
 		if releaseProxyBridge {
 			a.releaseProxyBridgeRef(acquiredProxyBridge)
@@ -245,6 +257,28 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		maxStartAttempts:     maxStartAttempts,
 		totalReadyTimeout:    totalReadyTimeout,
 	}, nil
+}
+
+// Another process can be registered before Chromium binds its assigned port.
+// The operating system still sees that port as free during parallel startup.
+func (a *App) nextBrowserDebugPortLocked() (int, error) {
+	for range 10 {
+		port, err := nextAvailablePort()
+		if err != nil {
+			return 0, err
+		}
+		inUse := false
+		for _, p := range a.browserMgr.Profiles {
+			if p != nil && p.Running && p.DebugPort == port {
+				inUse = true
+				break
+			}
+		}
+		if !inUse {
+			return port, nil
+		}
+	}
+	return 0, errors.New("无法分配独立的浏览器调试端口")
 }
 
 // joinBrowserStartWarnings 合并启动阶段的多条提示，空值自动跳过。

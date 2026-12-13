@@ -14,6 +14,9 @@ import (
 func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browserStartPlan) (*BrowserProfile, error) {
 	log := logger.New("Browser")
 	profile := plan.profile
+	if input.desktopOpen != nil && input.desktopOpen.batch.Err() != nil {
+		return profile, errDesktopBatchStopped
+	}
 	a.clearDeferredStartTargets(input.ProfileID)
 	a.markProfileLastLaunchArgsLocked(profile, plan.args)
 
@@ -67,7 +70,10 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 	monitor.Start()
 
 	var lastStartErr error
-	for attempt := 1; attempt <= plan.maxStartAttempts; attempt++ {
+	// Desktop opens use the existing monitored attachment path immediately.
+	// Register this process and its bridge before allowing the next launch.
+	async := input.desktopOpen != nil && shouldKeepBrowserRunningPendingDebugReady(plan.assignedDebugPort, monitor)
+	for attempt := 1; !async && attempt <= plan.maxStartAttempts; attempt++ {
 		stableDebugPort, readyErr := waitBrowserDebugPortStable(plan.assignedDebugPort, plan.userDataDir, plan.startReadyTimeout, plan.startStableWindow, monitor, a.shouldAbortBrowserStartForShutdown)
 		if errors.Is(readyErr, errBrowserStartCancelled) {
 			if stopErr := a.stopProcessCmd(cmd); stopErr != nil {
@@ -158,9 +164,12 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 		break
 	}
 
-	pendingAttach := shouldKeepBrowserRunningPendingDebugReady(plan.assignedDebugPort, monitor)
-	if pendingAttach {
-		runtimeWarning := joinBrowserStartWarnings(profile.RuntimeWarning, browserDebugPendingWarning(plan.totalReadyTimeout), plan.extensionWarning)
+	if async || shouldKeepBrowserRunningPendingDebugReady(plan.assignedDebugPort, monitor) {
+		var pendingWarning string
+		if !async {
+			pendingWarning = browserDebugPendingWarning(plan.totalReadyTimeout)
+		}
+		runtimeWarning := joinBrowserStartWarnings(profile.RuntimeWarning, pendingWarning, plan.extensionWarning)
 		a.markProfileRunningLocked(input.ProfileID, profile, cmd, cmd.Process.Pid, plan.assignedDebugPort, false, runtimeWarning)
 		a.setBrowserProcessMonitorLocked(input.ProfileID, monitor)
 		if len(plan.deferredStartTargets) > 0 {
@@ -171,13 +180,15 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 			plan.releaseProxyBridge = false
 		}
 
-		log.Warn("浏览器窗口已启动，但调试接口在等待窗口内未就绪，转入后台附着",
-			logger.F("profile_id", input.ProfileID),
-			logger.F("debug_port", plan.assignedDebugPort),
-			logger.F("pid", profile.Pid),
-			logger.F("max_attempts", plan.maxStartAttempts),
-			logger.F("warning", runtimeWarning),
-		)
+		if !async {
+			log.Warn("浏览器窗口已启动，但调试接口在等待窗口内未就绪，转入后台附着",
+				logger.F("profile_id", input.ProfileID),
+				logger.F("debug_port", plan.assignedDebugPort),
+				logger.F("pid", profile.Pid),
+				logger.F("max_attempts", plan.maxStartAttempts),
+				logger.F("warning", runtimeWarning),
+			)
+		}
 		a.emitBrowserInstanceStarted(profile, false)
 		cleanup := memoryLimitCleanup
 		memoryLimitCleanup = nil
@@ -190,9 +201,6 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 			a.waitBrowserProcess(input.ProfileID, monitor)
 		}()
 		go a.waitBrowserDebugReadyAsync(input.ProfileID, plan.assignedDebugPort, browserAsyncDebugAttachTimeout, monitor)
-	}
-
-	if pendingAttach {
 		return profile, nil
 	}
 

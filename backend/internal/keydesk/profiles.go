@@ -1,11 +1,49 @@
 package keydesk
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 
 	"ant-chrome/backend/internal/keydesk/store"
 )
+
+// A batch belongs to the unlocked vault that created it. Removing its token
+// also rejects requests still in transit from the webview.
+type openBatch struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+}
+
+func (c *Client) BeginOpenBatch() (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.v == nil || c.status.Initializing || c.status.State == "recovery" {
+		return "", errSession
+	}
+	if c.openBatches == nil {
+		c.openBatches = make(map[string]openBatch)
+	}
+	id := newID()
+	ctx, cancel := context.WithCancel(c.ctx)
+	c.openBatches[id] = openBatch{ctx, cancel}
+	return id, nil
+}
+
+func (c *Client) OpenBatchContext(id string) context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.openBatches[id].ctx
+}
+
+func (c *Client) CancelOpenBatch(id string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if batch, ok := c.openBatches[id]; ok {
+		delete(c.openBatches, id)
+		batch.cancel()
+	}
+}
 
 type Profile struct {
 	ID, GroupID                                 int64

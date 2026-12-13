@@ -76,7 +76,7 @@ async function init() {
     window.runtime={EventsOn:on,EventsOnMultiple:on,EventsOff:name=>listeners.delete(name),Environment:async()=>({platform:'linux'})}
     const fixtures={IsAppReady:true,GetAppConfig:{version},GetAppUpdatePreferences:{channel:'stable'},GetKeyPouchSettings:{siteUrl:'http://127.0.0.1/'},
       GetLogLevel:'info', GetAppLogs:[], GetLaunchServerInfo:{preferredPort:19876,ready:false,baseUrl:'http://127.0.0.1:19876'}}
-    const st=window.smoke={calls:[],running:[],exit:[],writes:[],overlap:false,opens:0}
+    const st=window.smoke={calls:[],running:[],exit:[],writes:[],pending:new Map(),opens:0,batches:[],cancels:[]}
     window.addEventListener('key:instance-opened',()=>st.opens++)
     document.addEventListener('input',e=>{if(e.target.dataset?.testid==='input-username') st.lastInput=performance.now()},true)
     document.addEventListener('click',e=>{
@@ -85,17 +85,29 @@ async function init() {
     window.go={main:{App:new Proxy({},{get(_,method){
       if (typeof method!=='string'||method==='then') return undefined
       if (method==='KeyDesktopRunning') return async()=>[...st.running]
-      if (method==='KeyDesktopOpen'||method==='KeyDesktopCreate') return id=>new Promise((ok,fail)=>{
-        if(st.finish) st.overlap=true
-        const entry={method,id}
+      if (method==='KeyDesktopBeginBatch') return async()=>{
+        const batch=String(st.batches.length+1).padStart(32,'0')
+        st.batches.push(batch)
+        return batch
+      }
+      if (method==='KeyDesktopCancelBatch') return async batch=>{
+        const pending=st.calls.filter(c=>c.batch===batch && st.pending.has(c.id))
+        st.cancels.push({batch,pending:pending.length})
+        // Only the last two requests are still waiting for the native
+        // launcher. An idempotent cleanup after completion cancels nothing.
+        for (const {id} of pending.slice(-2)) st.pending.get(id)('stopped')
+      }
+      if (method==='KeyDesktopOpenBatch') return (id,batch)=>new Promise((ok,fail)=>{
+        const entry={method,id,batch,inFlight:st.pending.size+1}
         st.calls.push(entry)
-        st.finish=success=>{
-          st.finish=null
-          entry.success=success
-          if (!success) return fail(new Error('测试实例操作失败'))
-          if(method==='KeyDesktopOpen') st.running.push(id)
+        st.pending.set(id,result=>{
+          st.pending.delete(id)
+          entry.result=result
+          if (result==='stopped') return fail('已停止后续打开')
+          if (result==='failed') return fail(new Error('测试实例操作失败'))
+          st.running.push(id)
           ok()
-        }
+        })
       })
       if(method==='QuitAppOnly') return async()=>{
         const elapsed=performance.now()-st.confirmed
@@ -167,37 +179,65 @@ async function init() {
   await showing(indicator,'后台同步中')
   assert.equal(await send('releaseFirstPull'),true)
   await showing(indicator,'已同步')
-  await show(id('record-row').nth(3))
+  await show(id('record-row').nth(5))
   await hide(id('key-initializing'))
   await hide(indicator)
   assert.equal((await send('KeyDesktopStatus')).initializing,false)
   assert.equal(report.calls.filter(c=>c.path==='POST /api/login').length,1)
 }
+const picks=[0,2,3,4,5]
 let ids,names
-async function batch(action,count,failIndex=-1) {
-  const start=await page.evaluate(()=>window.smoke.calls.length)
-  const creating=action==='create'
-  const label=creating?'创建':'打开'
-  const method=creating?'KeyDesktopCreate':'KeyDesktopOpen'
-  await id('bulk-ant-'+action).click()
+async function batch(stop=false) {
+  const [start,previous]=await page.evaluate(()=>[window.smoke.calls.length,window.smoke.cancels.length])
+  await id('bulk-ant-open').click()
   await show(id('batch-ant-dialog'))
-  for(let i=0;i<count;i++){
-    await page.waitForFunction(()=>!!window.smoke.finish)
-    await showing(id('batch-ant-current'),names[i])
-    if (count===1) await btn('完成当前实例后停止').click()
-    await page.evaluate(ok=>window.smoke.finish(ok),i!==failIndex)
-    const result=id('batch-ant-results').locator('li').nth(i)
-    await showing(result,names[i])
-    await showing(result,i===failIndex?'测试实例操作失败':'已'+label)
+  // Hold every promise until all selected accounts have been submitted.
+  async function inFlight(...indexes) {
+    await page.waitForFunction(n=>window.smoke.pending.size===n,indexes.length)
+    const pending=await page.evaluate(()=>[...window.smoke.pending.keys()])
+    assert.deepEqual(pending,indexes.map(i=>ids[i]))
+    for (const i of indexes) await showing(id('batch-ant-current'),names[i])
   }
+  const results=id('batch-ant-results').locator('li')
+  async function finish(i,result='opened') {
+    await page.evaluate(({key,result})=>window.smoke.pending.get(key)(result),{key:ids[i],result})
+    await showing(results.filter({hasText:names[i]}),result==='opened'?'已打开':'测试实例操作失败')
+  }
+  await inFlight(0,1,2,3,4)
+  const tokens=await page.evaluate(()=>window.smoke.batches)
+  assert.equal(tokens.length,stop?2:1)
+  const batch=tokens.at(-1)
+  assert.ok(batch && (!stop || batch!==tokens[0]))
+  if (stop) {
+    await btn('停止后续打开').click()
+    await inFlight(0,1,2)
+    for (const i of [3,4]) await showing(results.filter({hasText:names[i]}),'已停止')
+    await finish(2)
+    await finish(1)
+  } else {
+    await shot('batch-parallel')
+    await finish(1,'failed')
+    await inFlight(0,2,3,4)
+    await finish(3)
+    await inFlight(0,2,4)
+    await finish(4)
+    await finish(2)
+  }
+  await finish(0)
   await hide(id('batch-ant-current'))
-  const failed=failIndex<0?0:1
-  await showing(id('batch-ant-progress'),'共 3 条 · 已'+label+' '+(count-failed)+' 条 · 失败 '+failed+' 条')
-  if (count===1) await showing(id('batch-ant-dialog'),'剩余 2 条未处理')
+  await showing(id('batch-ant-progress'),stop?'共 5 条 · 已打开 3 条 · 失败 0 条':'共 5 条 · 已打开 4 条 · 失败 1 条')
+  if (stop) await showing(id('batch-ant-dialog'),'剩余 2 条未处理')
+  assert.equal(await results.count(),ids.length)
+  for (let i=0;i<ids.length;i++) await showing(results.nth(i),names[i])
   const calls=await page.evaluate(start=>window.smoke.calls.slice(start),start)
-  assert.deepEqual(calls,ids.slice(0,count).map((id,i)=>({method,id,success:i!==failIndex})))
-  assert.equal(await page.evaluate(()=>window.smoke.overlap),false)
-  await shot('batch-'+(count===1?'stop':action))
+  assert.deepEqual(calls,ids.map((id,i)=>({
+    method:'KeyDesktopOpenBatch',id,batch,inFlight:i+1,
+    result:stop && i>=ids.length-2?'stopped':!stop && i===1?'failed':'opened'
+  })))
+  assert.equal(await page.evaluate(()=>window.smoke.pending.size),0)
+  const cancels=await page.evaluate(n=>window.smoke.cancels.slice(n),previous)
+  assert.deepEqual(cancels,stop?[{batch,pending:ids.length},{batch,pending:0}]:[{batch,pending:0}])
+  await shot(stop?'batch-stop':'batch-open')
   await id('batch-ant-dialog').locator('.actions button').click()
   await hide(id('batch-ant-dialog'))
 }
@@ -210,25 +250,29 @@ const exit = async value=>{
 }
 try {
   await step('首次拉取等待期间登录已完成，可切换 Ant 页面，返回后自动显示同步结果',init)
-  await step('批量创建逐条调度，中间失败后继续，跳过未勾选项',async()=>{
+  await step('已选账号仅保留批量打开实例入口',async()=>{
     const records=JSON.parse((await send('KeyDesktopRequest',['GET','/api/records',''])).body).items
     const rows=await id('record-row').evaluateAll(xs=>xs.map(x=>x.dataset.username))
-    assert.equal(rows.length,4)
-    const picks=[0,2,3]
+    assert.equal(rows.length,6)
     names=picks.map(i=>rows[i])
     ids=names.map(name=>records.find(r=>r.username===name).id)
-    assert.equal(new Set(ids).size,3)
-    for(const i of [3,0,2]) await id('record-row').nth(i).getByTestId('pick-row').check()
-    await batch('create',3,1)
+    assert.equal(new Set(ids).size,picks.length)
+    for(const i of [3,0,5,4,2]) await id('record-row').nth(i).getByTestId('pick-row').check()
+    await showing(id('bulk-ant-open'),'批量打开实例')
+    assert.equal(await id('bulk-ant-create').count(),0)
+    assert.equal(await btn('批量创建实例').count(),0)
   })
-  await step('批量打开，成功项触发运行状态，失败项保持原状',async()=>{
-    await batch('open',3,1)
-    assert.equal(await page.evaluate(()=>window.smoke.opens),2)
-    for(const i of [0,3]) await showing(id('record-row').nth(i).getByTestId('record-ant'),'运行中')
+  await step('勾选项全部并行打开，部分失败、乱序完成时仍按账号显示结果并跳过未选项',async()=>{
+    await batch()
+    assert.equal(await page.evaluate(()=>window.smoke.opens),4)
+    for(const i of [0,3,4,5]) await showing(id('record-row').nth(i).getByTestId('record-ant'),'运行中')
     for(const i of [1,2]) await showing(id('record-row').nth(i).getByTestId('record-ant'),'打开')
     await shot('running')
   })
-  await step('批量处理中停止，仅完成当前实例',()=>batch('create',1))
+  await step('停止仅取消未启动的请求，待已启动的实例完成后释放批次',async()=>{
+    await batch(true)
+    assert.equal(await page.evaluate(()=>window.smoke.opens),7)
+  })
   await step('设置本地密码、锁定、解锁，以及暂停和恢复同步',async()=>{
     await id('sync-status').click()
     await btn('本地安全').click()
@@ -274,8 +318,8 @@ try {
     await exit(finalInput)
     await page.waitForFunction(()=>window.smoke.exit.length>0)
     Object.assign(report,await page.evaluate(()=>{
-      const {writes,exit,calls:dispatch}=window.smoke
-      return {writes,exit,dispatch}
+      const {writes,exit,calls:dispatch,cancels}=window.smoke
+      return {writes,exit,dispatch,cancels}
     }))
     assert.equal(report.exit.length,1)
     assert.equal(report.exit[0].saved,true)

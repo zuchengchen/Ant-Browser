@@ -296,6 +296,10 @@ func (a *App) openKeyPouchWindow(ctx context.Context, id string, focusWindow fun
 	if _, err := a.BrowserInstanceStart(id); err != nil {
 		return "open_failed"
 	}
+	return a.focusKeyPouchWindow(ctx, id, focusWindow)
+}
+
+func (a *App) focusKeyPouchWindow(ctx context.Context, id string, focusWindow func(int) bool) string {
 	// The native launcher can return while Chromium is still creating a window.
 	// Do not acknowledge the open until the window can be brought forward.
 	focus, cancel := context.WithTimeout(ctx, 10*time.Second)

@@ -42,6 +42,7 @@ var (
 	errDesktopProfileMissing  = errors.New("关联的实例不可用，请先从实例回收站恢复")
 	errDesktopProfileChanged  = errors.New("账号或授权已变化，请刷新后重试")
 	errDesktopProfileStorage  = errors.New("无法读取或保存本机实例及凭据")
+	errDesktopBatchStopped    = errors.New("已停止后续打开")
 )
 
 func (a *App) KeyDesktopCreate(id int64) error {
@@ -50,6 +51,22 @@ func (a *App) KeyDesktopCreate(id int64) error {
 
 func (a *App) KeyDesktopOpen(id int64) error {
 	return a.applyDesktopProfile(a, id, desktopOpen, a.confirmDesktopProfile)
+}
+
+func (a *App) KeyDesktopBeginBatch() (string, error) {
+	return a.keyDesktop().BeginOpenBatch()
+}
+
+func (a *App) KeyDesktopOpenBatch(id int64, batch string) error {
+	ctx := a.keyDesktop().OpenBatchContext(batch)
+	if ctx == nil {
+		return errDesktopBatchStopped
+	}
+	return a.applyDesktopProfileContext(ctx, a, id, desktopOpen, a.confirmDesktopProfile)
+}
+
+func (a *App) KeyDesktopCancelBatch(batch string) {
+	a.keyDesktop().CancelOpenBatch(batch)
 }
 
 func (a *App) refreshDesktopProfile(id int64) error {
@@ -69,12 +86,89 @@ func (a *App) confirmDesktopProfile(ctx context.Context, c keyPouchOpenClaim) bo
 }
 
 func (a *App) applyDesktopProfile(store desktopProfileStore, id int64, action desktopProfileAction, confirm func(context.Context, keyPouchOpenClaim) bool) error {
+	return a.applyDesktopProfileContext(context.Background(), store, id, action, confirm)
+}
+
+type desktopLaunch struct {
+	ctx       context.Context
+	profileID string
+	record    desktopProfileRecord
+	directory string
+}
+
+type desktopOpenTarget struct {
+	batch           context.Context
+	name, directory string
+}
+
+func (a *App) applyDesktopProfileContext(batch context.Context, store desktopProfileStore, id int64, action desktopProfileAction, confirm func(context.Context, keyPouchOpenClaim) bool) error {
+	var launch desktopLaunch
+	if err := a.prepareDesktopProfile(batch, store, id, action, confirm, &launch); err != nil || action != desktopOpen {
+		return err
+	}
+	// A full running-instance limit must not block another account's
+	// preparation, focusing a running window, stopping or changing sites.
+	release, _ := a.acquireInstanceLaunchSlotContext(batch, launch.profileID)
+	if err := a.startDesktopProfile(batch, store, launch); err != nil {
+		release()
+		return err
+	}
+	// The process owns its slot until it stops, even if focus fails.
+	if reason := a.focusKeyPouchWindow(launch.ctx, launch.profileID, keypouch.DesktopFocus); reason != "" {
+		return desktopProfileFailure(reason)
+	}
+	a.notifyKeyPouchRuntime()
+	return nil
+}
+
+func (a *App) startDesktopProfile(batch context.Context, store desktopProfileStore, launch desktopLaunch) error {
+	a.keyPouchActionMu.Lock()
+	defer a.keyPouchActionMu.Unlock()
+	if batch.Err() != nil {
+		return errDesktopBatchStopped
+	}
+	a.runtimeMu.RLock()
+	stopped := a.runtimeStopped || a.backgroundTasksBlocked
+	a.runtimeMu.RUnlock()
+	rec := launch.record
+	if stopped || launch.ctx.Err() != nil || rec.Site != a.keyPouchSite() {
+		return errDesktopProfileChanged
+	}
+	// Waiting for admission can take arbitrarily long. Revalidate both
+	// the local binding and the account before starting the process.
+	links, err := store.desktopLinks()
+	if err != nil || links[rec.ID] != launch.profileID || desktopProfileTaken(links, rec.ID, launch.profileID) {
+		return errDesktopProfileConflict
+	}
+	if latest, err := store.desktopProfile(rec.ID); err != nil || latest != rec {
+		return errDesktopProfileChanged
+	}
+	_, err = a.startBrowserInstanceWithInput(browserStartInput{
+		ProfileID:   launch.profileID,
+		desktopOpen: &desktopOpenTarget{batch: batch, name: rec.Email, directory: launch.directory},
+	})
+	if err != nil {
+		if errors.Is(err, errDesktopProfileChanged) {
+			return err
+		}
+		if batch.Err() != nil {
+			return errDesktopBatchStopped
+		}
+		return desktopProfileFailure("open_failed")
+	}
+	return nil
+}
+
+func (a *App) prepareDesktopProfile(batch context.Context, store desktopProfileStore, id int64, action desktopProfileAction, confirm func(context.Context, keyPouchOpenClaim) bool, launch *desktopLaunch) error {
 	if id <= 0 || a == nil || a.browserMgr == nil || a.browserMgr.ProfileDAO == nil || a.browserMgr.GroupDAO == nil {
 		return errors.New("账号或实例管理器不可用")
 	}
 	// Serialize with site switching, signed opens, pairing and local rebinds.
 	a.keyPouchActionMu.Lock()
 	defer a.keyPouchActionMu.Unlock()
+	if batch.Err() != nil {
+		return errDesktopBatchStopped
+	}
 	a.runtimeMu.RLock()
 	ctx, stopped := a.ctx, a.runtimeStopped || a.backgroundTasksBlocked
 	a.runtimeMu.RUnlock()
@@ -165,8 +259,11 @@ func (a *App) applyDesktopProfile(store desktopProfileStore, id int64, action de
 				// The user can switch accounts or edit this record while the
 				// native dialog is open. The native resolver rechecks the profile.
 				latest, err := store.desktopProfile(id)
-				return err == nil && latest == rec && ctx.Err() == nil
+				return err == nil && latest == rec && ctx.Err() == nil && batch.Err() == nil
 			})
+			if batch.Err() != nil && reason != "" {
+				return errDesktopBatchStopped
+			}
 			if reason != "" {
 				return desktopProfileFailure(reason)
 			}
@@ -183,19 +280,8 @@ func (a *App) applyDesktopProfile(store desktopProfileStore, id int64, action de
 			return err
 		}
 	}
-	if err := a.updateDesktopProfile(ctx, rec, profileID, c); err != nil {
-		return err
-	}
-	if action == desktopOpen {
-		if latest, err := store.desktopProfile(id); err != nil || latest != rec || ctx.Err() != nil {
-			return errDesktopProfileChanged
-		}
-		if reason := a.openKeyPouchWindow(ctx, profileID, keypouch.DesktopFocus); reason != "" {
-			return desktopProfileFailure(reason)
-		}
-		a.notifyKeyPouchRuntime()
-	}
-	return nil
+	*launch = desktopLaunch{ctx: ctx, profileID: profileID, record: rec}
+	return a.updateDesktopProfile(launch, c)
 }
 
 func desktopProfileTaken(links map[int64]string, id int64, profileID string) bool {
@@ -209,7 +295,8 @@ func desktopProfileTaken(links map[int64]string, id int64, profileID string) boo
 
 // The lock must span the pending-secret check and the rename. An extension
 // can stage a password for writeback without holding keyPouchActionMu.
-func (a *App) updateDesktopProfile(ctx context.Context, rec desktopProfileRecord, profileID string, claim keyPouchOpenClaim) error {
+func (a *App) updateDesktopProfile(launch *desktopLaunch, claim keyPouchOpenClaim) error {
+	ctx, rec, profileID := launch.ctx, launch.record, launch.profileID
 	m := a.browserMgr
 	m.Mutex.Lock()
 	var updated *BrowserProfile
@@ -230,6 +317,7 @@ func (a *App) updateDesktopProfile(ctx context.Context, rec desktopProfileRecord
 	if !a.uniqueGPTProfileDirLocked(p) {
 		return errDesktopProfileConflict
 	}
+	launch.directory = m.ResolveUserDataDir(p)
 	for _, other := range m.Profiles {
 		if other != nil && other.ProfileId != profileID && strings.EqualFold(other.ProfileName, rec.Email) {
 			return errDesktopProfileConflict
