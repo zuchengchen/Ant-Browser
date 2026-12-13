@@ -300,7 +300,7 @@ func (m *Manager) settleBuiltinReplacement(pending *Extension, successorID strin
 }
 
 // SyncBuiltinExtensions 把内置插件同步到 data/extensions 并登记到数据库。
-// 已存在时保留启用状态和默认安装设置。登录 GPT 和 MOFA 插件按交付时的完整性校验修复文件。
+// 已存在时保留启用状态和默认安装设置。接收凭据的插件按交付时的完整性校验修复文件。
 // 被手动安装的同名同版本插件取代过的内置插件会跳过登记，直到取代者被删除。
 func (m *Manager) SyncBuiltinExtensions() error {
 	if m == nil || m.ExtensionDAO == nil {
@@ -342,6 +342,17 @@ func (m *Manager) SyncBuiltinExtensions() error {
 		iconDataURL := extensionIconDataURL(iconPath, iconData)
 
 		targetDir := filepath.Clean(m.ResolveRelativePath(filepath.Join("data", "extensions", spec.ID)))
+		existing, lookupErr := m.ExtensionDAO.Get(spec.ID)
+		if lookupErr != nil && lookupErr != sql.ErrNoRows {
+			log.Warn("读取内置插件记录失败", logger.F("extension_id", spec.ID), logger.F("error", lookupErr))
+			continue
+		}
+		// 手动安装的 Outlook 插件可能复用内置 ID，没有单独的取代标记。
+		outlook := spec.ID == OutlookLoginExtensionID || spec.ID == ChatGPTRebindExtensionID
+		if outlook && lookupErr == nil && strings.TrimSpace(existing.SourceURL) != "" && !isBuiltinExtensionSource(existing.SourceURL) {
+			continue
+		}
+
 		var needsWrite bool
 		writeFiles := replaceBuiltinExtensionFiles
 		switch spec.ID {
@@ -351,9 +362,12 @@ func (m *Manager) SyncBuiltinExtensions() error {
 			needsWrite = VerifyMofaImportFiles(targetDir) != nil
 		case OpenAIAnalyticsExtensionID:
 			needsWrite = verifyBuiltinExtensionFiles(targetDir, sourceDir, manifest.Name) != nil
+		case OutlookLoginExtensionID:
+			needsWrite = VerifyOutlookLoginFiles(targetDir) != nil
+		case ChatGPTRebindExtensionID:
+			needsWrite = VerifyChatGPTRebindFiles(targetDir) != nil
 		case ChatGPTEmailSetupExtensionID:
 			needsWrite = VerifyChatGPTEmailSetupFiles(targetDir) != nil
-			writeFiles = replaceBuiltinExtensionFiles
 		default:
 			needsWrite = m.builtinExtensionNeedsWrite(targetDir, manifest.Version)
 			writeFiles = writeBuiltinExtensionFiles
@@ -366,13 +380,8 @@ func (m *Manager) SyncBuiltinExtensions() error {
 			log.Info("内置插件已解包", logger.F("dir", targetDir), logger.F("version", manifest.Version))
 		}
 
-		existing, err := m.ExtensionDAO.Get(spec.ID)
-		if err != nil && err != sql.ErrNoRows {
-			log.Warn("读取内置插件记录失败", logger.F("extension_id", spec.ID), logger.F("error", err))
-			continue
-		}
 		now := time.Now().Format(time.RFC3339)
-		if err == sql.ErrNoRows {
+		if lookupErr == sql.ErrNoRows {
 			register := m.ExtensionDAO.Upsert
 			if dao, ok := m.ExtensionDAO.(*SQLiteExtensionDAO); ok && (spec.ID == OpenAIAnalyticsExtensionID || spec.ID == ChatGPTEmailSetupExtensionID) {
 				register = dao.registerAnalyticsDefault
@@ -457,7 +466,8 @@ func replaceBuiltinExtensionFiles(sourceDir, targetDir string) error {
 	if err != nil {
 		return err
 	}
-	if info.IsDir() {
+	// 只为随包提供 site.json 的插件保留站点配置，否则残留文件会导致完整性校验失败。
+	if _, siteErr := fs.Stat(builtinExtensionFS, path.Join(sourceDir, "site.json")); info.IsDir() && siteErr == nil {
 		siteFile := filepath.Join(targetDir, "site.json")
 		site, err := os.Lstat(siteFile)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
