@@ -156,3 +156,6 @@ func (d *Device) request(ctx context.Context, path string, input, output any, si
 	}
 	return json.NewDecoder(io.LimitReader(resp.Body, 16<<20)).Decode(output)
 }
+
+// DesktopID is the public fingerprint used by the paired device and sync sessions.
+func (d *Device) DesktopID() string { return d.id }

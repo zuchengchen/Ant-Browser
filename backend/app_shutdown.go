@@ -9,6 +9,7 @@ import (
 )
 
 func (a *App) shutdown(ctx context.Context) {
+	defer a.closeKeyDesktop()
 	log := logger.New("App")
 	a.stopRuntimeEvents()
 	a.stopBackupScheduler()

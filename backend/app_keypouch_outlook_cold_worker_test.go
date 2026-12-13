@@ -107,6 +107,9 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	checkColdOutlookTransport(t, oldPort)
 	oldCDP, oldDebug := newColdOutlookCDP(t, oldPort, coldOutlookWorkerURL)
 	observeColdOutlookWorker(t, oldDebug, func() bool { return oldCDP.activatedRunning.Load() }, false)
+	// Exercise an existing installation. Closing Chrome directly after first
+	// activation can race persistence of the old service worker registration.
+	waitColdOutlookWorkerIdle(t, oldPort, coldOutlookWorkerURL)
 	closeOld()
 	restore()
 
@@ -206,6 +209,16 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 	}
 	t.Log("The signed instance open staged the Outlook credential, and replay retained it without opening Outlook.")
 	ui.activateOutlookToolbar(t, profileDir)
+	// The toolbar now opens a background tab without stealing focus.
+	// Simulate the user switching to that tab on the loopback-only fixture.
+	var fixtureTab string
+	waitColdOutlook(t, 5*time.Second, "the new local fixture tab", func() bool {
+		fixtureTab = coldOutlookTarget(t, browserPort, "page", "https://outlook.live.com/mail/?prompt=select_account")
+		return fixtureTab != ""
+	})
+	if _, err := cdpBrowserCallResult(browserPort, "Target.activateTarget", map[string]any{"targetId": fixtureTab}); err != nil {
+		t.Fatal("could not select the local fixture tab:", err)
+	}
 	waitColdOutlook(t, coldOutlookRedirectTime+12*time.Second, "challenge after submitting the recovery address", func() bool {
 		return coldOutlookTarget(t, browserPort, "page", coldOutlookChallenge) != ""
 	})
@@ -244,8 +257,18 @@ func waitColdOutlookWorkerIdle(t *testing.T, port int, workerURL string) {
 		return coldOutlookTarget(t, port, "service_worker", workerURL) != ""
 	})
 	// A browser-level target query does not attach to or keep the worker awake.
+	// Chrome can drop a target while its registration is still transitioning.
+	// Require the worker to stay absent before probing the cold channel.
+	var absentSince time.Time
 	waitColdOutlook(t, 40*time.Second, "idle worker for "+workerURL, func() bool {
-		return coldOutlookTarget(t, port, "service_worker", workerURL) == ""
+		if coldOutlookTarget(t, port, "service_worker", workerURL) != "" {
+			absentSince = time.Time{}
+			return false
+		}
+		if absentSince.IsZero() {
+			absentSince = time.Now()
+		}
+		return time.Since(absentSince) >= time.Second
 	})
 }
 

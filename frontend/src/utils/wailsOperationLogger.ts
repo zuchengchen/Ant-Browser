@@ -42,7 +42,8 @@ export function installWailsOperationLogger() {
 
   Object.keys(app).forEach((method) => {
     const original = app[method]
-    if (typeof original !== 'function' || SKIP_METHODS.has(method)) return
+    // Key requests include private records. Keep their payloads and errors out of ordinary operation logs.
+    if (typeof original !== 'function' || SKIP_METHODS.has(method) || method.startsWith('KeyDesktop')) return
 
     app[method] = (...args: unknown[]) => {
       const startedAt = performance.now()

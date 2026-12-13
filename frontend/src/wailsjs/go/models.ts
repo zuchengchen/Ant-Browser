@@ -2693,6 +2693,55 @@ export namespace config {
 
 }
 
+export namespace keydesk {
+
+	export class Reply {
+	    status: number;
+	    body: string;
+
+	    static createFrom(source: any = {}) {
+	        return new Reply(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.status = source["status"];
+	        this.body = source["body"];
+	    }
+	}
+	export class Status {
+	    state: string;
+	    pending: number;
+	    conflicts: number;
+	    downloads: number;
+	    last: string;
+	    error: string;
+	    username: string;
+	    site: string;
+	    passwordSet: boolean;
+	    minutes: number;
+
+	    static createFrom(source: any = {}) {
+	        return new Status(source);
+	    }
+
+	    constructor(source: any = {}) {
+	        if ('string' === typeof source) source = JSON.parse(source);
+	        this.state = source["state"];
+	        this.pending = source["pending"];
+	        this.conflicts = source["conflicts"];
+	        this.downloads = source["downloads"];
+	        this.last = source["last"];
+	        this.error = source["error"];
+	        this.username = source["username"];
+	        this.site = source["site"];
+	        this.passwordSet = source["passwordSet"];
+	        this.minutes = source["minutes"];
+	    }
+	}
+
+}
+
 export namespace launchcode {
 	
 	export class LaunchRequestParams {

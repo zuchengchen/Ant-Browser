@@ -8,6 +8,7 @@ import {browser} from '../models';
 import {proxy} from '../models';
 import {logger} from '../models';
 import {launchcode} from '../models';
+import {keydesk} from '../models';
 import {time} from '../models';
 
 export function ApplyAppUpdate(arg1:string,arg2:string):Promise<void>;
@@ -429,6 +430,22 @@ export function GetRunningInstances():Promise<Array<browser.Profile>>;
 export function InstallAutomationRuntime():Promise<Record<string, any>>;
 
 export function IsAppReady():Promise<boolean>;
+
+export function KeyDesktopControl(arg1:string,arg2:string):Promise<string>;
+
+export function KeyDesktopCreate(arg1:number):Promise<void>;
+
+export function KeyDesktopExport(arg1:string,arg2:string):Promise<void>;
+
+export function KeyDesktopLink(arg1:string):Promise<void>;
+
+export function KeyDesktopOpen(arg1:number):Promise<void>;
+
+export function KeyDesktopRequest(arg1:string,arg2:string,arg3:string):Promise<keydesk.Reply>;
+
+export function KeyDesktopRunning():Promise<Array<number>>;
+
+export function KeyDesktopStatus():Promise<keydesk.Status>;
 
 export function ListGroups():Promise<Array<browser.GroupWithCount>>;
 

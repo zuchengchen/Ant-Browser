@@ -234,6 +234,7 @@ func (a *App) updateKeyPouchSiteLocked(next string, save func() error) error {
 		err = errors.Join(err, a.syncKeyPouchExtensionSite(next))
 	}
 	if next != before {
+		a.closeKeyDesktop()
 		a.reloadKeyPouchSiteLocked()
 	}
 	return err

@@ -10,6 +10,7 @@ import { lazyNamed } from "./routes/lazyNamed";
 import { useNotificationStore } from "./store/notificationStore";
 import { useBackupStore } from "./store/backupStore";
 import { waitForAppReady } from "./utils/appReady";
+import { preserveKeyEditor } from "./modules/keypouch/leave";
 import { installWailsOperationLogger } from "./utils/wailsOperationLogger";
 import {
   ForceQuit as ForceQuitApp,
@@ -317,9 +318,16 @@ function WindowCloseControl() {
   const confirmAction = (action: CloseAction) => {
     if (phaseRef.current !== "confirm") return;
     changePhase(action);
+    // Flush on confirmation, then check for edits made during the closing animation.
+    const saving = preserveKeyEditor();
     closeActionTimerRef.current = window.setTimeout(async () => {
       closeActionTimerRef.current = null;
       try {
+        if (!(await saving) || !(await preserveKeyEditor())) {
+          changePhase("idle");
+          toast.warning("请等待当前操作完成或重试草稿保存后再关闭。");
+          return;
+        }
         if (action === "tray") {
           WindowHide();
           changePhase("idle");

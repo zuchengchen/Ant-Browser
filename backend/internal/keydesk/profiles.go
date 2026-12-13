@@ -1,0 +1,103 @@
+package keydesk
+
+import (
+	"fmt"
+	"strconv"
+
+	"ant-chrome/backend/internal/keydesk/store"
+)
+
+type Profile struct {
+	ID, GroupID                                 int64
+	UID, Site, Email, GroupName                 string
+	Password, TOTPSecret, RawInfo               string
+	OutlookEmail, OutlookPassword, EmailCodeURL string
+	Deleted, Conflict                           bool
+}
+
+func (c *Client) Profile(id int64) (p Profile, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.v
+	if v == nil || c.status.State == "recovery" {
+		return p, errSession
+	}
+	r, err := v.st.GetRecord(c.ctx, id, true)
+	if err != nil {
+		return p, err
+	}
+	p.ID, p.Site, p.GroupID, p.Email, p.Deleted = id, c.site, r.GroupID, r.Username, r.DeletedAt != nil
+	if r.Password != nil {
+		p.Password = *r.Password
+	}
+	if r.TOTPSecret != nil {
+		p.TOTPSecret = *r.TOTPSecret
+	}
+	for _, f := range v.st.ListFields(true) {
+		if f.Role == store.RawInfoRole {
+			p.RawInfo, _ = r.Fields[strconv.FormatInt(f.ID, 10)].(string)
+		}
+	}
+	err = v.db.QueryRow(`SELECT h.uid,g.name,
+ EXISTS(SELECT 1 FROM desk_links WHERE id=? AND uid<>h.uid) OR EXISTS(SELECT 1 FROM desk_conflict c JOIN desk_pending p USING(op) WHERE p.kind='record' AND p.id=h.id)
+ FROM desktop_head h,grp g WHERE h.kind='record' AND h.id=? AND g.id=?`, id, fmt.Sprint(id), p.GroupID).Scan(&p.UID, &p.GroupName, &p.Conflict)
+	if err == nil && !p.Conflict {
+		p.OutlookEmail, p.OutlookPassword, p.EmailCodeURL, err = v.st.DesktopMailbox(c.ctx, id, r.Version)
+	}
+	return p, err
+}
+func (c *Client) Links() (map[int64]string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.v == nil || c.status.State == "recovery" {
+		return nil, errSession
+	}
+	rows, err := c.v.db.Query("SELECT id,profile FROM desk_links")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[int64]string{}
+	for rows.Next() {
+		var id int64
+		var profile string
+		if err = rows.Scan(&id, &profile); err != nil {
+			return nil, err
+		}
+		out[id] = profile
+	}
+	return out, rows.Err()
+}
+func (c *Client) Bind(id int64, uid, profile string) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.v
+	if v == nil || c.status.State == "recovery" {
+		return errSession
+	}
+	tx, err := v.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var valid bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM desktop_head WHERE kind='record' AND id=? AND uid=?)", fmt.Sprint(id), uid).Scan(&valid); err != nil || !valid {
+		return store.ErrConflict
+	}
+	var same bool
+	if err = tx.QueryRow("SELECT EXISTS(SELECT 1 FROM desk_links WHERE id=? AND uid=? AND profile=?)", id, uid, profile).Scan(&same); err != nil || same {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO desk_links VALUES(?,?,?)", id, uid, profile); err != nil {
+		return err
+	}
+	if err = v.event(c.ctx, tx, map[string]string{"type": "binding", "entity": fmt.Sprint(id), "uid": uid, "profile": profile}); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err != nil {
+		return err
+	}
+	c.report()
+	c.signal()
+	return nil
+}

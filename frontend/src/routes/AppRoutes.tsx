@@ -1,6 +1,11 @@
 import { Navigate, Route, Routes } from "react-router-dom";
 import { lazyNamed } from "./lazyNamed";
 
+const KeySyncPage = lazyNamed(() => import("../modules/keySync/KeySyncPage"), "KeySyncPage");
+const KeyDesktopPage = lazyNamed(
+  () => import("../modules/keypouch/KeyDesktopPage"),
+  "KeyDesktopPage",
+);
 const SettingsPage = lazyNamed(
   () => import("../modules/settings/SettingsPage"),
   "SettingsPage",
@@ -85,7 +90,9 @@ const AutomationScriptDetailPage = lazyNamed(
 export function AppRoutes() {
   return (
     <Routes>
-      <Route path="/" element={<Navigate to="/browser/list" replace />} />
+      <Route path="/" element={<Navigate to="/key" replace />} />
+      <Route path="/key" element={<KeyDesktopPage />} />
+      <Route path="/key/sync" element={<KeySyncPage />} />
       <Route path="/charts" element={<ChartsPage />} />
       <Route path="/settings" element={<SettingsPage />} />
       <Route path="/system/backup" element={<BackupPage />} />

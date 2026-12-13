@@ -180,7 +180,7 @@ func (m *Manager) copyProfile(profileId string, newName string, dest *copyDestin
 		}
 		return nil, err
 	}
-	log.Info("实例复制成功", logger.F("src_id", profileId), logger.F("new_id", newId), logger.F("new_name", profileName))
+	log.Info("实例复制成功", logger.F("src_id", profileId), logger.F("new_id", newId))
 	m.ensureProfileLaunchCode(profile)
 	return profile, nil
 }

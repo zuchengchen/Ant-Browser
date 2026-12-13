@@ -842,6 +842,38 @@ export function IsAppReady() {
   return window['go']['main']['App']['IsAppReady']();
 }
 
+export function KeyDesktopControl(arg1, arg2) {
+  return window['go']['main']['App']['KeyDesktopControl'](arg1, arg2);
+}
+
+export function KeyDesktopCreate(arg1) {
+  return window['go']['main']['App']['KeyDesktopCreate'](arg1);
+}
+
+export function KeyDesktopExport(arg1, arg2) {
+  return window['go']['main']['App']['KeyDesktopExport'](arg1, arg2);
+}
+
+export function KeyDesktopLink(arg1) {
+  return window['go']['main']['App']['KeyDesktopLink'](arg1);
+}
+
+export function KeyDesktopOpen(arg1) {
+  return window['go']['main']['App']['KeyDesktopOpen'](arg1);
+}
+
+export function KeyDesktopRequest(arg1, arg2, arg3) {
+  return window['go']['main']['App']['KeyDesktopRequest'](arg1, arg2, arg3);
+}
+
+export function KeyDesktopRunning() {
+  return window['go']['main']['App']['KeyDesktopRunning']();
+}
+
+export function KeyDesktopStatus() {
+  return window['go']['main']['App']['KeyDesktopStatus']();
+}
+
 export function ListGroups() {
   return window['go']['main']['App']['ListGroups']();
 }

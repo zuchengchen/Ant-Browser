@@ -7,6 +7,7 @@ import {
   Bookmark,
   BookOpen,
   FileText,
+  KeyRound,
   LayoutDashboard,
   ListChecks,
   Monitor,
@@ -39,6 +40,7 @@ import type { AppUpdateInfo } from "../../modules/profile/types";
 import logoImage from "../../resources/images/logo.png";
 
 const iconMap: Record<string, LucideIcon> = {
+  KeyRound,
   LayoutDashboard,
   Settings,
   Database,
@@ -58,6 +60,7 @@ const iconMap: Record<string, LucideIcon> = {
   BookOpen,
   Tag,
   Info,
+  RefreshCw,
 };
 
 function getIcon(iconName: string): LucideIcon {
@@ -103,19 +106,19 @@ export function Sidebar() {
 
   const isItemActive = (path: string) =>
     location.pathname === path ||
-    (path !== "/" && location.pathname.startsWith(`${path}/`));
+    (path !== "/" && path !== "/key" && location.pathname.startsWith(`${path}/`));
 
   return (
     <aside
       className={clsx(
         "bg-[var(--color-bg-surface)] flex flex-col transition-all duration-300 border-r border-[var(--color-border-default)]",
-        sidebarCollapsed ? "w-16" : "w-60",
+        sidebarCollapsed ? "w-16 shrink-0" : "w-[220px] shrink-0",
       )}
     >
       {/* Logo */}
       <div
         className={clsx(
-          "h-14 flex items-center border-b border-[var(--color-border-muted)]",
+          "h-[52px] shrink-0 flex items-center border-b border-[var(--color-border-default)]",
           sidebarCollapsed ? "justify-center px-2" : "px-5",
         )}
       >
@@ -167,15 +170,15 @@ export function Sidebar() {
       </div>
 
       {/* Navigation */}
-      <nav className="flex-1 py-4 px-3 space-y-4 overflow-y-auto">
+      <nav className="flex-1 py-3 px-2 space-y-4 overflow-y-auto">
         {navigationConfig.map((section) => (
           <div key={section.title}>
             {!sidebarCollapsed && (
-              <h3 className="px-3 mb-2 text-[10px] font-semibold text-[var(--color-text-muted)] uppercase tracking-widest">
+              <h3 className="px-2.5 mb-1.5 text-xs font-medium text-[var(--color-text-muted)]">
                 {section.title}
               </h3>
             )}
-            <div className="space-y-1">
+            <div className="space-y-0.5">
               {section.items.map((item) => {
                 const Icon = getIcon(item.icon);
                 const isActive = isItemActive(item.path);
@@ -187,12 +190,13 @@ export function Sidebar() {
                     title={sidebarCollapsed ? item.name : undefined}
                     className={clsx(
                       "relative flex items-center rounded-lg transition-all duration-150",
+                      item.path === "/key" && "key-home",
                       isActive
-                        ? "bg-[var(--color-accent)] text-[var(--color-text-inverse)] shadow-sm"
+                        ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)]"
                         : "text-[var(--color-text-secondary)] hover:bg-[var(--color-accent-muted)] hover:text-[var(--color-text-primary)]",
                       sidebarCollapsed
                         ? "justify-center w-10 h-10 mx-auto"
-                        : "px-3 py-2.5 gap-3",
+                        : "px-2.5 py-1.5 gap-2.5",
                     )}
                   >
                     <Icon className="w-[18px] h-[18px] flex-shrink-0" />
@@ -218,6 +222,9 @@ export function Sidebar() {
                 );
               })}
             </div>
+            {section.items.some((item) => item.path === "/key") && (
+              <div id="key-navigation" className="key-desktop" hidden={sidebarCollapsed} />
+            )}
           </div>
         ))}
       </nav>
@@ -248,7 +255,7 @@ export function Sidebar() {
           className={clsx(
             "flex items-center rounded-lg transition-all duration-150",
             isItemActive("/profile")
-              ? "bg-[var(--color-accent)] text-[var(--color-text-inverse)] shadow-sm"
+              ? "bg-[var(--color-accent-muted)] text-[var(--color-accent)]"
               : "text-[var(--color-text-secondary)] hover:bg-[var(--color-accent-muted)] hover:text-[var(--color-text-primary)]",
             sidebarCollapsed
               ? "relative mx-auto h-10 w-10 justify-center"

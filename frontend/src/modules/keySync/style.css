@@ -1,0 +1,124 @@
+.key-sync {
+  --ks-bg: var(--color-bg-base, #f6f7f9);
+  --ks-paper: var(--color-bg-surface, #fff);
+  --ks-line: var(--color-border-default, #dfe3e8);
+  --ks-muted: var(--color-text-secondary, #667085);
+  --ks-blue: #2563eb;
+  --ks-ink: #1d4ed8;
+  --ks-select: #e8efff;
+  --ks-danger: #b42318;
+  --ks-good: #067647;
+  color: var(--color-text-primary, #1f2328);
+  font: 14px/1.5 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  padding-bottom: 16px;
+}
+[data-theme='dark'] .key-sync {
+  --ks-ink: #93bdff;
+  --ks-select: #1c2d48;
+  --ks-danger: #ff9188;
+  --ks-good: #74d6a4;
+  color-scheme: dark;
+}
+.key-sync h2, .key-sync h3 { font-weight: 600; line-height: 1.55; }
+.key-sync h2 { font-size: 18px; }
+.key-sync h3 { font-size: 15px; }
+.key-sync button, .key-sync a, .key-sync label, .key-sync .ks-choices, .key-sync .ks-flex {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.key-sync button, .key-sync input:not([type='checkbox']):not([type='radio']), .key-sync select,
+.key-sync .ks-primary {
+  color: inherit;
+  background: var(--ks-paper);
+  border: 1px solid var(--ks-line);
+  border-radius: 6px;
+  padding: 5px 10px;
+  line-height: 20px;
+  font-size: 14px;
+  font-weight: 400;
+}
+.key-sync button { justify-content: center; white-space: nowrap; }
+.key-sync input { accent-color: var(--ks-blue); }
+.key-sync a { color: var(--ks-ink); }
+.key-sync .ks-primary { background: var(--ks-blue); border-color: var(--ks-blue); color: white; }
+.key-sync button:hover:not(:disabled) { border-color: var(--ks-blue); color: var(--ks-ink); }
+.key-sync .ks-primary:hover:not(:disabled) { background: #1d4ed8; color: white; }
+.key-sync button:disabled { cursor: not-allowed; opacity: .55; }
+.key-sync :focus-visible { outline: 2px solid var(--ks-ink); outline-offset: 2px; }
+.key-sync .ks-header, .key-sync .ks-strip, .key-sync .ks-summary, .key-sync .ks-tabs {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 10px 14px;
+  min-width: 0;
+}
+.key-sync .ks-header, .key-sync .ks-panel, .key-sync .ks-access {
+  background: var(--ks-paper);
+  border: 1px solid var(--ks-line);
+  border-radius: 8px;
+}
+.key-sync .ks-header h2 { border-left: 1px solid var(--ks-line); padding-left: 12px; }
+.key-sync .ks-header .ks-grow { flex-basis: 140px; }
+.key-sync .ks-grow { flex: 1; min-width: 0; }
+.key-sync .ks-muted, .key-sync .ks-state, .key-sync .ks-summary { color: var(--ks-muted); font-size: 13px; }
+.key-sync .ks-danger, .key-sync .ks-error, .key-sync .ks-recovery { color: var(--ks-danger); }
+.key-sync .ks-ok, .key-sync .ks-online { color: var(--ks-good); }
+.key-sync .ks-syncing { color: var(--ks-ink); }
+.key-sync .ks-state::before { content: ''; background: currentColor; display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; }
+.key-sync .ks-summary { gap: 10px 22px; }
+.key-sync .ks-summary b { margin-left: 4px; font-weight: 600; color: var(--color-text-primary); }
+.key-sync .ks-tabs { padding: 4px 0 10px; gap: 6px; }
+.key-sync .ks-tabs button[aria-current], .key-sync .ks-changed > th {
+  color: var(--ks-ink);
+  background-color: var(--ks-select);
+  border-color: var(--ks-select);
+}
+.key-sync .ks-notice, .key-sync .ks-empty { padding: 12px 14px; }
+.key-sync .ks-empty { color: var(--ks-muted); padding: 22px 14px; text-align: center; }
+.key-sync .ks-notice p, .key-sync .ks-security p, .key-sync .ks-access p, .key-sync .ks-confirm p { margin: 7px 0; }
+.key-sync .ks-alert { margin-top: 10px; border-left: 3px solid var(--ks-danger); background: var(--ks-paper); }
+.key-sync .ks-alert svg { color: var(--ks-danger); }
+.key-sync .ks-strip:not(:first-child), .key-sync .ks-scroll { border-top: 1px solid var(--ks-line); }
+.key-sync .ks-strip { gap: 8px 14px; }
+.key-sync .ks-scroll { min-width: 0; overflow: auto; }
+.key-sync table { width: 100%; border-collapse: collapse; text-align: left; }
+.key-sync td, .key-sync th { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--ks-line); }
+.key-sync th { background: var(--ks-bg); color: var(--ks-muted); font-size: 13px; font-weight: 500; }
+.key-sync tbody tr:last-child td, .key-sync tbody tr:last-child th { border-bottom: 0; }
+.key-sync td button { padding: 3px 9px; font-size: 13px; }
+.key-sync .ks-date { white-space: nowrap; width: 1%; color: var(--ks-muted); }
+.key-sync .ks-device { max-width: 190px; }
+.key-sync .ks-compare { table-layout: fixed; min-width: 700px; }
+.key-sync .ks-compare th:first-child { width: 137px; }
+.key-sync .ks-compare td { vertical-align: top; }
+.key-sync .ks-choices { gap: 10px; }
+.key-sync .ks-cell { display: flex; align-items: flex-start; gap: 5px; }
+.key-sync .ks-text { white-space: pre-wrap; max-height: 15rem; overflow-y: auto; }
+.key-sync .ks-icon { flex: none; color: var(--ks-muted); padding: 2px; border-color: transparent; }
+.key-sync .ks-access { margin: 36px auto; padding: 24px; max-width: 370px; }
+.key-sync .ks-access h3 { display: flex; align-items: center; gap: 6px; }
+.key-sync .ks-security { max-width: 510px; padding: 17px; }
+.key-sync .ks-security label:not(.ks-inline), .key-sync .ks-access label {
+  display: block; margin: 12px 0; color: var(--ks-muted);
+}
+.key-sync .ks-security label:not(.ks-inline) input, .key-sync .ks-access input { display: block; margin-top: 5px; width: 100%; }
+.key-sync .ks-security button, .key-sync .ks-access .ks-primary { display: block; margin-top: 14px; }
+.key-sync .ks-access .ks-primary { width: 100%; text-align: center; }
+.key-sync .ks-confirm {
+  padding: 19px;
+  width: min(440px, 92vw);
+  margin: auto;
+  background: var(--ks-paper);
+  border: 1px solid var(--ks-line);
+  color: inherit;
+  border-radius: 8px;
+}
+.key-sync .ks-confirm::backdrop { background: rgb(20 32 52 / 36%); }
+.key-sync .ks-confirm footer { margin-top: 12px; display: flex; justify-content: flex-end; gap: 8px; }
+
+.key-sync .ks-confirm .ks-critical { color: #fff; background: #b42318; border-color: #b42318; }

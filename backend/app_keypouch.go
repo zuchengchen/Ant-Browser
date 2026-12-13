@@ -21,6 +21,9 @@ var bundledKeyPouchURL string
 const missingKeyPouchSite = "请在「系统设置 → 基础设置 → KeyPouch 站点地址」填写站点地址并点击「保存」，然后返回 KeyPouch 网页配对。"
 
 func keyPouchFallbackSite() string {
+	if _, set := os.LookupEnv("ANT_KEYPOUCH_URL"); !set && bundledKeyPouchURL == "" {
+		return "https://key.mofa.love.gd"
+	}
 	if site := strings.TrimRight(strings.TrimSpace(os.Getenv("ANT_KEYPOUCH_URL")), "/"); site != "" {
 		return site
 	}
