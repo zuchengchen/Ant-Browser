@@ -66,9 +66,9 @@ export const localVault = {
     if (!entry.password) throw new VaultError('local_changed')
     return { email: entry.email, password: entry.password }
   },
-  async login(record, signal) {
+  async login(record, signal, report = true) {
     const entry = await selectedSnapshot(record, signal)
-    const attempt = await localLoginAttempt(entry, signal)
+    const attempt = report && await localLoginAttempt(entry, signal)
     signal.throwIfAborted()
     return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret, ...(attempt && { attempt }) }
   },

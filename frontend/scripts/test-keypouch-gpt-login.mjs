@@ -13,6 +13,9 @@ const settings = 'https://chatgpt.com/settings/account'
 const loginEntry = 'https://chatgpt.com/auth/login'
 const loginWith = 'https://chatgpt.com/auth/login_with?state=fixture'
 const authorize = auth + '/oauth/authorize?client_id=fixture'
+const helpCollection = 'https://help.openai.com/en/collections/3742473-chatgpt'
+const helpLogin = 'https://help.openai.com/auth/login?redirectTo=%2Fauth%2Flogin-success%3FreturnTo%3D%252Fen%252Fcollections%252F3742473-chatgpt'
+const helpLogout = 'https://help.openai.com/auth/logout'
 const tabId = 137
 
 class Element {
@@ -115,7 +118,8 @@ function browser(t, spec) {
       get: async id => {
         assert.equal(id, tabId)
         page.onTabPoll?.(page)
-        return { id, windowId: 1, url: page.url, pendingUrl: page.pendingUrl, status: 'complete', active: page.tabActive ?? page.world.document.visibilityState === 'visible' }
+        return { id, windowId: page.windowId ?? 1, incognito: page.incognito ?? false, url: page.url, pendingUrl: page.pendingUrl,
+          status: 'complete', active: page.tabActive ?? page.world.document.visibilityState === 'visible' }
       },
       reload: async id => {
         assert.equal(id, tabId)
@@ -1137,11 +1141,7 @@ test('email verification after submitting a password stays manual even if the pa
   assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
 })
 
-test('one normal email, password and authenticator submission, then verify the visible settings email', async t => {
-  const b = browser(t, { kind: 'email', url: auth + '/log-in-or-create-account', next: {
-    kind: 'password', text: email, next: { kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: verified },
-  } })
-  assert.equal((await b.run()).status, 'success')
+function assertLoginSubmissions(b) {
   assert.deepEqual(b.clicks.map(c => c.kind), ['email', 'password', 'totp'])
   assert.equal(b.clicks[0].value, email)
   assert.equal(b.clicks[1].value, password)
@@ -1150,7 +1150,162 @@ test('one normal email, password and authenticator submission, then verify the v
   const digest = createHmac('sha1', '12345678901234567890').update(counter).digest()
   const expected = ((digest.readUInt32BE(digest.at(-1) & 15) & 0x7fffffff) % 1000000).toString().padStart(6, '0')
   assert.equal(b.clicks[2].value, expected)
+}
+
+test('one normal email, password and authenticator submission, then verify the visible settings email', async t => {
+  const b = browser(t, { kind: 'email', url: auth + '/log-in-or-create-account', next: {
+    kind: 'password', text: email, next: { kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: verified },
+  } })
+  assert.equal((await b.run()).status, 'success')
+  assertLoginSubmissions(b)
   assert.equal(b.urls.at(-1), 'https://chatgpt.com/')
+})
+
+function helpLink(page, innerText, href, onClick) {
+  const body = page.world.document.body
+  const header = body.querySelector('header') || body.append('header')
+  return header.append('a', { innerText, href, onClick })
+}
+
+async function runHelp(b, selected = account) {
+  const outcome = await b.run(selected, undefined, { helpWindowId: 1 })
+  assert.equal(outcome.verdict, undefined)
+  assert.ok(!b.calls.some(call => call.url.startsWith('https://help.openai.com/') && (call.hasEmail || call.value)))
+  return outcome
+}
+
+test('the Help Center keeps an existing login without clicking or submitting anything', async t => {
+  const b = browser(t, { url: helpCollection })
+  let clicks = 0
+  helpLink(b.page, 'Logout', helpLogout, () => clicks++)
+  const outcome = await runHelp(b, null)
+  assert.equal(outcome.status, 'success')
+  assert.match(outcome.message, /帮助中心/)
+  assert.equal(clicks, 0)
+  assert.deepEqual(b.urls, [helpCollection])
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
+})
+
+test('the Help Center waits for its account menu and ignores language and navigation menus', async t => {
+  const b = browser(t, { url: helpCollection + '/?source=bookmark#topics' })
+  const header = b.page.world.document.body.append('header')
+  header.append('button', { 'aria-haspopup': 'listbox', 'aria-labelledby': 'language-picker-label' })
+  const menu = header.append('button', {
+    'aria-haspopup': 'menu', 'aria-label': 'Navigation', 'data-uniform': true,
+    'data-hc-item': JSON.stringify({ artifact_type: 'navigation', placement: 'header' }),
+  })
+  let polls = 0
+  b.page.onTabPoll = () => {
+    if (++polls === 3) menu['data-hc-item'] = JSON.stringify({ artifact_type: 'account_menu', placement: 'header' })
+  }
+  assert.equal((await runHelp(b, null)).status, 'success')
+  assert.equal(polls, 3)
+})
+
+test('the Help Center stops before Login without an account or after cancellation', async t => {
+  const b = browser(t, { url: helpCollection })
+  let clicks = 0
+  helpLink(b.page, 'Login', helpLogin, () => clicks++)
+  assert.equal((await runHelp(b, null)).status, 'loginRequired')
+  b.page.onInject = stage => { if (stage === 'helpLogin') b.controller.abort() }
+  assert.match((await runHelp(b)).message, /停止/)
+  assert.equal(clicks, 0)
+})
+
+test('the Help Center waits for the header and can return signed in without an account form', async t => {
+  const b = browser(t, { url: helpCollection })
+  let polls = 0, starts = 0
+  b.page.onTabPoll = page => {
+    if (++polls !== 3) return
+    helpLink(page, 'Login', helpLogin, () => {
+      starts++
+      helpLink(b.navigate({ url: helpCollection }), 'Logout', helpLogout)
+    })
+  }
+  assert.equal((await runHelp(b)).status, 'success')
+  assert.equal(starts, 1)
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
+})
+
+test('the Help Center starts one login and confirms the return after email, password and authenticator', async t => {
+  const b = browser(t, { url: helpCollection })
+  let starts = 0, logoutClicks = 0
+  const returned = { url: helpCollection, onTabPoll: page => {
+    page.onTabPoll = undefined
+    helpLink(page, 'Logout', helpLogout, () => logoutClicks++)
+  } }
+  helpLink(b.page, 'Login', helpLogin, () => {
+    starts++
+    b.navigate({ kind: 'email', url: auth + '/log-in-or-create-account', next: {
+      kind: 'password', text: email, next: {
+        kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: returned,
+      },
+    } })
+  })
+  const outcome = await runHelp(b)
+  assert.equal(outcome.status, 'success')
+  assert.match(outcome.message, /帮助中心/)
+  assert.equal(starts, 1)
+  assert.equal(logoutClicks, 0)
+  assertLoginSubmissions(b)
+  assert.deepEqual(b.urls, [helpCollection, auth + '/log-in-or-create-account', auth + '/log-in/password', auth + '/mfa/totp', helpCollection])
+})
+
+test('the Help Center requires its own visible login or logout control in the original window', async t => {
+  for (const [name, page, link] of [
+    ['missing controls', { text: 'Login or Logout' }],
+    ['article link', {}, 'article'],
+    ['foreign login link', {}, 'https://help.openai.com.example.test/auth/login'],
+    ['external return address', {}, 'https://help.openai.com/auth/login?redirectTo=https%3A%2F%2Fexample.test'],
+    ['nested external return', {}, helpLogin.replace('%252Fen', 'https%253A%252F%252Fexample.test%252Fen')],
+    ['wrong collection', { url: helpCollection.replace('3742473', '123') }, helpLogin],
+    ['other host', { url: helpCollection.replace('openai.com', 'openai.com.example.test') }, helpLogin],
+    ['password page before clicking Login', { kind: 'password', url: auth + '/log-in/password', text: email }],
+    ['moved tab', { windowId: 2 }, helpLogin],
+    ['private window', { incognito: true }, helpLogin],
+  ]) {
+    await t.test(name, async t => {
+      const b = browser(t, { url: helpCollection, ...page })
+      let starts = 0
+      if (link === 'article') b.page.main.append('a', { innerText: 'Login', href: helpLogin, onClick: () => starts++ })
+      else if (link) helpLink(b.page, 'Login', link, () => starts++)
+      assert.equal((await runHelp(b)).status, 'manual')
+      assert.equal(starts, 0)
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+    })
+  }
+})
+
+test('the Help Center never retries Login or fills credentials after a challenge or an unexpected redirect', async t => {
+  for (const [name, destination, message] of [
+    ['navigation stalled'],
+    ['returned signed out', { url: helpCollection }],
+    ['lookalike password page', { url: 'https://auth.openai.com.example.test/log-in/password', kind: 'password', text: email }],
+    ['foreign OAuth callback', { url: authorize + '&redirect_uri=https%3A%2F%2Fexample.test%2Fcallback' }, /身份验证/],
+    ['signup recovery', { kind: 'totp', url: auth + '/email-verification', text: 'Enter the verification code we just sent to sample@example.test to create your account' }, /注册页面/],
+    ['human challenge', { kind: 'password', text: email, iframe: 'https://challenges.cloudflare.com/turnstile/test' }],
+    ['unrelated ChatGPT settings', { ...verified, url: settings }],
+  ]) {
+    await t.test(name, async t => {
+      let starts = 0, restarts = 0
+      const b = browser(t, { url: helpCollection, restartLogin: () => restarts++ })
+      helpLink(b.page, 'Login', helpLogin, () => {
+        if (++starts > 1 || !destination) return
+        const page = b.navigate(destination)
+        if (page.url === helpCollection) helpLink(page, 'Login', helpLogin, () => starts++)
+      })
+      const outcome = await runHelp(b)
+      assert.equal(outcome.status, 'manual')
+      if (message) assert.match(outcome.message, message)
+      assert.equal(starts, 1)
+      assert.equal(restarts, 0)
+      assert.deepEqual(b.edits, [])
+      assert.deepEqual(b.clicks, [])
+    })
+  }
 })
 
 test('a combined password form uses the selected email, while an existing other session is retained', async t => {

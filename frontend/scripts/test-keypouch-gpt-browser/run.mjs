@@ -1,5 +1,5 @@
 // Run in the target Ant test instance's private Xvfb and D-Bus session.
-// node run.mjs PORT [--signup-password-recovery] < synthetic-account.json
+// node run.mjs PORT [--signup-password-recovery] [--cdp-action] < synthetic-account.json
 // Input contains email (.test), password, totpSecret, and optional source site.
 // This driver never supplies credentials to Ant or reads extension storage.
 import assert from 'node:assert/strict'
@@ -12,10 +12,11 @@ const require = createRequire(import.meta.url)
 const { chromium } = require(require.resolve('playwright', {
   paths: [process.cwd(), process.env.KEYPOUCH_PROJECT_DIR || process.cwd()],
 }))
-const [port, scenario] = process.argv.slice(2)
+const [port, ...scenarios] = process.argv.slice(2)
 assert(/^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536, '需要本机调试端口')
-const signupPasswordRecovery = scenario === '--signup-password-recovery'
-assert(scenario === undefined || signupPasswordRecovery, '未知的登录测试场景')
+const signupPasswordRecovery = scenarios.includes('--signup-password-recovery')
+const cdpAction = scenarios.includes('--cdp-action')
+assert(scenarios.every(flag => ['--signup-password-recovery', '--cdp-action'].includes(flag)), '未知的登录测试场景')
 const pickerURL = /^chrome-extension:\/\/[a-p]{32}\/accounts\.html$/
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
@@ -28,6 +29,8 @@ const bits = [...encoded].map(c => 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567'.indexOf(c)
 const secret = Buffer.from(bits.match(/.{8}/g).map(byte => parseInt(byte, 2)))
 const chat = 'https://chatgpt.com'
 const auth = 'https://auth.openai.com'
+const help = 'https://help.openai.com'
+const helpCollection = help + '/en/collections/3742473-chatgpt'
 const freshLoginPath = '/auth/login'
 const emailVerificationPath = '/email-verification'
 const emailVerificationURL = emailVerificationPath + '?auth_page=fixture'
@@ -36,7 +39,7 @@ const keyOrigin = fixture.site ? new URL(fixture.site).origin : undefined
 const marker = 'AntFixture' + randomUUID()
 const counts = {
   home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, emailVerifications: 0, passwordChoices: 0,
-  freshLogins: 0, passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, keyRequests: 0,
+  freshLogins: 0, passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, help: 0, keyRequests: 0,
 }
 const checkedHandoffs = new Set()
 let authenticated = false
@@ -234,6 +237,15 @@ async function intercept({ requestId, request }) {
       counts.keyRequests++
       return await abort()
     }
+    if (url.origin === help) {
+      if (url.pathname === '/favicon.ico') return await respond(404, '')
+      assert.equal(url.href, helpCollection, '已登录的帮助中心不应再次跳转')
+      assert.equal(request.method, 'GET')
+      assert.equal(counts.verified, 1, '须先核对 ChatGPT 账号再打开帮助中心')
+      counts.help++
+      return await html(`<!doctype html><title>Test Help Center</title>
+        <header><button aria-haspopup="menu" data-hc-item='{"artifact_type":"account_menu","placement":"header"}'>Test</button></header>`)
+    }
     if (url.origin === chat && url.pathname === '/') {
       if (authenticated) return await html(page('<button data-testid="profile-button" aria-label="Open profile menu">Profile</button>'))
       counts.home++
@@ -348,7 +360,17 @@ async function intercept({ requestId, request }) {
   }
 }
 
-function clickAction() {
+async function clickAction() {
+  // Headless desktops may have no AT-SPI registry. Chromium can dispatch
+  // the same extension action on the marked tab without OS input.
+  if (cdpAction) {
+    const { targetInfos } = await network.send('Target.getTargets', { filter: [{ type: 'tab' }] })
+    const tab = targetInfos.find(t => t.title === marker && t.url === stub.url())
+    const { extensions } = await network.send('Extensions.getExtensions')
+    const login = extensions.filter(e => e.enabled && e.name === '登录 GPT')
+    assert(tab && login.length === 1, '测试窗口或登录扩展不唯一')
+    return network.send('Extensions.triggerAction', { id: login[0].id, targetId: tab.targetId })
+  }
   return new Promise((resolve, reject) => {
     const filename = fileURLToPath(new URL('click-toolbar.py', import.meta.url))
     const process = spawn('/usr/bin/python3', [filename, marker], { stdio: ['ignore', 'ignore', 'inherit'] })
@@ -358,14 +380,14 @@ function clickAction() {
 }
 
 try {
-  // Each invocation has a fresh synthetic website session and intercepts both
+  // Each invocation has a fresh synthetic website session and intercepts all
   // official origins for all tabs before the action. The browser profile and
   // the desktop-provided extension snapshot remain intact.
   // Playwright context.route enables Fetch for "*" even with an origin
   // predicate. The explicit browser-level patterns leave privileged extension
   // scripts, styles and the toolbar worker on Chromium's normal loading path.
   network.on('Fetch.requestPaused', intercept)
-  const origins = [chat, auth, keyOrigin].filter(Boolean)
+  const origins = [chat, auth, help, keyOrigin].filter(Boolean)
   await network.send('Fetch.enable', { patterns: origins.map(origin => ({ urlPattern: origin + '/*' })) })
   // Reload any old progress page so a success message from another run
   // cannot satisfy this assertion. Reloading must not start a login.
@@ -391,18 +413,20 @@ try {
         }
       }
     }
-    if (counts.verified && picker?.isClosed()) break
+    if (counts.help && picker?.isClosed()) break
     await new Promise(resolve => setTimeout(resolve, 150))
   }
   if (failure) throw failure
-  assert(picker?.isClosed(), '核对登录账号后应关闭本次插件页面 ' + JSON.stringify(counts))
+  assert(picker?.isClosed(), '核对登录账号和帮助中心状态后应关闭本次插件页面 ' + JSON.stringify(counts))
+  assert(context.pages().some(tab => tab.url() === helpCollection), '应保留帮助中心标签页')
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
   assert.deepEqual(counts, {
     home: 1, logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
     passwordChoices: signupPasswordRecovery ? 0 : 1, freshLogins: signupPasswordRecovery ? 1 : 0,
-    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, keyRequests: 0,
+    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, help: 1, keyRequests: 0,
   })
-  console.log(JSON.stringify({ nativeToolbarClicks: 1, ...counts, selectedAccountMatched: true, pickerClosed: true }))
+  const actions = cdpAction ? { cdpToolbarClicks: 1 } : { nativeToolbarClicks: 1 }
+  console.log(JSON.stringify({ ...actions, ...counts, selectedAccountMatched: true, pickerClosed: true }))
 } finally {
   for (const page of context.pages()) {
     if (!initialPages.has(page)) await page.close().catch(() => {})

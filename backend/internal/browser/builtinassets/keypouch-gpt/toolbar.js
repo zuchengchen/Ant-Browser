@@ -1,3 +1,4 @@
+import { isHelpCollection } from './help.js'
 import { localKey, localVault } from './local.js'
 
 const pickerURL = chrome.runtime.getURL('accounts.html')
@@ -27,6 +28,8 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const permit = clicks.get(sender.tab.id)
   clicks.delete(sender.tab.id)
   if (!permit || permit.deadline < Date.now() || permit.windowId !== sender.tab.windowId) return reply(false)
+  if (permit.rebind) return reply({ rebind: true })
+  if (permit.helpPage) return reply({ helpPage: permit.helpPage })
   const target = permit.passwordPage
   if (!target) return reply(true)
   reply({ passwordPage: permit.revision === recordRevision ? target : { tabId: target.tabId, windowId: permit.windowId } })
@@ -42,7 +45,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const email = typeof message.email === 'string' ? message.email.trim() : ''
   void (async () => {
     if (email) await chrome.storage.session.set({ [rebindEmailKey]: { email, at: Date.now() } })
-    await showPicker(sender.tab, { skipPasswordPage: true })
+    await showPicker(sender.tab, { rebind: true })
     reply(true)
   })().catch(() => reply(false))
   return true
@@ -78,15 +81,18 @@ async function capturePasswordPage(tab) {
 
 chrome.action.onClicked.addListener(tab => showPicker(tab).catch(() => {}))
 
-async function showPicker(tab, options = {}) {
+async function showPicker(tab, { rebind = false } = {}) {
   const windowId = tab.windowId
   if (opening.has(windowId)) return false
+  // A click during navigation to or from Help must not start a different login.
+  const helpPage = !rebind && (isHelpCollection(tab.url) || isHelpCollection(tab.pendingUrl))
+  if (helpPage && (!Number.isInteger(tab.id) || !tab.active || tab.incognito !== false || tab.pendingUrl)) return false
   opening.add(windowId)
   try {
-    const permit = {
-      windowId, deadline: Date.now() + 30_000, revision: recordRevision,
-      passwordPage: options.skipPasswordPage ? null : await capturePasswordPage(tab),
-    }
+    const permit = { windowId, deadline: Date.now() + 30_000, revision: recordRevision }
+    if (rebind) permit.rebind = true
+    else if (helpPage) permit.helpPage = { tabId: tab.id, windowId }
+    else permit.passwordPage = await capturePasswordPage(tab)
     const contexts = await chrome.runtime.getContexts?.({ contextTypes: ['TAB'], windowIds: [windowId], documentUrls: [pickerURL] })
     if (contexts?.length) {
       const tabId = contexts[0].tabId

@@ -1,5 +1,6 @@
 import { getVaultAccount, getVaultSession, listVaultAccounts, normalizeVaultSite, VAULT_PAGE_SIZE, VaultError } from './vault.js'
 import { deviceLimitMessage, loginToChatGPT, verifyAfterChallenge } from './login.js'
+import { findOrOpenHelpTab } from './help.js'
 import { sendLoginResult } from './receipt.js'
 import { openPairedVault } from './paired.js'
 import { localKey, localVault, requestedGPTLogin } from './local.js'
@@ -11,6 +12,7 @@ let offset = 0
 let searchTimer
 let reading
 let login
+let toolbarRequest
 let targetTabId
 let retryRedirect
 let useWebSession = false
@@ -77,6 +79,18 @@ function newRead() {
   return reading.signal
 }
 
+async function visitHelp(target, signal, account, getCurrentCode, previous = '') {
+  targetTabId = target.tabId
+  el('show-gpt').hidden = false
+  el('show-gpt').textContent = '查看帮助中心标签页'
+  showSection('login', previous + (account ? '正在检查并登录 ChatGPT 帮助中心…' : '正在检查 ChatGPT 帮助中心…'))
+  const result = await loginToChatGPT(target.tabId, account, signal, getCurrentCode, { helpWindowId: target.windowId })
+  if (!signal.aborted) {
+    showSection('login', previous + result.message, result.status === 'failed' || result.status === 'mismatch')
+  }
+  return result.status
+}
+
 async function connect(fromToolbar = false) {
   if (login || isRequestPage()) return
   const signal = newRead()
@@ -88,6 +102,28 @@ async function connect(fromToolbar = false) {
   el('replace-key').open = false
   showSection(null, '正在读取实例账号…')
   try {
+    // The selected collection may already be signed in, even in a profile
+    // without a synced account. Check it before contacting the vault.
+    if (fromToolbar === true && toolbarRequest?.helpPage) {
+      const target = toolbarRequest.helpPage
+      const picker = await chrome.tabs.getCurrent()
+      if (signal.aborted) return
+      if (picker?.windowId !== target.windowId || picker.incognito !== false || picker.id === target.tabId) {
+        toolbarRequest = undefined
+        return showSection(null, '帮助中心标签页已更改，请回到原页重试。', true)
+      }
+      el('login-email').textContent = ''
+      el('choose-again').hidden = true
+      el('cancel').hidden = false
+      const status = await visitHelp(target, signal)
+      if (signal.aborted) return
+      el('cancel').hidden = true
+      if (status !== 'loginRequired') {
+        toolbarRequest = undefined
+        if (status === 'success') await chrome.tabs.remove(picker.id).catch(() => {})
+        return
+      }
+    }
     const local = await localVault.account()
     if (signal.aborted) return
     if (local) {
@@ -255,18 +291,22 @@ async function clearLoginEmailOverride() {
 async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
   if (login) return
   const requested = isRequestPage()
+  const click = !requested && !reauthenticateSameAccount && toolbarRequest
+  toolbarRequest = undefined
+  const helpPage = click?.helpPage
   const local = requested || vault === localVault
   newRead()
   login = new AbortController()
   const signal = login.signal
   targetTabId = undefined
-  const overrideEmail = requested ? '' : await loginEmailOverride()
+  const overrideEmail = click?.rebind ? await loginEmailOverride() : ''
   let pickerTabId, completed = false
   el('login-email').textContent = overrideEmail || record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
   el('choose-again').textContent = local ? '返回实例账号' : (vault ? '返回已授权账号' : '返回账号列表')
   el('show-gpt').hidden = true
+  el('show-gpt').textContent = '查看 ChatGPT 标签页'
   showSection('login', '正在读取所选记录…')
   try {
     // Windows in one Chromium profile share website sessions. Serialize their
@@ -281,7 +321,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
         return
       }
-      const account = vault ? await vault.login(record, signal, true) : await getVaultAccount(site, record.id, record.email, signal, true)
+      const account = vault ? await vault.login(record, signal, !helpPage) : await getVaultAccount(site, record.id, record.email, signal, !helpPage)
       if (overrideEmail) account.email = overrideEmail
       if (!local && await configuredSite(signal) !== site) {
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
@@ -290,6 +330,17 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       const tab = await chrome.tabs.getCurrent()
       pickerTabId = tab?.id
       if (signal.aborted) return
+      const getCurrentCode = vault?.totp && record.hasTOTP ? async codeSignal => {
+        if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
+        const { code, expires } = await vault.totp(record, codeSignal)
+        if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
+        return { value: code, expires }
+      } : undefined
+      if (helpPage) {
+        if (tab?.windowId !== helpPage.windowId || tab.incognito !== false) return showSection('login', '请回到原帮助中心标签页重试。', true)
+        completed = await visitHelp(helpPage, signal, account, getCurrentCode) === 'success'
+        return
+      }
       const create = { url: chatgptLoginURL(account.email), active: false }
       if (Number.isInteger(tab?.windowId)) create.windowId = tab.windowId
       const target = await chrome.tabs.create(create)
@@ -298,12 +349,6 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       el('show-gpt').hidden = false
       showSection('login', '正在后台登录 ChatGPT…')
       onStarted?.(true)
-      const getCurrentCode = vault?.totp && record.hasTOTP ? async codeSignal => {
-        if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
-        const { code, expires } = await vault.totp(record, codeSignal)
-        if (await configuredSite(codeSignal) !== site) throw new VaultError('grant_required')
-        return { value: code, expires }
-      } : undefined
       const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, {
         useAccountSwitcher: requested,
         reauthenticateSameAccount,
@@ -313,12 +358,14 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       const needsAttention = result.status === 'failed' || result.status === 'mismatch'
       let message = result.message
       let verdict = result.verdict
+      let deviceLimit = result.deviceLimit
       if (result.waitForIdentity) {
         showSection('login', message)
         const verification = await verifyAfterChallenge(target.id, account.email, signal)
         if (signal.aborted) return
         if (verification) {
           verdict = 'success'
+          deviceLimit = verification === 'deviceLimit'
           message = verification === 'deviceLimit' ? deviceLimitMessage : reauthenticateSameAccount
             ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : '已确认此实例登录的是所选 ChatGPT 账号。'
         }
@@ -330,6 +377,17 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       }
       completed = verdict === 'success' || result.status === 'success'
       if (completed && !requested) await clearLoginEmailOverride()
+      if (completed && click === true && !overrideEmail && !deviceLimit && !signal.aborted) {
+        completed = false
+        try {
+          const help = await findOrOpenHelpTab(tab.windowId)
+          if (signal.aborted) return
+          completed = await visitHelp({ tabId: help.id, windowId: tab.windowId }, signal, account, getCurrentCode, message) === 'success'
+        } catch {
+          if (!signal.aborted) showSection('login', message + ' 无法打开帮助中心，请在帮助页点击「登录 GPT」重试。', true)
+        }
+        return
+      }
       showSection('login', message, needsAttention)
     })
   } catch (error) {
@@ -466,6 +524,8 @@ search.addEventListener('input', () => {
 })
 el('cancel').addEventListener('click', () => {
   login?.abort()
+  reading?.abort()
+  toolbarRequest = undefined
   el('cancel').hidden = true
   showSection('login', '已停止自动填写。')
 })
@@ -474,7 +534,7 @@ el('show-gpt').addEventListener('click', async () => {
   try { await chrome.tabs.update(targetTabId, { active: true }) }
   catch {
     el('show-gpt').hidden = true
-    el('status').textContent = 'ChatGPT 标签页已关闭。'
+    el('status').textContent = '登录标签页已关闭。'
   }
 })
 document.addEventListener('visibilitychange', () => {
@@ -486,11 +546,14 @@ async function handleToolbarClick(expectedTabId) {
     if (expectedTabId !== undefined && (await chrome.tabs.getCurrent())?.id !== expectedTabId) return
     const revision = recordRevision
     const clicked = await chrome.runtime.sendMessage({ type: 'take-toolbar-click' })
+    if (login) return
+    if (clicked) toolbarRequest = clicked
     if (clicked?.passwordPage) {
+      toolbarRequest = undefined
       const target = clicked.passwordPage
       return await startPasswordPageLogin(revision === recordRevision ? target : { tabId: target.tabId, windowId: target.windowId })
     }
-    if (clicked || expectedTabId === undefined) await connect(clicked)
+    if (clicked || expectedTabId === undefined) await connect(!!clicked)
   } catch {
     if (expectedTabId === undefined) await connect()
   }
@@ -504,6 +567,7 @@ chrome.runtime.onMessage.addListener((message, sender) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (isRequestPage() || area !== 'session' || !Object.hasOwn(changes, localKey)) return
   recordRevision++
+  toolbarRequest = undefined
   if (login) {
     login.abort()
     showSection('login', '实例凭据已变更，请重新点击「登录 GPT」。')

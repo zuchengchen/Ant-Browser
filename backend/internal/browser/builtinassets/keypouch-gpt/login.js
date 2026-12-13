@@ -1,7 +1,12 @@
+import { checkHelpTab } from './help.js'
+
 export const deviceLimitMessage = 'OpenAI 已接受登录，当前设备数已达上限。'
 
 const messages = {
   success: ['success', '已确认此实例登录的是所选 ChatGPT 账号。'],
+  helpSignedIn: ['success', '已确认 ChatGPT 帮助中心处于登录状态。'],
+  helpLoginRequired: ['loginRequired', '请选用已授权的账号登录 ChatGPT 帮助中心。'],
+  helpUnconfirmed: ['manual', '未能确认帮助中心的登录状态，请在帮助中心标签页中继续。'],
   deviceLimit: ['success', deviceLimitMessage],
   deviceLimitUnverified: ['manual', 'OpenAI 显示设备数已达上限，请在登录标签页核对账号。'],
   mismatch: ['mismatch', '页面上的邮箱与所选账号不同，已保留当前登录状态。'],
@@ -78,15 +83,18 @@ function loginPage(request) {
   const official = u => u.protocol === 'https:' && !u.username && !u.password && (u.origin === 'https://chatgpt.com' || u.origin === 'https://auth.openai.com')
   if (window !== window.top || !official(here)) return 'external'
   const chat = here.origin === 'https://chatgpt.com'
+  if (request.help && chat) return 'external'
   const settings = chat && (/^\/settings\/account\/?$/i.test(here.pathname) || (here.pathname === '/' && /^#settings\/account$/i.test(here.hash)))
   const firstPartyLogin = url => {
-    if (!request.reauthenticateSameAccount) return true
+    if (!request.reauthenticateSameAccount && !request.help) return true
+    if (request.help && url.origin !== 'https://auth.openai.com') return false
     if (/\/(?:consent|sign-in-with-chatgpt|logout)(?:\/|$)/i.test(url.pathname)) return false
     const redirects = url.searchParams.getAll('redirect_uri')
     if (!redirects.length) return true
     if (redirects.length !== 1) return false
     try {
       const destination = new URL(redirects[0])
+      if (request.help) return !destination.username && !destination.password && destination.origin === 'https://help.openai.com'
       return official(destination) && destination.origin === 'https://chatgpt.com'
     } catch { return false }
   }
@@ -887,20 +895,29 @@ async function submitSelectedPassword(tabId, documentId, account, email, signal)
   }
 }
 
-export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { useAccountSwitcher = false, reauthenticateSameAccount = false, onRedirectStalled, passwordPageDocumentId } = {}) {
+export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
+  useAccountSwitcher = false, reauthenticateSameAccount = false, onRedirectStalled, passwordPageDocumentId, helpWindowId,
+} = {}) {
   const email = account?.email?.trim()
-  if (!Number.isInteger(tabId) || !email) return result('unavailable')
+  const help = helpWindowId !== undefined
+  if (!Number.isInteger(tabId) || (help ? !Number.isInteger(helpWindowId) : !email)) return result('unavailable')
   if (passwordPageDocumentId !== undefined) return submitSelectedPassword(tabId, passwordPageDocumentId, account, email, signal)
   const id = crypto.randomUUID()
   const submitted = new Map()
   let usedSavedCredential = false
   let verifiedReauthCurrent = false, reauthEntryDocument
   const finishResult = reason => {
+    // Only a signed-in collection can finish Help. Do not report a second
+    // ChatGPT login or open ChatGPT settings after a Help Center challenge.
+    if (help) {
+      if (reason === 'success' || reason === 'deviceLimit') return result('helpUnconfirmed')
+      return result(reason === 'credentialRejected' ? 'rejected' : reason)
+    }
     if (reason === 'deviceLimit') {
       if (!confirmedEmail && !usedSavedCredential && !submitted.has('selectAccount') && !submitted.has('switchAccount')) {
         return result('deviceLimitUnverified')
       }
-      return { ...result(reason), verdict: 'success' }
+      return { ...result(reason), verdict: 'success', deviceLimit: true }
     }
     const outcome = result(reason === 'credentialRejected' ? 'rejected' : reason)
     if (reauthenticateSameAccount && reason === 'success') {
@@ -1007,6 +1024,16 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       if (Date.now() >= deadline || redirectDeadline && Date.now() >= redirectDeadline) continue
       const tab = await chrome.tabs.get(tabId)
       const url = tab.pendingUrl || tab.url
+      if (help) {
+        const step = await checkHelpTab(tab, {
+          windowId: helpWindowId, hasAccount: !!email, started: submitted.get('helpLogin'),
+          redirectTimeout, stopped, execute: executeLoginScript,
+        })
+        if (stopped()) return stoppedResult()
+        if (step === 'submitted') submitted.set('helpLogin', Date.now())
+        if (step === 'waiting' || step === 'submitted') continue
+        if (step !== 'auth') return result(step)
+      }
       if (!officialTab(url)) {
         if ((!url || url === 'about:blank') && tab.status === 'loading') continue
         return result('external')
@@ -1020,7 +1047,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       // still handles injections. Leave that navigation to ChatGPT.
       if (reauthenticateSameAccount && openedLogin && (tab.pendingUrl || tab.status === 'loading')) continue
       const checkingReauthCurrent = reauthenticateSameAccount && !openedLogin && submitted.has('checkReauthCurrent')
-      const info = { id, redirectPages: signInRedirectPages, retry: confirmedRetry, retryStages, reauthenticateSameAccount, openedLogin, checkingReauthCurrent, verifiedReauthCurrent }
+      const info = { id, redirectPages: signInRedirectPages, retry: confirmedRetry, retryStages, reauthenticateSameAccount, openedLogin, checkingReauthCurrent, verifiedReauthCurrent, help }
       if (redirectTab) redirectDeadline ||= Date.now() + redirectTimeout
       else {
         const switchedAt = submitted.get('switchAccount')
@@ -1041,6 +1068,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
       } catch { continue } // A navigation can destroy the document between these calls.
       documentId = inspection.documentId
       const stage = inspection.result
+      if (help && stage === 'restartLogin') return result('signup')
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
       if (reauthenticateSameAccount && openedLogin && stage && !['waiting', 'signInRedirect', 'credentialRejected'].includes(stage)
@@ -1196,7 +1224,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, { u
         }
       }
     }
-    return result(redirectDeadline ? 'redirectStalled' : 'stalled')
+    return result(help ? 'helpUnconfirmed' : redirectDeadline ? 'redirectStalled' : 'stalled')
   } catch {
     return stopped() ? stoppedResult() : result('unavailable')
   } finally {
