@@ -36,6 +36,10 @@ These shared skill instructions supplement project-specific rules in this `AGENT
 
 <!-- ant-ready-start-skills:end -->
 
+## 与 KeyPouch 协作
+
+本项目需与 KeyPouch（简称 `key`）配合使用。KeyPouch 的本地项目目录为 `/home/czc/projects/working/KeyPouch`，服务部署在另一台服务器上，可通过 <https://key.mofa.love.gd/> 访问。
+
 ## 子代理并行协作
 
 处理本项目任务时，主动将可独立推进的工作分配给子代理并行执行，尽量用满当前可用的子代理名额。
