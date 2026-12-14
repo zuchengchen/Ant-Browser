@@ -484,6 +484,71 @@ function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, cur
   return actions
 }
 
+function fullAccountSwitcher(b, current, spare, onLogout) {
+  return sameAccountSwitcher(b, [current, spare], () => {
+    const dialog = b.page.main.append('div', { role: 'dialog', innerText: 'Choose an account to log out' })
+    const active = dialog.append('button', { innerText: `Current account\n${current}`, 'aria-pressed': 'true' })
+    active.onClick = () => assert.fail('selected the current account for logout')
+    const inactive = dialog.append('button', { innerText: `Spare account\n${spare}`, 'aria-pressed': 'false' })
+    inactive.onClick = () => {
+      inactive['aria-pressed'] = 'true'
+      active['aria-pressed'] = 'false'
+    }
+    dialog.append('button', { innerText: 'Log out and continue' }).onClick = () => {
+      assert.equal(inactive['aria-pressed'], 'true')
+      onLogout()
+    }
+  })
+}
+
+test('returning home after logout reopens Add account once without repeating logout', async t => {
+  const home = 'https://chatgpt.com/'
+  const current = 'current@example.test'
+  const spare = 'spare@example.test'
+  for (const scenario of ['one slot available', 'capacity prompt returns', 'site redirects', 'direct return']) {
+    await t.test(scenario, async t => {
+      const stillFull = scenario === 'capacity prompt returns'
+      let logouts = 0, returnedActions, forcedReturns = 0
+      const returnHome = () => {
+        b.navigate({ url: home })
+        returnedActions = stillFull
+          ? fullAccountSwitcher(b, current, spare, logout)
+          : sameAccountSwitcher(b, [current], () => b.navigate({ kind: 'email', next: { kind: 'password', text: email, next: verified } }))
+      }
+      const logout = () => {
+        logouts++
+        if (scenario === 'direct return') return returnHome()
+        let polls = 0
+        b.navigate({ url: home + 'auth/logout?fixture=1', onTabPoll() {
+          if (scenario === 'site redirects' && ++polls === 4) returnHome()
+        } })
+      }
+      const b = browser(t, {
+        url: home,
+        returnFromSignOut() {
+          forcedReturns++
+          returnHome()
+        },
+      })
+      const actions = fullAccountSwitcher(b, current, spare, logout)
+      const outcome = await b.run(account, undefined, { useAccountSwitcher: true })
+      assert.equal(logouts, 1)
+      assert.equal(forcedReturns, scenario === 'site redirects' || scenario === 'direct return' ? 0 : 1)
+      assert.deepEqual(actions, ['add'])
+      assert.deepEqual(returnedActions, ['add'])
+      if (stillFull) {
+        assert.equal(outcome.status, 'manual')
+        assert.match(outcome.message, /两个 ChatGPT 账号/)
+        assert.deepEqual(b.edits, [])
+      } else {
+        assert.equal(outcome.status, 'success', outcome.message)
+        assert.deepEqual(b.clicks.map(({ value }) => value), [email, password])
+        assert.ok(b.urls.includes(settings))
+      }
+    })
+  }
+})
+
 test('signup recovery can reopen Add account after a fresh login redirects to the signed-in homepage', async t => {
   const home = 'https://chatgpt.com/'
   const current = 'current@example.test'
@@ -507,20 +572,9 @@ test('signup recovery can reopen Add account after a fresh login redirects to th
       } })
     },
   })
-  const actions = sameAccountSwitcher(b, [current, spare], () => {
-    const dialog = b.page.main.append('div', { role: 'dialog', innerText: 'Choose an account to log out' })
-    const active = dialog.append('button', { innerText: `Current account\n${current}`, 'aria-pressed': 'true' })
-    active.onClick = () => assert.fail('selected the current account for logout')
-    const inactive = dialog.append('button', { innerText: `Spare account\n${spare}`, 'aria-pressed': 'false' })
-    inactive.onClick = () => {
-      inactive['aria-pressed'] = 'true'
-      active['aria-pressed'] = 'false'
-    }
-    dialog.append('button', { innerText: 'Log out and continue' }).onClick = () => {
-      assert.equal(inactive['aria-pressed'], 'true')
-      logouts++
-      b.navigate({ kind: 'email', url: prompt, next: verification })
-    }
+  const actions = fullAccountSwitcher(b, current, spare, () => {
+    logouts++
+    b.navigate({ kind: 'email', url: prompt, next: verification })
   })
   const sendMessage = globalThis.chrome.runtime.sendMessage
   globalThis.chrome.runtime.sendMessage = async message => {

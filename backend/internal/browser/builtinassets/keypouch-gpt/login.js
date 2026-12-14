@@ -10,7 +10,7 @@ const messages = {
   deviceLimit: ['success', deviceLimitMessage],
   deviceLimitUnverified: ['manual', 'OpenAI 显示设备数已达上限，请在登录标签页核对账号。'],
   mismatch: ['mismatch', '页面上的邮箱与所选账号不同，已保留当前登录状态。'],
-  accountLimit: ['manual', '此实例已登录两个 ChatGPT 账号。请在登录标签页选择一个账号退出，再从 KeyPouch 重试。'],
+  accountLimit: ['manual', '此实例已登录两个 ChatGPT 账号。请在登录标签页选择一个账号退出，再重试登录。'],
   reauthAccountSelection: ['manual', '请在 ChatGPT 官网核对当前账号后继续登录。'],
   accountSwitchPending: ['manual', 'ChatGPT 尚未确认切换到所选账号，请在登录标签页查看进度。'],
   signOutFailed: ['manual', 'ChatGPT 未能完成退出，请在登录标签页核对账号后继续。'],
@@ -940,6 +940,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
     return outcome
   }
   let interrupted = false, documentId, confirmedEmail = false, currentCode
+  let signOutDocument, logoutPageSince
   let typing, delay = 0, workerCanTimeInput = true
   let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
   let passwordRetries = 0, passwordRetryAfter = 0, retrySequence = 0, confirmedRetry = 0, pendingRetry
@@ -1056,9 +1057,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
         if ((!url || url === 'about:blank') && tab.status === 'loading') continue
         return result('external')
       }
-      const addAccountAt = submitted.get('addAccount')
-      const returnedFromSignOutAt = submitted.get('returnFromSignOut') ?? -Infinity
-      const openedLogin = submitted.has('login') || addAccountAt !== undefined && addAccountAt > returnedFromSignOutAt
+      const openedLogin = submitted.has('login') || submitted.has('addAccount')
         || reauthenticateSameAccount && submitted.has('email')
       // Add account can start loading the email page while the old homepage
       // still handles injections. Leave that navigation to ChatGPT.
@@ -1118,11 +1117,22 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
         continue
       }
       redirectDeadline = 0
+      // The site may return directly to a signed-in homepage. Only the Add
+      // account click belongs to the old menu. Keep the one-logout limit.
+      if (info.confirmedSignOut && signOutDocument && (documentId !== signOutDocument || stage === 'returnFromSignOut')) {
+        submitted.delete('addAccount')
+        signOutDocument = undefined
+      }
       if (stage === 'returnFromSignOut') {
+        // Let ChatGPT finish its own sign-out and redirect before recovering
+        // from a stalled logout page. Never repeat the logout request.
+        logoutPageSince ??= Date.now()
+        if (Date.now() - logoutPageSince < 5000 || tab.pendingUrl || tab.status === 'loading') continue
+        const current = await chrome.tabs.get(tabId)
+        if (stopped()) return stoppedResult()
+        if (current.pendingUrl || current.status === 'loading' || current.url !== tab.url) continue
         if (submitted.has(stage)) return result('signOutFailed')
         submitted.set(stage, Date.now())
-        // The logout request may expire a session even when the confirmation
-        // page reports a failure. Reopen the account UI without retrying it.
         await chrome.tabs.update(tabId, { url: 'https://chatgpt.com/' })
         continue
       }
@@ -1215,6 +1225,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       // A navigation can consume a submit and destroy the document before Chrome
       // replies. Treat that action as attempted without resending it.
       submitted.set(stage, Date.now())
+      if (stage === 'confirmSignOut') signOutDocument = documentId
       if (reauthenticateSameAccount && ['login', 'addAccount', 'email', 'selectAccount'].includes(stage)) reauthEntryDocument ??= documentId
       let outcome
       try { outcome = (await executeLoginScript(tabId, { documentIds: [documentId] }, action)).result }
