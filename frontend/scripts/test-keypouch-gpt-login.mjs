@@ -494,7 +494,7 @@ function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, cur
   return actions
 }
 
-function fullAccountSwitcher(b, current, spare, onLogout, { onCancel, cancelCount = 1, openLogout } = {}) {
+function fullAccountSwitcher(b, current, spare, onLogout, { onCancel, cancelCount = 1, formCancel, openLogout } = {}) {
   return sameAccountSwitcher(b, [current, spare], () => {
     const { main } = b.page
     main.children = main.children.filter(node => node.role !== 'menu')
@@ -506,8 +506,9 @@ function fullAccountSwitcher(b, current, spare, onLogout, { onCancel, cancelCoun
       inactive['aria-pressed'] = 'true'
       active['aria-pressed'] = 'false'
     }
+    const cancelParent = formCancel ? dialog.append('form') : dialog
     for (let i = 0; i < cancelCount; i++) {
-      dialog.append('button', { innerText: 'Cancel' }).onClick = () => {
+      cancelParent.append('button', { innerText: 'Cancel', ...formCancel }).onClick = () => {
         main.children = []
         onCancel?.()
       }
@@ -524,7 +525,8 @@ test('a desktop refund cancels the capacity dialog and only signs out the verifi
   const current = 'current@example.test'
   const spare = 'spare@example.test'
   const changed = 'changed@example.test'
-  for (const scenario of ['matching menus', 'missing Cancel', 'duplicate Cancel', 'current changed', 'spare changed',
+  const formCases = { 'form button': { type: 'button' }, 'form submit': { type: 'submit' }, 'form without type': {} }
+  for (const scenario of ['matching menus', ...Object.keys(formCases), 'missing Cancel', 'duplicate Cancel', 'current changed', 'spare changed',
     'unrelated menu', 'different logout address', 'duplicate logout entry']) {
     await t.test(scenario, async t => {
       const b = browser(t, { url: home })
@@ -547,8 +549,9 @@ test('a desktop refund cancels the capacity dialog and only signs out the verifi
         }
       }
       const cancelCount = scenario === 'missing Cancel' ? 0 : scenario === 'duplicate Cancel' ? 2 : 1
+      const canCancel = cancelCount === 1 && scenario !== 'form submit' && scenario !== 'form without type'
       const actions = fullAccountSwitcher(b, current, spare, () => clicks.push('confirm'), {
-        cancelCount, openLogout,
+        cancelCount, formCancel: formCases[scenario], openLogout,
         onCancel() {
           clicks.push('cancel')
           const accounts = scenario === 'current changed' ? [spare, current] : [current, scenario === 'spare changed' ? changed : spare]
@@ -557,15 +560,15 @@ test('a desktop refund cancels the capacity dialog and only signs out the verifi
       })
       const outcome = await b.run(account, undefined, { useAccountSwitcher: true, desktopRefund: true })
       assert.deepEqual(actions, ['add'])
-      assert.deepEqual(rechecked, cancelCount === 1 ? [] : undefined)
-      if (scenario === 'matching menus') {
+      assert.deepEqual(rechecked, canCancel ? [] : undefined)
+      if (scenario === 'matching menus' || scenario === 'form button') {
         assert.deepEqual(clicks, ['cancel', spare])
         assert.deepEqual(returned, ['add'])
         assert.equal(outcome.status, 'success', outcome.message)
         assert.deepEqual(b.clicks.map(({ value }) => value), [email, password])
         assert.ok(b.urls.includes(settings))
       } else {
-        assert.deepEqual(clicks, cancelCount === 1 ? ['cancel'] : [])
+        assert.deepEqual(clicks, canCancel ? ['cancel'] : [])
         assert.equal(outcome.status, 'manual')
         assert.match(outcome.message, /两个 ChatGPT 账号/)
         assert.deepEqual(b.edits, [])

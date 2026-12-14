@@ -377,9 +377,14 @@ function loginPage(request) {
         // Leave the capacity prompt and use the per-email menu in this document.
         if (refundLogout) return 'waiting'
         const cancel = actions.filter(el => /^(?:Cancel|取消)$/i.test(label(el)))
-        if (dialogs.length !== 1 || cancel.length !== 1 || cancel[0].href || cancel[0].form) return 'accountLimit'
+        if (dialogs.length !== 1 || cancel.length !== 1 || cancel[0].href) return 'accountLimit'
+        // ChatGPT puts Cancel in the same form as the logout submitter.
+        // Only an explicit, non-submitting button inside this dialog is safe.
+        const control = cancel[0]
+        if (control.form && (!control.matches('button[type="button"]') || !limitDialogs[0].contains(control.form) ||
+          !control.form.contains(control) || control.hasAttribute('formaction'))) return 'accountLimit'
         stage = 'cancelCapacity'
-        button = cancel[0]
+        button = control
       } else if (!selected(signOut)) {
         stage = 'selectSignOut'
         button = signOut
