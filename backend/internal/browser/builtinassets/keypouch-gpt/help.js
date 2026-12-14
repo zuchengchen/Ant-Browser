@@ -16,14 +16,14 @@ export async function findOrOpenHelpTab(windowId) {
 
 // Only a Login click in this tab can hand control to OpenAI authentication.
 // On return, require a positive sign-in indicator in the collection itself.
-export async function checkHelpTab(tab, { windowId, hasAccount, started, redirectTimeout, stopped, execute }) {
+export async function checkHelpTab(tab, { windowId, hasAccount, attempt, redirectTimeout, stopped, execute }) {
   if (tab.windowId !== windowId || tab.incognito !== false) return 'helpUnconfirmed'
   if (tab.pendingUrl || (!tab.url || tab.url === 'about:blank') && tab.status === 'loading') return 'waiting'
   if (!isHelpCollection(tab.url)) {
-    if (started === undefined || !tab.url) return 'helpUnconfirmed'
+    if (attempt.started === undefined || !tab.url) return 'helpUnconfirmed'
     const current = new URL(tab.url)
     if (current.origin === 'https://help.openai.com' && current.pathname.startsWith('/auth/')) return 'waiting'
-    return current.origin === 'https://auth.openai.com' ? 'auth' : 'helpUnconfirmed'
+    return attempt.confirmed && current.origin === 'https://auth.openai.com' ? 'auth' : 'helpUnconfirmed'
   }
   const check = { collection: helpURL }
   const doc = await execute(tab.id, { frameIds: [0] }, check, helpPage).catch(() => null)
@@ -31,14 +31,23 @@ export async function checkHelpTab(tab, { windowId, hasAccount, started, redirec
   if (doc.result === 'helpSignedIn' || doc.result === 'challenge') return doc.result
   if (doc.result !== 'helpLogin') return 'helpUnconfirmed'
   if (!hasAccount) return 'helpLoginRequired'
-  if (started !== undefined) return Date.now() - started >= redirectTimeout ? 'helpUnconfirmed' : 'waiting'
-  const click = await execute(tab.id, { documentIds: [doc.documentId] }, { ...check, stage: 'helpLogin' }, helpPage)
-  return ['submitted', 'helpSignedIn', 'challenge'].includes(click.result) ? click.result : 'helpUnconfirmed'
+  if (attempt.started !== undefined) return Date.now() - attempt.started >= redirectTimeout ? 'helpUnconfirmed' : 'waiting'
+  // Navigation may destroy the document before Chrome delivers the result.
+  // Never click twice, and never authorize an auth form on a script error alone.
+  attempt.started = Date.now()
+  attempt.documentId = doc.documentId
+  const action = { ...check, stage: 'helpLogin', id: attempt.id }
+  const click = await execute(tab.id, { documentIds: [doc.documentId] }, action, helpPage).catch(() => null)
+  if (click?.result == null) return 'waiting'
+  if (click.result === 'submitted') {
+    attempt.confirmed = true
+    return 'waiting'
+  }
+  return ['helpSignedIn', 'challenge'].includes(click.result) ? click.result : 'helpUnconfirmed'
 }
 
-// Runs in the top-level isolated world. Only the public collection URL and
-// the requested action cross into this document, even after an auth redirect.
-function helpPage({ collection, stage }) {
+// Runs in the top-level isolated world without any account data.
+function helpPage({ collection, stage, id }) {
   const here = new URL(location.href)
   const matches = url => !url.username && !url.password && url.origin + url.pathname.replace(/\/$/, '') === collection
   if (window !== window.top || !matches(here)) return 'external'
@@ -81,6 +90,7 @@ function helpPage({ collection, stage }) {
     if (!localPath(success, '/auth/login-success') || returns.length !== 1 || !matches(new URL(returns[0], here))) return 'external'
   } catch { return 'external' }
   if (!stage) return 'helpLogin'
+  chrome.runtime.sendMessage({ type: 'keypouch-login-submitted', id, stage }).catch(() => {})
   link.click()
   return 'submitted'
 }

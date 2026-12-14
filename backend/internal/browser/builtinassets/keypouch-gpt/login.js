@@ -305,6 +305,8 @@ function loginPage(request) {
   const emailField = fields.find(emailInput)
   const password = fields.find(el => el.type === 'password')
   const findControl = pattern => controls.find(el => enabled(el) && pattern.test(label(el)))
+  const findLogin = () => controls.find(el => enabled(el) && el.getAttribute('data-testid') === 'login-button')
+    || findControl(/^(?:Log in|Login|Sign in|登录|登入|登錄)$/i)
   const profileTrigger = el => /^(?:Account menu|Open (?:the )?profile menu|个人资料菜单|账户菜单|帳戶選單)$/i.test(el.getAttribute('aria-label') || label(el))
     || ['profile-button', 'accounts-profile-button'].includes(el.getAttribute('data-testid'))
   const profileMenu = chat && controls.find(el => enabled(el) && profileTrigger(el))
@@ -519,7 +521,8 @@ function loginPage(request) {
   } else if ((guestChooser || !chat && /^\/(?:log-?in(?:-or-create-account)?|choose[-_](?:an[-_])?account|select[-_](?:an[-_])?account|u\/login)(?:\/|$)/i.test(here.pathname))) {
     const anotherAccountPattern = /^(?:(?:Log in (?:to|with)|Use) another account|使用其他(?:账户|账号|帳戶|帳號)(?:登录|登入)?|登录其他账号)$/i
     const createAccountPattern = /^(?:Create (?:an )?account|Sign up|创建账号|创建账户|建立帳戶|注册|註冊)$/i
-    const accountChoices = [...controls, ...shown(authScope, 'button[name="session_id"],[role="option"]')]
+    const cards = shown(authScope, 'button[name="session_id"],[role="option"]').filter(el => !el.closest(userContent))
+    const accountChoices = [...controls, ...cards]
       .filter((el, index, all) => all.indexOf(el) === index && enabled(el) && !el.closest(userContent)
         && !anotherAccountPattern.test(label(el).replace(/\s+/g, ' ')) && !createAccountPattern.test(label(el).replace(/\s+/g, ' ')))
       .map(el => ({ el, email: loginAccountEmail(el) }))
@@ -532,9 +535,15 @@ function loginPage(request) {
       return 'unknown'
     } else if ((button = findControl(anotherAccountPattern))) {
       stage = 'anotherAccount'
+    } else if (guestChooser) {
+      // Welcome back and /auth/login can show just Log in and Sign up.
+      // Leave disabled or incomplete account choices alone while they load.
+      const hasChoices = cards.length || accountChoices.length || controls.some(el =>
+        label(el).includes('@') || el.getAttribute('aria-label')?.includes('@') || anotherAccountPattern.test(label(el)))
+      if (hasChoices || !(button = findLogin())) return 'waiting'
+      stage = 'login'
     }
-  } else if (chat && !profileMenu && (button = controls.find(el => enabled(el) && el.getAttribute('data-testid') === 'login-button')
-    || findControl(/^(?:Log in|Login|Sign in|登录|登入|登錄)$/i))) {
+  } else if (chat && !profileMenu && (button = findLogin())) {
     stage = 'login'
   } else if (chat && here.pathname === '/' && !settings) {
     // The guest header renders asynchronously. Its absence alone is never
@@ -903,6 +912,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
   if (!Number.isInteger(tabId) || (help ? !Number.isInteger(helpWindowId) : !email)) return result('unavailable')
   if (passwordPageDocumentId !== undefined) return submitSelectedPassword(tabId, passwordPageDocumentId, account, email, signal)
   const id = crypto.randomUUID()
+  const helpAttempt = help ? { id } : null
   const submitted = new Map()
   let usedSavedCredential = false
   let verifiedReauthCurrent = false, reauthEntryDocument
@@ -952,6 +962,10 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       redirectPause?.abort(interrupted)
     }
     if (message.type !== 'keypouch-login-submitted') return
+    if (message.stage === 'helpLogin') {
+      if (helpAttempt?.documentId && sender.documentId === helpAttempt.documentId) helpAttempt.confirmed = true
+      return
+    }
     if (message.stage === 'retryPassword' || message.stage === 'restartLogin') {
       if (message.stage === pendingRetry?.stage && sender.documentId === pendingRetry.documentId) confirmRetry(message.retry)
       return
@@ -971,7 +985,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
     while (true) {
       if (stopped()) return stoppedResult()
       const now = Date.now()
-      if (now >= deadline || redirectDeadline && now >= redirectDeadline) {
+      if (now >= deadline || !help && redirectDeadline && now >= redirectDeadline) {
         if (!redirectDeadline || !onRedirectStalled) break
         redirectRetryUntil ||= now + redirectRetryWindow
         if (now >= redirectRetryUntil) break
@@ -1021,24 +1035,27 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       } else if (delay) await pause(signal, delay)
       delay = 400
       if (stopped()) return stoppedResult()
-      if (Date.now() >= deadline || redirectDeadline && Date.now() >= redirectDeadline) continue
+      if (Date.now() >= deadline || !help && redirectDeadline && Date.now() >= redirectDeadline) continue
       const tab = await chrome.tabs.get(tabId)
       const url = tab.pendingUrl || tab.url
+      const redirectTab = (help ? [url] : [tab.url, tab.pendingUrl]).some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
       if (help) {
+        // Check the latest tab before timing out. Help's callback and header
+        // can still be loading after the OAuth document has gone away.
+        if (!redirectTab) redirectDeadline = 0
+        else if (redirectDeadline && Date.now() >= redirectDeadline) break
         const step = await checkHelpTab(tab, {
-          windowId: helpWindowId, hasAccount: !!email, started: submitted.get('helpLogin'),
+          windowId: helpWindowId, hasAccount: !!email, attempt: helpAttempt,
           redirectTimeout, stopped, execute: executeLoginScript,
         })
         if (stopped()) return stoppedResult()
-        if (step === 'submitted') submitted.set('helpLogin', Date.now())
-        if (step === 'waiting' || step === 'submitted') continue
+        if (step === 'waiting') continue
         if (step !== 'auth') return result(step)
       }
       if (!officialTab(url)) {
         if ((!url || url === 'about:blank') && tab.status === 'loading') continue
         return result('external')
       }
-      const redirectTab = [tab.url, tab.pendingUrl].some(raw => raw && signInRedirectPages.includes(raw.split(/[?#]/, 1)[0]))
       const addAccountAt = submitted.get('addAccount')
       const returnedFromSignOutAt = submitted.get('returnFromSignOut') ?? -Infinity
       const openedLogin = submitted.has('login') || addAccountAt !== undefined && addAccountAt > returnedFromSignOutAt

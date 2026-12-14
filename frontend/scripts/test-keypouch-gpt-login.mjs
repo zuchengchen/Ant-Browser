@@ -1229,8 +1229,85 @@ test('the Help Center waits for the header and can return signed in without an a
   assert.deepEqual(b.clicks, [])
 })
 
-test('the Help Center starts one login and confirms the return after email, password and authenticator', async t => {
+test('the Help Center rechecks the page without repeating Login when navigation loses the script response', async t => {
+  for (const signedIn of [true, false]) {
+    await t.test(signedIn ? 'signed in' : 'still signed out', async t => {
+      const b = browser(t, { url: helpCollection, loseSubmit: true })
+      const clicked = []
+      helpLink(b.page, 'Login', helpLogin, () => {
+        clicked.push('Login')
+        const returned = b.navigate({ url: helpCollection })
+        if (signedIn) helpLink(returned, 'Logout', helpLogout, () => clicked.push('Logout'))
+        else helpLink(returned, 'Login', helpLogin, () => clicked.push('Login'))
+      })
+      const outcome = await runHelp(b)
+      assert.equal(outcome.status, signedIn ? 'success' : 'manual')
+      assert.deepEqual(clicked, ['Login'])
+      assert.deepEqual(b.urls, [helpCollection, helpCollection])
+      assert.deepEqual(b.edits, [])
+    })
+  }
+})
+
+test('replacing the Help Center before its Login click cannot authorize a password form', async t => {
   const b = browser(t, { url: helpCollection })
+  let starts = 0
+  helpLink(b.page, 'Login', helpLogin, () => starts++)
+  b.page.onInject = step => {
+    if (step === 'helpLogin') b.navigate({ kind: 'password', text: email })
+  }
+  assert.equal((await runHelp(b)).status, 'manual')
+  assert.deepEqual(b.urls, [helpCollection, auth + '/log-in/password'])
+  assert.equal(starts, 0)
+  assert.ok(!b.calls.some(call => call.hasEmail || call.value))
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
+})
+
+test('a Help Center redirect stuck on OAuth still stops after about 15 seconds', async t => {
+  const b = browser(t, { url: helpCollection })
+  let redirectStart
+  helpLink(b.page, 'Login', helpLogin, () => {
+    b.navigate({ url: authorize, onTabPoll: () => { redirectStart ??= Date.now() } })
+  })
+  assert.equal((await runHelp(b)).status, 'manual')
+  const elapsed = Date.now() - redirectStart
+  assert.ok(elapsed >= 15_000 && elapsed <= 16_000)
+  assert.deepEqual(b.urls, [helpCollection, authorize])
+  assert.deepEqual(b.edits, [])
+})
+
+test('the Help Center can finish loading after the OAuth redirect deadline', async t => {
+  const callback = 'https://help.openai.com/auth/login-success'
+  for (const destination of [callback, helpCollection]) {
+    await t.test(destination === callback ? 'slow callback' : 'slow collection header', async t => {
+      const b = browser(t, { url: helpCollection })
+      const start = Date.now()
+      let starts = 0
+      // Leave OAuth within 15s. Help takes another 10s to show its signed-in header.
+      const showHeader = page => {
+        if (Date.now() - start < 20_000) return
+        page.onTabPoll = undefined
+        const collection = destination === callback ? b.navigate({ url: helpCollection }) : page
+        helpLink(collection, 'Logout', helpLogout)
+      }
+      helpLink(b.page, 'Login', helpLogin, () => {
+        starts++
+        b.navigate({ url: authorize, onTabPoll: () => {
+          if (Date.now() - start >= 10_000) b.navigate({ url: destination, onTabPoll: showHeader })
+        } })
+      })
+      assert.equal((await runHelp(b)).status, 'success')
+      assert.ok(Date.now() - start >= 20_000)
+      assert.equal(starts, 1)
+      assert.equal(b.page.url, helpCollection)
+      assert.deepEqual(b.edits, [])
+    })
+  }
+})
+
+test('the Help Center uses its click receipt to finish email, password and authenticator after a lost script response', async t => {
+  const b = browser(t, { url: helpCollection, loseSubmit: true })
   let starts = 0, logoutClicks = 0
   const returned = { url: helpCollection, onTabPoll: page => {
     page.onTabPoll = undefined
@@ -1375,6 +1452,33 @@ test('two identical saved accounts on the Welcome back chooser stay manual', asy
   assert.equal(outcome.status, 'manual')
   assert.match(outcome.message, /未能确认登录表单或当前账号/)
   assert.deepEqual(b.clicks, [])
+})
+
+test('a standalone ChatGPT Log in button works without any saved account choices', async t => {
+  const home = 'https://chatgpt.com/'
+  for (const spec of [{ url: home, heading: 'Welcome back' }, { url: loginEntry }]) {
+    await t.test(spec.url, async t => {
+      const b = browser(t, spec)
+      const clicked = []
+      b.page.main.append('button', { innerText: 'Sign up', onClick: () => clicked.push('Sign up') })
+      b.page.main.append('button', { 'data-testid': 'login-button', innerText: 'Log in', onClick: () => {
+        clicked.push('Log in')
+        b.navigate(verified)
+      } })
+      assert.equal((await b.run()).status, 'success')
+      assert.deepEqual(clicked, ['Log in'])
+      assert.deepEqual(b.urls, [spec.url, settings, home])
+    })
+  }
+})
+
+test('a different saved account prevents a generic Log in click on the Welcome back chooser', async t => {
+  const b = browser(t, { url: 'https://chatgpt.com/', heading: 'Welcome back' })
+  const clicked = []
+  b.page.main.append('button', { name: 'session_id', innerText: 'Other\nother@example.test', onClick: () => clicked.push('Other') })
+  b.page.main.append('button', { 'data-testid': 'login-button', innerText: 'Log in', onClick: () => clicked.push('Log in') })
+  assert.equal((await b.run()).status, 'manual')
+  assert.deepEqual(clicked, [])
 })
 
 test('the guest homepage waits for a visible sign-in control, then the returning-account chooser and email form', async t => {
