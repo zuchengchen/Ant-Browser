@@ -187,6 +187,10 @@ func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionI
 					recordArg, _ := args[1].(map[string]any)
 					ticket, _ := ticketArg["value"].(string)
 					record, _ := recordArg["value"].(map[string]any)
+					if ticket == "" && (!strings.Contains(f, "if (ticket === '') return await startDesktopLogin(record)") ||
+						record["loginBinding"] != nil || record["loginAttempt"] != nil || record["password"] == nil || record["totpSecret"] == nil) {
+						t.Error("unexpected local login handoff")
+					}
 					email, _ := record["email"].(string)
 					attempt, _ := record["loginAttempt"].(string)
 					id, _ := record["recordId"].(float64)

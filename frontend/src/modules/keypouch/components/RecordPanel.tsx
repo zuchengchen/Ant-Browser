@@ -1,8 +1,8 @@
 /** @jsxImportSource preact */
 import { openSyncCenter } from "../navigation";
-import { AntBrowser, type AntBrowserHandle } from "./AntBrowser";
+import { AntBrowser } from "./AntBrowser";
 import { GPTPluginAccess, isPluginEmail } from "./GPTPluginGrants";
-import type { ComponentChildren, Ref } from "preact";
+import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   api,
@@ -149,8 +149,6 @@ export function RecordPanel(props: {
   instanceRunning: boolean;
   opening: boolean;
   onOpenLocal: (id: number) => Promise<void>;
-  antActionRef: Ref<AntBrowserHandle>;
-  restoreAntPair: boolean;
   initialDraftId?: string | null;
   registerLeaveGuard?: (guard: (() => Promise<boolean>) | null) => void;
   groups: Group[];
@@ -1239,7 +1237,7 @@ export function RecordPanel(props: {
             </section>
           )}
           {props.antUserId && !rec.deleted_at && (
-            <AntBrowser userId={props.antUserId} recordId={rec.id} actionRef={props.antActionRef} restorePair={props.restoreAntPair} canLoginGPT={isPluginEmail(rec.username.trim())}
+            <AntBrowser userId={props.antUserId} recordId={rec.id} canLoginGPT={isPluginEmail(rec.username.trim())}
               outlookMailboxUsed={rec.outlook_mailbox_used === true} />
           )}
           <div class="actions export-actions">

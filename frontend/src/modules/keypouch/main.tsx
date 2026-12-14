@@ -11,10 +11,9 @@ import { InitialSync } from "./components/InitialSync";
 import { localReminderDay, useKeyFieldsAndReminders } from "./reminders";
 import { KEY_REMINDER_DAYS, API_PROFIT_ROLE, API_SETTLED_ROLE, BUYER_ROLE, compareGroupNames, DELETED_GROUP, displayUsername, EXPIRY_DATE_ROLE, fieldValueClass, fmtProfit, fmtShares, fmtValue, isBillingRole, isSensitiveField, isSold, loginStatusLabel, PURCHASE_DATE_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, SALE_DATE_ROLE, SALE_ROLE, SETTLED_ROLE, splitTotals, SUBSCRIPTION_ROLE } from "./biz";
 import { RecordPanel } from "./components/RecordPanel";
-import { AntBrowser, type AntBrowserHandle } from "./components/AntBrowser";
 import { BatchLocalInstances, type LocalBatch } from "./components/BatchLocalInstances";
 import { QuickPick } from "./components/QuickPick";
-import { useOpenAntRecords, type AntIntent } from "./antRuntime";
+import { useOpenAntRecords } from "./antRuntime";
 import { isPluginEmail } from "./components/GPTPluginGrants";
 import { RecordSortButton, RecordTable, type TableColumn } from "./components/RecordTable";
 import { RefreshGroupInfo } from "./components/RefreshGroupInfo";
@@ -39,8 +38,8 @@ const RECORD_FLAGS = {
 type RecordFlag = keyof typeof RECORD_FLAGS;
 
 const ANT_LIST_ACTIONS = [
-  { key: "ant", label: "Ant", title: "创建并打开 Ant 实例", intent: "create-open" },
-  { key: "refund", label: "退款", title: "联网后在 Ant 登录 GPT", intent: "login-gpt" },
+  { key: "ant", label: "Ant", title: "创建并打开 Ant 实例" },
+  { key: "refund", label: "退款", title: "在本机的 GPT 登录实例中登录此账号" },
 ] as const;
 
 const RESOURCE_ROLES = [SUBSCRIPTION_ROLE, "intelligence", "quota", "reset_cards", "points", "official_key"];
@@ -341,8 +340,6 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     if (view !== "records" || String(open) !== sessionStorage.getItem(key)) sessionStorage.removeItem(key);
   }, [view, open, me.id]);
   const [draftsOpen, setDraftsOpen] = useState(false);
-  const antPanel = useRef<AntBrowserHandle>(null);
-  const [antRequest, setAntRequest] = useState<{ recordId: number; intent: AntIntent } | null>(null);
   const [antBatch, setAntBatch] = useState<LocalBatch | null>(null);
   const [restoreDraftId, setRestoreDraftId] = useState<string | null>(null);
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
@@ -506,22 +503,32 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       setOpening((prev) => { const next = new Set(prev); next.delete(id); return next; });
     }
   };
+  const [refundStarting, setRefundStarting] = useState<number | null>(null);
+  const launchRefund = async (id: number) => {
+    if (refundStarting !== null) return;
+    setRefundStarting(id);
+    try {
+      await desktop().KeyDesktopRefund(id);
+      toast("已在本机启动 GPT 登录");
+    } catch (e) {
+      toast(`未能在本机启动 GPT 登录：${errMsg(e)}`, 5500);
+    } finally {
+      setRefundStarting(null);
+    }
+  };
   const openAntRecords = useOpenAntRecords(showAnt && view === "records" && (items.length > 0 || open != null));
   const antButton = (record: RecordItem, action: (typeof ANT_LIST_ACTIONS)[number]) => {
-    if (action.intent === "login-gpt" && (!props.antEnabled || !isPluginEmail(record.username.trim()))) return null;
-    const instanceOpen = action.intent === "create-open" && openAntRecords.has(record.id);
+    const refund = action.key === "refund";
+    if (refund && !isPluginEmail(record.username.trim())) return null;
+    const instanceOpen = !refund && openAntRecords.has(record.id);
+    const starting = refund ? refundStarting === record.id : opening.has(record.id);
     return <button key={action.key} type="button" class={instanceOpen ? "small ant-instance-open" : "small"} data-testid={`record-${action.key}`}
       title={instanceOpen ? `Ant 实例已打开，点击${action.title}` : action.title} aria-description={instanceOpen ? "当前设备上的 Ant 实例已打开" : undefined}
-      disabled={!!record.deleted_at || opening.has(record.id)} onClick={(e) => {
+      disabled={!!record.deleted_at || opening.has(record.id) || (refund && refundStarting !== null)} onClick={(e) => {
         e.stopPropagation();
-        if (action.intent === "create-open") {
-          void launchLocal(record.id);
-          return;
-        }
-        const panel = antPanel.current;
-        if (panel?.recordId === record.id) panel.start(action.intent);
-        else setAntRequest({ recordId: record.id, intent: action.intent });
-      }}>{action.intent === "create-open" ? (opening.has(record.id) ? "启动中" : instanceOpen ? "运行中" : "打开") : action.label}</button>;
+        if (refund) void launchRefund(record.id);
+        else void launchLocal(record.id);
+      }}>{starting ? "启动中" : refund ? action.label : instanceOpen ? "运行中" : "打开"}</button>;
   };
   const refreshRecordInfo = async (record: RecordItem) => {
     if (refreshingIDs.current.has(record.id)) return;
@@ -1039,11 +1046,9 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                 key={`${open === null ? "new" : open}:${restoreDraftId ?? ""}`}
                 id={open}
                 antUserId={props.antEnabled ? me.id : undefined}
-                antActionRef={antPanel}
                 instanceRunning={open != null && openAntRecords.has(open)}
                 opening={open != null && opening.has(open)}
                 onOpenLocal={launchLocal}
-                restoreAntPair={antRequest?.recordId !== open}
                 me={me.username}
                 initialDraftId={restoreDraftId}
                 registerLeaveGuard={(guard) => { leaveGuard.current = guard; setKeyLeaveGuard(guard); }}
@@ -1077,8 +1082,6 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
         {view === "account" && <AccountPage me={me} onChanged={() => api.session().then((s) => props.setMe(s.user))} />}
         {view === "status" && <StatusPage />}
       </main>
-      {antRequest && <AntBrowser key={`${antRequest.recordId}:${antRequest.intent}`} userId={me.id}
-        recordId={antRequest.recordId} initialIntent={antRequest.intent} onClose={() => setAntRequest(null)} />}
       {antBatch && <BatchLocalInstances {...antBatch} onClose={() => setAntBatch(null)} />}
       {batchImport && <BatchImportDialog group={batchImport} fields={fields} me={me.username} onClose={closeBatchImport}
         onImported={(count, skipped) => {

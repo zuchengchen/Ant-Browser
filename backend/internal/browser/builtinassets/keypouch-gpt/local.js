@@ -74,14 +74,24 @@ export const localVault = {
   },
 }
 
-// A web request receives its own account in this tab. The existing synced
-// account in Chrome storage is never read or replaced by this request.
 export function requestedGPTLogin(ticket, value) {
-  let entry = validateLocalRecord(value)
+  const entry = validateLocalRecord(value)
   if (!receiptToken(ticket) || typeof entry.loginBinding !== 'string' || !entry.loginBinding.startsWith(ticket + '.')) {
     throw new VaultError('login_request')
   }
   const presetAttempt = receiptToken(value.loginAttempt)
+  return oneTimeGPTLogin(entry, (current, signal) => presetAttempt || localLoginAttempt(current, signal))
+}
+
+export function desktopGPTLogin(value) {
+  const entry = validateLocalRecord(value)
+  if ('loginBinding' in entry || 'loginAttempt' in entry) throw new VaultError('login_request')
+  return oneTimeGPTLogin(entry)
+}
+
+// Each request owns its account for this tab only. Keep the instance's
+// saved account untouched and claim receipts only for signed web requests.
+function oneTimeGPTLogin(entry, getAttempt) {
   return {
     record: accountSummary(entry),
     vault: {
@@ -90,7 +100,7 @@ export function requestedGPTLogin(ticket, value) {
         entry = null
         signal.throwIfAborted()
         if (!current) throw new VaultError('login_request')
-        const attempt = presetAttempt || await localLoginAttempt(current, signal)
+        const attempt = await getAttempt?.(current, signal)
         signal.throwIfAborted()
         return { email: current.email, password: current.password, totpSecret: current.totpSecret, ...(attempt && { attempt }) }
       },

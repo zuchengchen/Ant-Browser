@@ -874,6 +874,10 @@ export function KeyDesktopOpenBatch(arg1, arg2) {
   return window['go']['main']['App']['KeyDesktopOpenBatch'](arg1, arg2);
 }
 
+export function KeyDesktopRefund(arg1) {
+  return window['go']['main']['App']['KeyDesktopRefund'](arg1);
+}
+
 export function KeyDesktopRequest(arg1, arg2, arg3) {
   return window['go']['main']['App']['KeyDesktopRequest'](arg1, arg2, arg3);
 }

@@ -293,7 +293,9 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			port := server.Listener.Addr().(*net.TCPAddr).Port
 			var err error
 			if tc.launch {
-				err = launchGPTSession(ctx, port, profileDir, ext, ticket, sample)
+				err = launchGPTSession(ctx, port, profileDir, ext, ticket, func() (localGPTCredential, error) {
+					return sample, nil
+				})
 			} else {
 				err = installGPTSession(ctx, port, profileDir, ext, &sample)
 			}

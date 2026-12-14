@@ -1,7 +1,6 @@
 /** @jsxImportSource preact */
 import { desktop, siteKey } from "../desktop";
-import type { Ref } from "preact";
-import { useEffect, useImperativeHandle, useRef, useState } from "preact/hooks";
+import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, errMsg, type AntDevice, type AntInstanceTicket, type AntPairing } from "../api";
 import { antDeviceKey, antFailureReason, antLink, rememberAntDevice, type AntIntent } from "../antRuntime";
 import { BatchAntOpen, type AntBatchRecord } from "./BatchAntOpen";
@@ -9,13 +8,8 @@ import { Modal } from "./ui";
 
 type Dialog = { step: "closed" | "launch" | "device" | "pair" } | { step: "ticket"; ticket: string } | { step: "batch"; device: AntDevice };
 type Target =
-  | { recordId: number; batchRecords?: never; actionRef?: Ref<AntBrowserHandle> }
-  | { recordId?: never; batchRecords: AntBatchRecord[]; actionRef?: never };
-
-export interface AntBrowserHandle {
-  recordId: number;
-  start: (intent: AntIntent) => void;
-}
+  | { recordId: number; batchRecords?: never }
+  | { recordId?: never; batchRecords: AntBatchRecord[] };
 
 const actions = {
   "create-open": {
@@ -42,9 +36,8 @@ const loginStates: Partial<typeof states> = {
   expired: "GPT 登录请求已过期",
   invalidated: "GPT 登录请求已失效",
 };
-export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, actionRef, initialIntent, restorePair = true, batchRecords, onClose }: Target & {
+export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, batchRecords }: Target & {
   userId: number; canLoginGPT?: boolean; outlookMailboxUsed?: boolean;
-  initialIntent?: AntIntent; restorePair?: boolean; onClose?: () => void;
 }) {
   const deviceKey = antDeviceKey(userId);
   const pairKey = recordId === undefined ? null : siteKey(`keymemo-ant-create-open-pair-${userId}-${recordId}`);
@@ -53,10 +46,10 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
   const [devices, setDevices] = useState<AntDevice[]>([]);
   const [choice, setChoice] = useState(device);
   const [pair, setPair] = useState<AntPairing | null>(null);
-  const [intent, setIntent] = useState<AntIntent>(initialIntent ?? "create-open");
+  const [intent, setIntent] = useState<AntIntent>("create-open");
   const [ticket, setTicket] = useState<AntInstanceTicket | null>(null);
   const [runtime, setRuntime] = useState<{ ticket: string; state: "open" | "closed" } | null>(null);
-  const [dialog, setDialog] = useState<Dialog>({ step: initialIntent ? "launch" : "closed" });
+  const [dialog, setDialog] = useState<Dialog>({ step: "closed" });
   const mode = dialog.step;
   const [error, setError] = useState("");
   const [offline, setOffline] = useState(false);
@@ -170,14 +163,10 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
     else showDevices(list);
   };
   const start = (action: AntIntent) => run(() => open(action));
-  // Only a single-record target can supply a ref for the row buttons.
-  useImperativeHandle(actionRef ?? null, () => ({ recordId: recordId!, start }));
   useEffect(() => {
     active.current = true;
     const saved = pairKey && sessionStorage.getItem(pairKey);
-    if (initialIntent) {
-      void start(initialIntent);
-    } else if (restorePair && saved) {
+    if (saved) {
       const action = saved.startsWith("login-gpt:") ? "login-gpt" : "create-open";
       setIntent(action);
       void run(async () => { await resumePair(saved, action); });
@@ -185,10 +174,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
     return () => {
       active.current = false;
     };
-  }, [recordId, userId, initialIntent]);
-  useEffect(() => {
-    if (mode === "closed") onClose?.();
-  }, [mode, onClose]);
+  }, [recordId, userId]);
   useEffect(() => {
     if (!device || recordId === undefined) return;
     let alive = true;
@@ -336,7 +322,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
   );
   return (
     <>
-      {!initialIntent && <section class="ant-browser" data-testid="ant-browser" aria-label="Ant Browser">
+      <section class="ant-browser" data-testid="ant-browser" aria-label="Ant Browser">
         <div class="ant-controls ant-browser-actions">
           <button type="button" data-testid="ant-create-paired-instance" title="需联网。将此记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码地址同步到所选实例" disabled={busy} onClick={() => start("create-open")}>
             通过配对设备打开
@@ -352,7 +338,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
         {mode === "closed" && !status?.credential_sync && <p class="muted">打开时会将本记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码地址同步到所选实例。</p>}
         {mode === "closed" && outlookMailboxUsed && <p class="muted">创建并打开后，点击该实例工具栏的「Outlook 登录」扩展开始登录。</p>}
         {mode === "closed" && error && <p role="alert" class="err">{error}</p>}
-      </section>}
+      </section>
       {mode !== "closed" && (
         <Modal
           title={batchRecords ? "批量打开 Ant 实例" : labels.title}

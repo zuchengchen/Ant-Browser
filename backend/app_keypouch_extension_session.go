@@ -69,8 +69,14 @@ func gptCredentialFields(credential localGPTCredential) map[string]any {
 	return fields
 }
 
-func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, credential localGPTCredential) error {
+// A desktop request has no web ticket. Resolve its account only after the
+// browser directory and the exact extension document have been verified.
+func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, load func() (localGPTCredential, error)) error {
 	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, nil, func(page gptSessionCall, objectID, _ string) error {
+		credential, err := load()
+		if err != nil {
+			return err
+		}
 		launch := `async function (ticket, record) {
 			try {
 				const url = new URL(location.href)
@@ -79,7 +85,8 @@ func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, t
 					history.replaceState(null, '', url.pathname + url.search + url.hash)
 				}
 			} catch {}
-			const {startRequestedLogin} = await import(chrome.runtime.getURL('accounts.js'))
+			const {startRequestedLogin, startDesktopLogin} = await import(chrome.runtime.getURL('accounts.js'))
+			if (ticket === '') return await startDesktopLogin(record)
 			return await startRequestedLogin(ticket, record)
 		}`
 		args := []map[string]any{{"value": ticket}, {"value": gptCredentialFields(credential)}}

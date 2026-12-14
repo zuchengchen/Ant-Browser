@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-128` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-129` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 [KeyPouch 桌面客户端使用与恢复](docs/keypouch-desktop.md) · [功能核验清单](docs/keypouch-coverage.md)
 
@@ -254,6 +254,8 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 清空地址并保存后，Ant 优先使用启动时的环境变量 `ANT_KEYPOUCH_URL`，其次使用安装包内置的站点地址。为同一站点分发多个安装包时，可在 Wails 构建参数中指定 `-ldflags "-X ant-chrome/backend.bundledKeyPouchURL=https://keypouch.example.com"`。
 
 ### 在 Chromium 实例中登录 GPT
+
+在 Ant 的「账号列表」中点击 **退款**，即可在本机的 **GPT 登录实例** 中用该行账号登录，无需设备配对。未选择实例时会查找本机唯一的 `refund@gmail.com` 实例。按钮只启动登录，退款操作和「已退款」标记由你确认。
 
 在 Ant 的「系统设置 → 基础设置」中为 **GPT 登录实例** 选择一个已有实例。在 KeyPouch 的 GPT 记录详情点 **在 Ant 登录 GPT**，Ant 会打开所选实例，并使用点击的记录登录。登录进度和验证提示显示在实例的「登录 GPT」标签页中。
 

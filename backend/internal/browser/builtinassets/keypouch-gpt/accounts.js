@@ -3,7 +3,7 @@ import { deviceLimitMessage, loginToChatGPT, verifyAfterChallenge } from './logi
 import { findOrOpenHelpTab } from './help.js'
 import { sendLoginResult } from './receipt.js'
 import { openPairedVault } from './paired.js'
-import { localKey, localVault, requestedGPTLogin } from './local.js'
+import { desktopGPTLogin, localKey, localVault, requestedGPTLogin } from './local.js'
 
 const el = id => document.getElementById(id)
 const search = el('query')
@@ -240,8 +240,16 @@ async function list(start) {
 // The desktop invokes this only in a fresh, verified extension tab. A reload
 // or ordinary toolbar click cannot recover the account for a previous request.
 export function startRequestedLogin(ticket, entry) {
+  return startOneTimeLogin(() => requestedGPTLogin(ticket, entry))
+}
+
+export function startDesktopLogin(entry) {
+  return startOneTimeLogin(() => desktopGPTLogin(entry))
+}
+
+function startOneTimeLogin(prepare) {
   if (!isRequestPage() || requestUsed || login) return false
-  const { record, vault } = requestedGPTLogin(ticket, entry)
+  const { record, vault } = prepare()
   requestUsed = true
   el('site').textContent = record.site
   el('site-line').hidden = false

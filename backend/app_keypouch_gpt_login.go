@@ -56,7 +56,9 @@ func (a *App) openKeyPouchGPTRecord(ctx context.Context, device *keypouch.Device
 		} else {
 			credential.LoginAttempt = attempt
 		}
-		if err := a.startKeyPouchGPTLogin(ctx, id, ticket, credential); err != nil {
+		if err := a.startKeyPouchGPTLogin(ctx, id, ticket, func() (localGPTCredential, error) {
+			return credential, nil
+		}); err != nil {
 			logger.New("KeyPouch").Warn("未能在目标实例启动 GPT 登录",
 				logger.F("profile_id", id),
 				logger.F("error", err.Error()),
@@ -72,6 +74,11 @@ func (a *App) keyPouchGPTLoginTargetAvailable(id string) bool {
 	m := a.browserMgr
 	m.Mutex.Lock()
 	defer m.Mutex.Unlock()
+	return a.keyPouchGPTLoginTargetAvailableLocked(id)
+}
+
+func (a *App) keyPouchGPTLoginTargetAvailableLocked(id string) bool {
+	m := a.browserMgr
 	p := m.Profiles[id]
 	if id == "" || p == nil || p.ProfileId != id || p.DeletedAt != "" || !a.uniqueGPTProfileDirLocked(p) {
 		return false
@@ -88,7 +95,7 @@ const (
 	gptLoginStartTimeout = 45 * time.Second
 )
 
-func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, ticket string, credential localGPTCredential) error {
+func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, ticket string, load func() (localGPTCredential, error)) error {
 	m := a.browserMgr
 	m.Mutex.Lock()
 	p := m.Profiles[id]
@@ -114,5 +121,5 @@ func (a *App) startKeyPouchGPTLogin(ctx context.Context, id, ticket string, cred
 	}
 	ctx, cancel := context.WithTimeout(ctx, gptLoginStartTimeout)
 	defer cancel()
-	return launchGPTSession(ctx, port, profileDir, extDir, ticket, credential)
+	return launchGPTSession(ctx, port, profileDir, extDir, ticket, load)
 }

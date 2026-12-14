@@ -85,6 +85,9 @@ async function init() {
     window.go={main:{App:new Proxy({},{get(_,method){
       if (typeof method!=='string'||method==='then') return undefined
       if (method==='KeyDesktopRunning') return async()=>[...st.running]
+      if (['KeyDesktopRefund','KeyDesktopOpen','KeyDesktopLink'].includes(method)) return async(...args)=>{
+        st.calls.push({method,args})
+      }
       if (method==='KeyDesktopBeginBatch') return async()=>{
         const batch=String(st.batches.length+1).padStart(32,'0')
         st.batches.push(batch)
@@ -116,6 +119,7 @@ async function init() {
       }
       if(!method.startsWith('KeyDesktop')) return async()=>fixtures[method]??(method.includes('List')?[]:undefined)
       return async(...args)=>{
+        if(method==='KeyDesktopRequest'&&/\/api\/ant\/|\/ant-instance-opens|\/refunded$/.test(args[1])) st.calls.push({method,path:args[1]})
         if(method==='KeyDesktopRequest'&&args[0]==='POST'&&args[1]==='/api/login'){
           const reply=await window.__app(method,args)
           st.loginStatus=reply.status
@@ -218,6 +222,25 @@ async function verifyQuickPick() {
   assert.equal(await count.inputValue(),'4')
   assert.deepEqual(await selected(),Array(6).fill(false))
 }
+async function verifyLocalRefund() {
+  const email='picktest007@example.test'
+  const {items}=JSON.parse((await send('KeyDesktopRequest',['GET','/api/records?q='+encodeURIComponent(email),''])).body)
+  const record=items.find(r=>r.username===email)
+  assert.equal(record.refunded,false)
+  const viewport=page.viewportSize()
+  for (const layout of ['record-row','record-card']) {
+    if (layout==='record-card') await page.setViewportSize({width:700,height:800})
+    const row=page.locator(`[data-testid="${layout}"][data-username="${email}"]`)
+    const start=await page.evaluate(()=>window.smoke.calls.length)
+    await row.getByTestId('record-refund').click()
+    await page.waitForFunction(n=>window.smoke.calls.length>n,start)
+    assert.deepEqual(await page.evaluate(n=>window.smoke.calls.slice(n),start),[{method:'KeyDesktopRefund',args:[record.id]}])
+    assert.equal(await row.getByTestId('record-refunded').inputValue(),'false')
+    assert.equal(await id('ant-instance-dialog').count(),0)
+  }
+  await page.setViewportSize(viewport)
+  console.log('PASS 表格和卡片中的退款只在本机启动所选账号，不配对、不更改退款标记')
+}
 async function verifyPagedQuickPick() {
   // Exercise both the 50-row first page and the 200-row API boundary.
   const records=JSON.parse((await send('KeyDesktopRequest',['GET','/api/records',''])).body).items
@@ -231,6 +254,7 @@ async function verifyPagedQuickPick() {
   await id('sort-username').click()
   await show(page.locator('[data-testid="record-row"][data-username="picktest000@example.test"]'))
   assert.equal(await id('record-row').count(),50)
+  await verifyLocalRefund()
   await id('pick-first-count').fill('205')
   await id('pick-first-count').press('Enter')
   await showing(id('bulk-bar'),'已选 205 条')

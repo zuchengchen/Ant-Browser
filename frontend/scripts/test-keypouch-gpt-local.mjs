@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import test from 'node:test'
 import vm from 'node:vm'
-import { localKey, localVault, validateLocalRecord } from '../../backend/internal/browser/builtinassets/keypouch-gpt/local.js'
+import { desktopGPTLogin, localKey, localVault, validateLocalRecord } from '../../backend/internal/browser/builtinassets/keypouch-gpt/local.js'
 import { VaultError } from '../../backend/internal/browser/builtinassets/keypouch-gpt/vault.js'
 
 test('desktop handoff and toolbar apply the same record identity checks', () => {
@@ -337,6 +337,7 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
   const { state, element, accounts } = await picker(t, { entry: source })
   assert.equal(state.targets.length, 0)
   assert.equal(accounts.startRequestedLogin('b'.repeat(32), source), false)
+  assert.equal(accounts.startDesktopLogin(source), false)
   assert.equal(element('bound').hidden, false)
   assert.equal(element('web-session').hidden, true)
   const [accountRow] = element('bound-account').children
@@ -497,6 +498,50 @@ test('a dedicated page consumes the requested account once and leaves the saved 
   assert.deepEqual(state.queries, [])
   assert.equal(accounts.startRequestedLogin(ticket, entry), false)
   assert.equal(state.targets.length, 1)
+})
+
+test('the local refund account can be read once and carries no remote login receipt', async () => {
+  const { record, vault } = desktopGPTLogin(source)
+  const signal = new AbortController().signal
+  assert.deepEqual(await vault.login(record, signal), {
+    email: source.email, password: source.password, totpSecret: source.totpSecret,
+  })
+  await assert.rejects(vault.login(record, signal), { code: 'login_request' })
+})
+
+test('a refund uses the selected desktop account without pairing, receipts or changing the instance account', async t => {
+  const entry = { ...source, recordId: 178, email: 'requested@example.test' }
+  const { state, element, accounts } = await picker(t, {
+    requestPageSearch: '?keypouch-login=1', entry: source,
+    rebindEmail: { email: 'rebind@example.test', at: Date.now() },
+  })
+  const ticket = 'b'.repeat(32)
+  const signed = { ...entry, loginBinding: ticket + '.' + 'c'.repeat(43) }
+  assert.throws(() => accounts.startRequestedLogin(ticket, entry), { code: 'login_request' })
+  assert.throws(() => accounts.startDesktopLogin(signed), { code: 'login_request' })
+  assert.throws(() => accounts.startDesktopLogin({ ...entry, loginAttempt: 'a'.repeat(32) }), { code: 'login_request' })
+  assert.throws(() => accounts.startDesktopLogin({ ...entry, email: '' }), { code: 'local_storage' })
+  assert.equal(await accounts.startDesktopLogin(entry), true)
+  await nextTurn()
+  assert.equal(element('login-email').textContent, entry.email)
+  assert(state.injections.some(action => action.useAccountSwitcher))
+  assert.deepEqual(state.removedTabs, [23])
+  assert.equal(accounts.startDesktopLogin(source), false)
+  assert.equal(accounts.startRequestedLogin(ticket, signed), false)
+  assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
+  assert.equal(state.keyReads, 0)
+  assert.equal(state.permissionChecks, 0)
+  assert.equal(state.storageReads, 0)
+  assert.equal(state.entry, source)
+})
+
+test('a local refund leaves the running login in control of the instance', async t => {
+  const { state, element, accounts } = await picker(t, { requestPage: true, busy: true })
+  assert.equal(await accounts.startDesktopLogin(source), 'busy')
+  assert.match(element('status').textContent, /另一个窗口正在登录 GPT/)
+  assert.deepEqual(state.targets, [])
+  assert.equal(state.keyReads, 0)
+  assert.equal(state.storageReads, 0)
 })
 
 test('a desktop handoff reports a busy instance and shows why no login tab was opened', async t => {
