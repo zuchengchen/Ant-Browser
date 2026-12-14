@@ -350,11 +350,12 @@ function loginPage(request) {
     stage = 'retryPassword'
     button = retry[0]
   }
-  const retryableMenuAction = new Set(['showSidebar', 'showVerificationSidebar', 'openAccountMenu', 'openWorkspaceMenu'])
+  const retryableMenuAction = new Set(['showSidebar', 'showVerificationSidebar', 'openAccountMenu', 'openWorkspaceMenu', 'openLogoutMenu'])
   const menuReady = action => (guard.menuClicks?.[action]?.count ?? 0) < 4 && Date.now() >= (guard.menuClicks?.[action]?.after ?? 0)
   // Keep account changes in ChatGPT's own switcher. Adding an account can
   // free one slot only if the switcher and the confirmation agree on both IDs.
   if (chat && here.pathname === '/' && request.useAccountSwitcher) {
+    const refundLogout = request.desktopRefund && guard.submitted.has('cancelCapacity') && !guard.submitted.has('confirmSignOut')
     const capacityButton = el => /^(?:Log out and continue(?: to sign in)?|退出(?:登录)?并继续(?:登录)?|登出並繼續(?:登入)?)$/i.test(label(el))
     const limitDialogs = dialogs.filter(dialog => !dialog.closest(userContent) && shown(dialog, 'button,[role="button"]').some(capacityButton))
     const logoutPrompt = /\b(?:log|sign)\s*out\b|account limit|退出登录|登出|账[户号](?:数量)?(?:已达|达到)上限|帳[戶號](?:數量)?(?:已達|達到)上限/i
@@ -371,7 +372,15 @@ function loginPage(request) {
       if (choices.length !== 2 || active.length !== 1 || other.length !== 1) return 'accountLimit'
       const selected = el => el.getAttribute('aria-pressed') === 'true' || el.getAttribute('aria-checked') === 'true'
       const signOut = other[0].el
-      if (!selected(signOut)) {
+      if (request.desktopRefund) {
+        // "Log out and continue" can strand this instance on /auth/logout.
+        // Leave the capacity prompt and use the per-email menu in this document.
+        if (refundLogout) return 'waiting'
+        const cancel = actions.filter(el => /^(?:Cancel|取消)$/i.test(label(el)))
+        if (dialogs.length !== 1 || cancel.length !== 1 || cancel[0].href || cancel[0].form) return 'accountLimit'
+        stage = 'cancelCapacity'
+        button = cancel[0]
+      } else if (!selected(signOut)) {
         stage = 'selectSignOut'
         button = signOut
       } else {
@@ -392,17 +401,49 @@ function loginPage(request) {
         stage = 'showVerificationSidebar'
         button = sidebar
       } else return 'waiting'
-    } else if (!stage && !request.openedLogin && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu) && navigationScope) {
+    } else if (!stage && (!request.openedLogin || refundLogout) && !request.verifyingSwitch && (profile || guard.menuClicks?.openAccountMenu) && navigationScope) {
       const menus = shown(document, '[role="menu"]').filter(el => !el.closest(userContent)).map(menu =>
         shown(menu, '[role="menuitem"],[role="menuitemradio"]').filter(item => item.closest('[role="menu"]') === menu))
       const isAddAccount = el => /^(?:Add account|添加账号|添加账户|新增帳[戶號])$/i.test(label(el))
       const isLogOut = el => /^(?:Log out|退出登录|登出)$/i.test(label(el))
       const submenus = menus.filter(entries => entries.some(isAddAccount) || !entries.some(isLogOut) && entries.some(loginAccountEmail))
       const submenu = submenus[0]
-      if (submenu && guard.menuClicks?.openWorkspaceMenu) {
+      if (refundLogout && guard.menuClicks?.openLogoutMenu) {
+        const triggers = menus.flat().filter(isLogOut)
+        if (triggers.length !== 1) return 'accountLimit'
+        const trigger = triggers[0]
+        const id = trigger.getAttribute('aria-controls')
+        if (!id || trigger.getAttribute('aria-expanded') !== 'true') return 'waiting'
+        const targets = menus.filter(entries => entries[0]?.closest('[role="menu"]')?.getAttribute('id') === id)
+        if (targets.length !== 1) return 'accountLimit'
+        // The same submenu includes "Log out of all accounts". Only accept
+        // the two exact, individually named actions for the verified pair.
+        const named = targets[0].filter(el => label(el).includes('@') || el.getAttribute('aria-label')?.includes('@'))
+        const matches = (el, address) => {
+          const text = label(el).trim().toLowerCase()
+          return !el.href && !el.form && enabled(el) && loginAccountEmail(el) === address &&
+            [`log out of ${address}`, `退出登录 ${address}`, `登出 ${address}`].includes(text)
+        }
+        const pair = guard.logoutAccount
+        if (!pair || named.length !== 2 || !named.some(el => matches(el, pair.current))) return 'accountLimit'
+        button = named.find(el => matches(el, pair.other))
+        if (!button || pair.other === email || pair.current === email) return 'accountLimit'
+        stage = 'confirmSignOut'
+      } else if (submenu && guard.menuClicks?.openWorkspaceMenu) {
         const choices = submenu.map(el => ({ el, email: loginAccountEmail(el), current: el.getAttribute('aria-current') === 'true' })).filter(choice => choice.email)
         const accounts = choices.filter(choice => choice.email === email)
-        if (request.reauthenticateSameAccount) {
+        if (refundLogout) {
+          const pair = guard.logoutAccount
+          if (!pair || submenus.length !== 1 || !submenu.some(isAddAccount) || choices.length !== 2 || accounts.length ||
+            !choices.some(choice => choice.current && choice.email === pair.current) ||
+            !choices.some(choice => !choice.current && choice.email === pair.other)) return 'accountLimit'
+          const triggers = menus.flat().filter(isLogOut)
+          if (triggers.length !== 1) return 'accountLimit'
+          button = triggers[0]
+          // The plain Log out item gains a submenu once account data loads.
+          if (button.getAttribute('aria-haspopup') !== 'menu') return 'waiting'
+          stage = 'openLogoutMenu'
+        } else if (request.reauthenticateSameAccount) {
           const add = submenu.filter(isAddAccount)
           const unverified = submenu.some(el => !loginAccountEmail(el) && (label(el).includes('@') || el.getAttribute('aria-label')?.includes('@')))
           if (submenus.length !== 1 || unverified || choices.length !== 1 || add.length !== 1) return 'reauthAccountSelection'
@@ -448,7 +489,7 @@ function loginPage(request) {
           return 'waiting'
         }
       }
-    } else if (!stage && !emailField && !request.openedLogin && sidebar && authScope === document && menuReady('showSidebar')) {
+    } else if (!stage && !emailField && (!request.openedLogin || refundLogout) && sidebar && authScope === document && menuReady('showSidebar')) {
       stage = 'showSidebar'
       button = sidebar
     }
@@ -764,7 +805,7 @@ function loginPage(request) {
     clicks[stage] = { count: (clicks[stage]?.count ?? 0) + 1, after: Date.now() + 1000 }
     if (stage === 'openAccountMenu') {
       button.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, button: 0, pointerType: 'mouse' }))
-    } else if (request.reauthenticateSameAccount && stage === 'openWorkspaceMenu' && clicks[stage].count % 2 === 1) {
+    } else if (stage === 'openLogoutMenu' || request.reauthenticateSameAccount && stage === 'openWorkspaceMenu' && clicks[stage].count % 2 === 1) {
       // The account submenu opens after hovering its parent item.
       const rect = button.getBoundingClientRect()
       button.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerType: 'mouse', clientX: rect.x + rect.width / 2, clientY: rect.y + rect.height / 2 }))
@@ -783,6 +824,7 @@ function loginPage(request) {
     }
   } else {
     guard.submitted.add(stage)
+    if (stage === 'cancelCapacity') delete guard.menuClicks
   }
   button.click()
   return 'submitted'
@@ -905,7 +947,7 @@ async function submitSelectedPassword(tabId, documentId, account, email, signal)
 }
 
 export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
-  useAccountSwitcher = false, reauthenticateSameAccount = false, onRedirectStalled, passwordPageDocumentId, helpWindowId,
+  useAccountSwitcher = false, desktopRefund = false, reauthenticateSameAccount = false, onRedirectStalled, passwordPageDocumentId, helpWindowId,
 } = {}) {
   const email = account?.email?.trim()
   const help = helpWindowId !== undefined
@@ -940,7 +982,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
     return outcome
   }
   let interrupted = false, documentId, confirmedEmail = false, currentCode
-  let signOutDocument, logoutPageSince
+  let signOutDocument, logoutPageSince, capacityDocument
   let typing, delay = 0, workerCanTimeInput = true
   let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
   let passwordRetries = 0, passwordRetryAfter = 0, retrySequence = 0, confirmedRetry = 0, pendingRetry
@@ -1069,6 +1111,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
         const switchedAt = submitted.get('switchAccount')
         Object.assign(info, {
           email, confirmedEmail,
+          desktopRefund: desktopRefund && useAccountSwitcher && !reauthenticateSameAccount && !help,
           offerPassword: !!account.password && !submitted.has('password'), useAccountSwitcher: useAccountSwitcher || reauthenticateSameAccount,
           restartedLogin: submitted.has('restartLogin'),
           openedPasswordLogin: submitted.has('openPasswordLogin'),
@@ -1084,6 +1127,10 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       } catch { continue } // A navigation can destroy the document between these calls.
       documentId = inspection.documentId
       const stage = inspection.result
+      if (submitted.has('cancelCapacity') && !submitted.has('confirmSignOut')) {
+        if (documentId !== capacityDocument || Date.now() - submitted.get('cancelCapacity') > 12000 ||
+          !['waiting', 'openAccountMenu', 'openWorkspaceMenu', 'openLogoutMenu', 'showSidebar', 'confirmSignOut', 'interaction', 'challenge'].includes(stage)) return result('accountLimit')
+      }
       if (help && stage === 'restartLogin') return result('signup')
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
       if (stopped()) return stoppedResult()
@@ -1225,6 +1272,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       // A navigation can consume a submit and destroy the document before Chrome
       // replies. Treat that action as attempted without resending it.
       submitted.set(stage, Date.now())
+      if (stage === 'cancelCapacity') capacityDocument = documentId
       if (stage === 'confirmSignOut') signOutDocument = documentId
       if (reauthenticateSameAccount && ['login', 'addAccount', 'email', 'selectAccount'].includes(stage)) reauthEntryDocument ??= documentId
       let outcome

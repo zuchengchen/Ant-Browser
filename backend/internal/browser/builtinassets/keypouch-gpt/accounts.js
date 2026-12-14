@@ -207,7 +207,7 @@ function accountRow(account, vault) {
     reauthenticate.type = 'button'
     reauthenticate.textContent = '在 ChatGPT 官网重新登录'
     reauthenticate.addEventListener('click', event => {
-      if (event.isTrusted) void startLogin(account, localVault, undefined, true)
+      if (event.isTrusted) void startLogin(account, localVault, undefined, { reauthenticateSameAccount: true })
     })
     row.append(reauthenticate)
   }
@@ -244,17 +244,17 @@ export function startRequestedLogin(ticket, entry) {
 }
 
 export function startDesktopLogin(entry) {
-  return startOneTimeLogin(() => desktopGPTLogin(entry))
+  return startOneTimeLogin(() => desktopGPTLogin(entry), { desktopRefund: true })
 }
 
-function startOneTimeLogin(prepare) {
+function startOneTimeLogin(prepare, options) {
   if (!isRequestPage() || requestUsed || login) return false
   const { record, vault } = prepare()
   requestUsed = true
   el('site').textContent = record.site
   el('site-line').hidden = false
   return new Promise(resolve => {
-    void startLogin(record, vault, resolve).then(() => resolve(false), () => resolve(false))
+    void startLogin(record, vault, resolve, options).then(() => resolve(false), () => resolve(false))
   })
 }
 
@@ -296,7 +296,7 @@ async function clearLoginEmailOverride() {
   try { await chrome.storage.session.remove('antRebindLoginEmail') } catch { /* already used or unavailable */ }
 }
 
-async function startLogin(record, vault, onStarted, reauthenticateSameAccount = false) {
+async function startLogin(record, vault, onStarted, { reauthenticateSameAccount = false, desktopRefund = false } = {}) {
   if (login) return
   const requested = isRequestPage()
   const click = !requested && !reauthenticateSameAccount && toolbarRequest
@@ -359,6 +359,7 @@ async function startLogin(record, vault, onStarted, reauthenticateSameAccount = 
       onStarted?.(true)
       const result = await loginToChatGPT(target.id, account, signal, getCurrentCode, {
         useAccountSwitcher: requested,
+        desktopRefund,
         reauthenticateSameAccount,
         onRedirectStalled: waitForRedirectRetry,
       })

@@ -448,7 +448,7 @@ test('the configured instance waits for an existing switch or adds the selected 
 
 // The official switcher opens from the profile button. Its account/workspace
 // submenu can be hover-only even though its Add account item accepts a click.
-function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, currentWorkspace = false } = {}) {
+function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, currentWorkspace = false, openLogout } = {}) {
   const actions = []
   const { main } = b.page
   const profile = main.append('button', { 'data-testid': 'accounts-profile-button' })
@@ -456,7 +456,17 @@ function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, cur
     if (event.type !== 'pointerdown' || main.querySelector('[role="menu"]')) return
     const menu = main.append('div', { role: 'menu' })
     menu.append('div', { role: 'menuitem', innerText: 'Settings' })
-    menu.append('div', { role: 'menuitem', innerText: 'Log out' }).onClick = () => actions.push('logout')
+    const logout = menu.append('div', { role: 'menuitem', innerText: 'Log out' })
+    logout.onClick = () => actions.push('logout')
+    if (openLogout) {
+      logout['aria-haspopup'] = 'menu'
+      logout.onEvent = event => {
+        if (event.type !== 'pointermove' || logout['aria-expanded'] === 'true') return
+        logout['aria-expanded'] = 'true'
+        main.children = main.children.filter(node => node.role !== 'menu' || node === menu)
+        openLogout(logout)
+      }
+    }
     const workspace = menu.append('div', { role: 'menuitem', 'aria-haspopup': 'menu', innerText: 'Personal workspace' })
     const open = () => {
       if (workspace['aria-expanded'] === 'true') return
@@ -484,8 +494,10 @@ function sameAccountSwitcher(b, identities, addAccount, { hoverOnly = false, cur
   return actions
 }
 
-function fullAccountSwitcher(b, current, spare, onLogout) {
+function fullAccountSwitcher(b, current, spare, onLogout, { onCancel, cancelCount = 1, openLogout } = {}) {
   return sameAccountSwitcher(b, [current, spare], () => {
+    const { main } = b.page
+    main.children = main.children.filter(node => node.role !== 'menu')
     const dialog = b.page.main.append('div', { role: 'dialog', innerText: 'Choose an account to log out' })
     const active = dialog.append('button', { innerText: `Current account\n${current}`, 'aria-pressed': 'true' })
     active.onClick = () => assert.fail('selected the current account for logout')
@@ -494,12 +506,73 @@ function fullAccountSwitcher(b, current, spare, onLogout) {
       inactive['aria-pressed'] = 'true'
       active['aria-pressed'] = 'false'
     }
+    for (let i = 0; i < cancelCount; i++) {
+      dialog.append('button', { innerText: 'Cancel' }).onClick = () => {
+        main.children = []
+        onCancel?.()
+      }
+    }
     dialog.append('button', { innerText: 'Log out and continue' }).onClick = () => {
       assert.equal(inactive['aria-pressed'], 'true')
       onLogout()
     }
-  })
+  }, { openLogout })
 }
+
+test('a desktop refund cancels the capacity dialog and only signs out the verified inactive account', async t => {
+  const home = 'https://chatgpt.com/'
+  const current = 'current@example.test'
+  const spare = 'spare@example.test'
+  const changed = 'changed@example.test'
+  for (const scenario of ['matching menus', 'missing Cancel', 'duplicate Cancel', 'current changed', 'spare changed',
+    'unrelated menu', 'different logout address', 'duplicate logout entry']) {
+    await t.test(scenario, async t => {
+      const b = browser(t, { url: home })
+      const clicks = []
+      let rechecked, returned
+      const openLogout = trigger => {
+        trigger['aria-controls'] = scenario === 'unrelated menu' ? 'other-menu' : 'logout-menu'
+        const menu = b.page.main.append('div', { role: 'menu', id: 'logout-menu' })
+        const labels = [current, scenario === 'different logout address' ? changed : spare, 'all accounts']
+        if (scenario === 'duplicate logout entry') labels.push(spare)
+        for (const label of labels) {
+          menu.append('div', { role: 'menuitem', innerText: 'Log out of ' + label }).onClick = () => {
+            clicks.push(label)
+            if (label !== spare) return
+            b.navigate({ url: home })
+            returned = sameAccountSwitcher(b, [current], () => {
+              b.navigate({ kind: 'email', next: { kind: 'password', text: email, next: verified } })
+            })
+          }
+        }
+      }
+      const cancelCount = scenario === 'missing Cancel' ? 0 : scenario === 'duplicate Cancel' ? 2 : 1
+      const actions = fullAccountSwitcher(b, current, spare, () => clicks.push('confirm'), {
+        cancelCount, openLogout,
+        onCancel() {
+          clicks.push('cancel')
+          const accounts = scenario === 'current changed' ? [spare, current] : [current, scenario === 'spare changed' ? changed : spare]
+          rechecked = sameAccountSwitcher(b, accounts, undefined, { openLogout })
+        },
+      })
+      const outcome = await b.run(account, undefined, { useAccountSwitcher: true, desktopRefund: true })
+      assert.deepEqual(actions, ['add'])
+      assert.deepEqual(rechecked, cancelCount === 1 ? [] : undefined)
+      if (scenario === 'matching menus') {
+        assert.deepEqual(clicks, ['cancel', spare])
+        assert.deepEqual(returned, ['add'])
+        assert.equal(outcome.status, 'success', outcome.message)
+        assert.deepEqual(b.clicks.map(({ value }) => value), [email, password])
+        assert.ok(b.urls.includes(settings))
+      } else {
+        assert.deepEqual(clicks, cancelCount === 1 ? ['cancel'] : [])
+        assert.equal(outcome.status, 'manual')
+        assert.match(outcome.message, /两个 ChatGPT 账号/)
+        assert.deepEqual(b.edits, [])
+      }
+    })
+  }
+})
 
 test('returning home after logout reopens Add account once without repeating logout', async t => {
   const home = 'https://chatgpt.com/'
