@@ -440,11 +440,15 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const refreshingIDs = useRef(new Set<number>());
   const [pendingFlags, setPendingFlags] = useState(new Map<number, { field: RecordFlag; value: boolean }>());
   const updateRecordFlag = async (record: RecordItem, field: RecordFlag, value: boolean) => {
-    if (pendingFlags.has(record.id) || record[field] === value) return;
+    const known = field !== "schedulable" || record.schedulable_known;
+    if (pendingFlags.has(record.id) || (known && record[field] === value)) return;
     setPendingFlags((current) => new Map(current).set(record.id, { field, value }));
     try {
       const saved = await RECORD_FLAGS[field].save(record.id, record.version, value);
-      if (field === "schedulable") toast(saved.schedulable ? "mofa 调度已开启" : "mofa 调度已关闭");
+      if (field === "schedulable") {
+        if (saved.schedulable_known) toast(saved.schedulable ? "mofa 调度已开启" : "mofa 调度已关闭");
+        else toast("MOFA 调度状态未知，未切换。请检查账号授权和启用状态。", 5500);
+      }
       setItems((current) => current.map((item) => item.id === saved.id && item.version <= saved.version ? saved : item));
       setLastEvent({ kind: "record", action: "update", id: record.id, by: me.username });
     } catch (e) {
@@ -473,16 +477,19 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     const pending = pendingFlags.get(record.id);
     const busy = pending?.field === "schedulable";
     const valid = isPluginEmail(record.username.trim());
-    const state = record.schedulable_known ? (record.schedulable ? "开启" : "关闭") : "未同步";
-    const hint = valid
-      ? `联网调整 mofa.love.gd 调度${state}，点击${record.schedulable ? "关闭" : "开启"}。更新信息可读取最新状态`
-      : "需要填写有效的账号邮箱才能切换调度";
+    const known = record.schedulable_known;
+    const enabled = known && record.schedulable;
+    const state = known ? (enabled ? "开启" : "关闭") : "未知";
+    const hint = !valid ? "需要填写有效的账号邮箱才能切换调度"
+      : !known ? "调度状态未知。点击尝试开启，或用「更新信息」读取 MOFA 状态"
+      : `联网调整 MOFA 调度，点击${enabled ? "关闭" : "开启"}。更新信息可读取最新状态`;
     return <span class="scheduling-control">
-      <button type="button" role="switch" class="scheduling-switch" data-testid={RECORD_FLAGS.schedulable.testId}
-        aria-label="调度" aria-description={hint} title={hint} aria-checked={record.schedulable} aria-busy={busy}
+      <button type="button" role={known ? "switch" : undefined} class="scheduling-switch" data-testid={RECORD_FLAGS.schedulable.testId}
+        aria-label={known ? "调度" : "调度未知"} aria-description={hint} title={hint}
+        aria-checked={known ? enabled : undefined} aria-busy={busy}
         disabled={!valid || !!pending || refreshing.has(record.id)} onClick={(e) => {
           e.stopPropagation();
-          void updateRecordFlag(record, "schedulable", !record.schedulable);
+          void updateRecordFlag(record, "schedulable", !enabled);
         }}>
         <span aria-hidden="true" class="scheduling-track" />
       </button>

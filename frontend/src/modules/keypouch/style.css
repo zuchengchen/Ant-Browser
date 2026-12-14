@@ -114,6 +114,7 @@
 .key-desktop .scheduling-track::before {
   content: ""; display: block; width: 16px; height: 16px; border-radius: 50%; background: white; box-shadow: 0 1px 3px #0003;
 }
+.key-desktop .scheduling-switch:not([aria-checked]) .scheduling-track::before { transform: translateX(8px); }
 .key-desktop .scheduling-switch[aria-checked="true"] + span { color: var(--primary); font-weight: 600; }
 .key-desktop .scheduling-switch[aria-checked="true"] .scheduling-track { background: var(--primary); }
 .key-desktop .scheduling-switch[aria-checked="true"] .scheduling-track::before { transform: translateX(16px); }

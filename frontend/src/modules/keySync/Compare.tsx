@@ -60,7 +60,12 @@ export function flatten(row: Version): Row {
   return result
 }
 
-function format(value: unknown) {
+function format(field: string, value: unknown) {
+  if (field === 'schedulable') {
+    if (value === null) return '未知'
+    if (value === true || value === 1) return '开启'
+    if (value === false || value === 0) return '关闭'
+  }
   if (value === null) return '空值'
   if (value === undefined) return '无此字段'
   if (value === '') return '空字符串'
@@ -79,7 +84,7 @@ function Cell({ field, value }: {field: string; value: unknown}) {
   }, [revealed])
   const secret = !publicColumns.has(field) && value != null && value !== ''
   return <span className="ks-cell">
-    <span className="ks-text">{secret && !revealed ? '••••••' : format(value)}</span>
+    <span className="ks-text">{secret && !revealed ? '••••••' : format(field, value)}</span>
     {secret && <button className="ks-icon" type="button" aria-label={(revealed ? '隐藏' : '显示') + fieldName(field)}
       aria-pressed={revealed} onClick={() => setRevealed(!revealed)}>
       {revealed ? <EyeOff size={15} /> : <Eye size={15} />}

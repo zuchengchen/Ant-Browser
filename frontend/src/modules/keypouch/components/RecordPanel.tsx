@@ -1197,8 +1197,8 @@ export function RecordPanel(props: {
               <dt>能否登录</dt>
               <dd data-testid="view-login-status" data-login-status={rec.login_status} aria-live="polite">{loginStatusLabel(rec.login_status)}</dd>
               <dt>调度</dt>
-              <dd data-testid="view-schedulable" class={rec.schedulable ? "ok" : "muted"}>
-                {rec.schedulable_known ? (rec.schedulable ? "已开启" : "已关闭") : "未同步（默认关闭）"}
+              <dd data-testid="view-schedulable" class={rec.schedulable_known && rec.schedulable ? "ok" : "muted"}>
+                {rec.schedulable_known ? (rec.schedulable ? "已开启" : "已关闭") : "未知"}
               </dd>
             </dl>
             {outlookPasswordField && !outlookPasswordField.hidden && detailField(outlookPasswordField)}
@@ -1433,7 +1433,7 @@ export function RecordPanel(props: {
                   && (c.label === f.name || c.field === f.role || c.field === "field:" + f.id));
                 const fmt = (v: unknown) => {
                   if (c.field === "login_status") return loginStatusLabel(v as LoginStatus);
-                  if (c.field === "schedulable") return v == null ? "未同步" : v ? "开启" : "关闭";
+                  if (c.field === "schedulable") return v == null ? "未知" : v ? "开启" : "关闭";
                   if (c.field === "logged_in" || c.field === "refunded") return v ? "是" : "否";
                   return v === null || v === undefined || v === "" ? "（空）" : sensitive && !showSecrets ? "••••" : String(v);
                 };
