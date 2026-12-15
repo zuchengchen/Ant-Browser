@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import test from 'node:test'
+import { runInNewContext } from 'node:vm'
+import { pageCall } from './builtinassets/chatgpt-email-setup/pages.js'
 import { extractHotmailOTP, extractVerificationCode } from './builtinassets/chatgpt-email-setup/inbox.js'
 import { mailboxLine, normalizeSetupRecord } from './builtinassets/chatgpt-email-setup/stage.js'
 import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
@@ -12,17 +14,24 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.39')
+  assert.equal(manifest.version, '1.0.40')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
-  assert.ok(manifest.host_permissions.includes('https://hotmail-auth2-reader.onrender.com/*'))
+  assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
   assert.equal(manifest.permissions.includes('offscreen'), false)
 })
 
 test('setup steps cover login, hotmail OTP, password, 2FA and KeyPouch', () => {
   assert.deepEqual(steps.map(([id]) => id), ['login', 'verify', 'password', 'totp', 'sync', 'sessions', 'apps'])
-  assert.equal(hotmailURL, 'https://hotmail-auth2-reader.onrender.com/')
+  assert.equal(hotmailURL, 'https://hotmail-auth2.vercel.app/')
+})
+
+test('the reader ignores a tab redirected to a different origin', () => {
+  for (const action of ['hotmailReady', 'hotmailFill', 'hotmailRead', 'hotmailCode']) {
+    const location = { origin: 'https://hotmail-auth2.vercel.app.example.test' }
+    assert.equal(runInNewContext(`(${pageCall})(action, null, hotmailURL)`, { action, location, hotmailURL }), null)
+  }
 })
 
 test('automation keeps ChatGPT tabs in the background', async () => {

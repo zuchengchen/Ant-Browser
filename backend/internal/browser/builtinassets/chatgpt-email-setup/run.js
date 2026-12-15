@@ -13,7 +13,7 @@ export const steps = [
   ['apps', '清空 Sign in with ChatGPT'],
 ]
 
-export const hotmailURL = 'https://hotmail-auth2-reader.onrender.com/'
+export const hotmailURL = 'https://hotmail-auth2.vercel.app/'
 const chatURL = 'https://chatgpt.com/'
 const loginURL = 'https://chatgpt.com/auth/login'
 const securityURL = 'https://chatgpt.com/settings/security'
@@ -79,9 +79,11 @@ async function createBackgroundTab(windowId, url, _activate = false) {
 }
 
 async function exec(tabId, action, arg) {
+  const args = action.startsWith('hotmail') ? [action, arg ?? null, hotmailURL]
+    : arg === undefined ? [action] : [action, arg]
   const run = chrome.scripting.executeScript({
     target: { tabId, frameIds: [0] }, world: 'ISOLATED', func: pageCall,
-    args: arg === undefined ? [action] : [action, arg],
+    args,
   })
   let timer
   try {

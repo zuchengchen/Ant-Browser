@@ -1,4 +1,6 @@
-export function pageCall(action, arg) {
+export function pageCall(action, arg, readerURL) {
+  // A reused tab can navigate between opening the reader and filling it.
+  if (action.startsWith('hotmail') && location.origin + '/' !== readerURL) return null
   const visible = e => {
     if (!e) return false
     const style = getComputedStyle(e)
