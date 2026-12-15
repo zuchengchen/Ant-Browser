@@ -14,7 +14,7 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.40')
+  assert.equal(manifest.version, '1.0.41')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
@@ -36,6 +36,7 @@ test('the reader ignores a tab redirected to a different origin', () => {
 
 test('automation keeps ChatGPT tabs in the background', async () => {
   const runSource = await readFile(new URL('run.js', assets), 'utf8')
+  assert.doesNotMatch(runSource, /say\('verify',.*\$\{code\}/)
   const toolbarSource = await readFile(new URL('toolbar.js', assets), 'utf8')
   assert.equal(/focused:\s*true/.test(runSource), false)
   assert.match(runSource, /stayOnPanel/)

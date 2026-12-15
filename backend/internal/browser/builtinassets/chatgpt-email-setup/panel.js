@@ -1,4 +1,4 @@
-import { readChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
+import { normalizeSetupRecord, readChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
 import { runChatGPTEmailSetup, steps } from './run.js'
 
 const versionLabel = document.getElementById('version')
@@ -8,23 +8,23 @@ const status = document.getElementById('status')
 const start = document.getElementById('start')
 const showChatGPT = document.getElementById('show-chatgpt')
 let running = false
-let displayed = null
+let watching = false
+let displayedEmail = ''
 let readNumber = 0
 
 function pluginVersion() {
   return chrome.runtime.getManifest?.()?.version || ''
 }
 
-function render(record, current = {}, items = []) {
-  displayed = record
+function render(record, current = {}, busy = false) {
+  displayedEmail = record?.email || ''
   if (versionLabel) versionLabel.textContent = pluginVersion()
   accountLabel.textContent = record ? `登录邮箱 ${record.email}` : '未同步原始信息'
-  stepsList.replaceChildren(...items.map(([id, label]) => {
+  const items = current.step ? steps : []
+  const currentIndex = current.step === 'done' ? items.length : items.findIndex(([id]) => id === current.step)
+  stepsList.replaceChildren(...items.map(([, label], index) => {
     const item = document.createElement('li')
     item.textContent = label
-    const order = items.map(step => step[0])
-    const currentIndex = current.step === 'done' ? order.length : Math.max(0, order.indexOf(current.step))
-    const index = order.indexOf(id)
     item.dataset.state = index < currentIndex ? 'done' : index === currentIndex ? 'active' : ''
     return item
   }))
@@ -33,26 +33,64 @@ function render(record, current = {}, items = []) {
   } else {
     status.textContent = current.message || '请点击「开始登录并设密」，或使用工具栏中的「GPT 邮箱登录」图标。'
   }
-  const activeStep = ['login', 'verify', 'password', 'totp', 'sync', 'sessions', 'apps'].includes(current.step)
-  if (current.step === 'done' || current.failed) running = false
-  else if (activeStep) running = true
-  start.hidden = !record || running || (activeStep && !current.failed)
-  start.disabled = !record || running
-  showChatGPT.hidden = !record || (!activeStep && current.step !== 'error')
+  start.hidden = start.disabled = !record || busy
+  showChatGPT.hidden = !record || !current.step || current.step === 'done'
 }
 
-async function loadRecordView() {
+// The owning document releases its lock even if the tab closes before publishing a result.
+function watchOwner() {
+  if (watching) return
+  watching = true
+  void navigator.locks.request(setupKey, { mode: 'shared' }, () => {}).then(() => {
+    watching = false
+    return loadRecordView()
+  })
+}
+
+function sameRecord(record, progress) {
+  return record && sameEmailAddress(record.email, progress?.email)
+    && record.site === progress.site && record.recordId === progress.recordId
+}
+
+async function loadRecordView(unsaved) {
+  if (running) return
   const number = ++readNumber
-  const stored = await chrome.storage.session.get([setupKey, setupStatusKey]).catch(() => ({}))
+  const [stored, { held }] = await Promise.all([
+    chrome.storage.session.get([setupKey, setupStatusKey]).catch(() => null),
+    navigator.locks.query(),
+  ])
   if (number !== readNumber) return
-  const record = await readChatGPTEmailSetup()
-  const previous = stored[setupStatusKey]
-  if (record && sameEmailAddress(record.email, previous?.email || previous?.record?.email)
-      && previous.status && !/未同步原始信息/.test(previous.status.message || '')) {
-    render(record, previous.status, previous.steps)
-  } else {
-    render(record)
+  if (!stored) {
+    render(null)
+    accountLabel.textContent = ''
+    status.textContent = '暂时无法读取插件状态，请重新打开面板。'
+    return
   }
+  const record = normalizeSetupRecord(stored[setupKey] || {})
+  const previous = stored[setupStatusKey]
+  const busy = held.some(lock => lock.name === setupKey && lock.mode === 'exclusive')
+  if (busy) watchOwner()
+  if (!busy && sameRecord(record, unsaved)) {
+    render(record, { ...unsaved.status, message: unsaved.status.message + ' 本次进度未保存。' })
+    return
+  }
+  // Older versions saved only an email. Don't attribute their results to a specific record.
+  if (!busy && record && sameEmailAddress(record.email, previous?.email)
+      && previous.site === undefined && previous.recordId === undefined
+      && !previous.status?.failed && steps.some(([id]) => id === previous.status?.step)) {
+    render(record, { message: '旧版面板的操作已中断。请先核对账号当前状态。' })
+    return
+  }
+  const current = sameRecord(record, previous) ? previous.status : null
+  if (!current || /未同步原始信息/.test(current.message || '')) {
+    render(record, busy ? { message: '另一个面板正在运行。' } : {}, busy)
+    return
+  }
+  if (!busy && !current.failed && steps.some(([id]) => id === current.step)) {
+    render(record, { step: current.step, message: '上次操作已中断。请先核对账号当前状态，再决定是否重新开始。' })
+    return
+  }
+  render(record, current, busy)
 }
 
 chrome.storage.session.onChanged.addListener(changes => {
@@ -60,43 +98,48 @@ chrome.storage.session.onChanged.addListener(changes => {
 })
 void loadRecordView()
 
-async function publish(record, current) {
-  await chrome.runtime.sendMessage({
-    type: 'chatgpt-email-setup-status', email: record.email, record, status: current, steps,
-  }).catch(() => {})
+async function runInPanel(record, sourceTabId) {
+  const { email, site, recordId } = record
+  let current
+  let published = Promise.resolve()
+  function onStatus(next) {
+    current = next
+    render(record, next, true)
+    const progress = { email, site, recordId, status: next }
+    published = published.then(() => chrome.storage.session.set({ [setupStatusKey]: progress })).catch(() => progress)
+    return published
+  }
+  await onStatus({ step: 'login', message: '正在开始 GPT 邮箱登录。' })
+  try {
+    const tab = await chrome.tabs.getCurrent()
+    await runChatGPTEmailSetup({
+      api: chrome, windowId: tab?.windowId, record, sourceTabId, onStatus,
+    })
+  } catch (error) {
+    onStatus({ step: current.step, message: error.message || String(error), failed: true })
+  }
+  return published
 }
 
 async function begin(email, sourceTabId) {
   if (running) return
-  const record = await readChatGPTEmailSetup()
-  if (!record || !sameEmailAddress(email, record.email)) return
   running = true
-  render(record, { step: 'login', message: '正在开始 GPT 邮箱登录。' }, steps)
-  await publish(record, { step: 'login', message: '正在开始 GPT 邮箱登录。' })
+  ++readNumber
+  let unsaved
   try {
-    const tab = await chrome.tabs.getCurrent()
-    await runChatGPTEmailSetup({
-      api: chrome, windowId: tab?.windowId, record, sourceTabId,
-      onStatus: current => {
-        render(record, current, steps)
-        return publish(record, current)
-      },
+    unsaved = await navigator.locks.request(setupKey, { ifAvailable: true }, async lock => {
+      if (!lock) return
+      const record = await readChatGPTEmailSetup()
+      if (record && sameEmailAddress(email, record.email)) return runInPanel(record, sourceTabId)
     })
-    const done = { step: 'done', message: '已登录 ChatGPT，并更新 KeyPouch 的密码和 2FA。' }
-    render(record, done, steps)
-    await publish(record, done)
-  } catch (error) {
-    const failed = { step: 'login', message: error.message || String(error), failed: true }
-    render(record, failed, steps)
-    await publish(record, failed)
   } finally {
     running = false
-    await loadRecordView()
+    await loadRecordView(unsaved)
   }
 }
 
 start.addEventListener('click', () => {
-  if (displayed?.email) void begin(displayed.email)
+  if (displayedEmail) void begin(displayedEmail)
 })
 showChatGPT.addEventListener('click', () => {
   chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-focus' }).catch(() => {})

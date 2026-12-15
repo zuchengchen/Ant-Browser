@@ -311,7 +311,7 @@ async function verificationTab(windowId, preferredId) {
 }
 
 async function submitEmailCode(tabId, code, say) {
-  say('verify', `已取得验证码 ${code}，正在提交。`)
+  say('verify', '已取得验证码，正在提交。')
   const id = await verificationTab((await chrome.tabs.get(tabId)).windowId, tabId)
   await showTabInPlace(id)
   await waitLoaded(id)

@@ -1,11 +1,9 @@
-import { readChatGPTEmailSetup, setupStatusKey } from './stage.js'
-import { steps } from './run.js'
+import { readChatGPTEmailSetup } from './stage.js'
 
 const panelPage = 'panel.html'
 const runnerPage = 'runner.html'
 const readyType = 'chatgpt-email-setup-ready'
 const claimClickType = 'chatgpt-email-setup-claim-click'
-const statusType = 'chatgpt-email-setup-status'
 const focusType = 'chatgpt-email-setup-focus'
 const requestStartType = 'chatgpt-email-setup-request-start'
 
@@ -102,14 +100,6 @@ export function registerChatGPTEmailSetupWorker(api) {
         const chat = tabs.find(item => /^https:\/\/chatgpt\.com\//.test(item.url || ''))
         if (chat) return api.tabs.update(chat.id, { active: true })
       }).finally(() => reply(true))
-      return true
-    }
-    if (message?.type === statusType) {
-      const page = senderPage(sender)
-      if (sender.id !== api.runtime.id || page !== panelURL) return
-      void api.storage.session.set({
-        [setupStatusKey]: { email: message.email || message.record?.email, status: message.status, steps, at: Date.now() },
-      }).then(() => reply(true), () => reply(false))
       return true
     }
   })
