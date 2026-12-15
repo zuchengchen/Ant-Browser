@@ -51,7 +51,9 @@ test('batched desktop events refresh saved credentials and the current user with
   }
   // Exercise the real Shell and RecordPanel hooks, collecting only visible controls.
   const controls = new Map()
+  const cells = []
   const jsx = (type, props) => {
+    if (type === 'td') cells.push(props.children)
     if (type === RecordPanel) panel = props
     if (type?.name === 'LocalLoginNotice') pendingFor = props.id
     if (props.testid) controls.set(props.testid, props)
@@ -59,12 +61,12 @@ test('batched desktop events refresh saved credentials and the current user with
   }
   const common = { 'preact/hooks': hooks, 'preact/jsx-runtime': { jsx, jsxs: jsx } }
   const biz = load('biz')
-  const bridge = { api, fmtTime: () => '', LOGIN_STATUSES: [] }
+  const bridge = { api, ApiError: class extends Error {}, fmtTime: () => '', LOGIN_STATUSES: [] }
   const { RecordPanel } = load('components/RecordPanel.tsx', {
-    ...common, '../api': bridge, '../biz': biz, './ui': { renderUsername: biz.displayUsername },
+    ...common, '../api': bridge, '../biz': biz, './ui': { renderUsername: biz.displayUsername, copyText() {} },
     './GPTPluginGrants': { isPluginEmail: () => false },
     '../recordForm': load('recordForm', { './biz': biz }),
-    '../drafts': { DraftBackup: class { update() {} dispose() {} } },
+    '../drafts': { DraftBackup: class { update() {} dispose() {} async flush() {} } },
   }, window)
   const { Shell } = load('main.tsx', {
     ...common, './api': bridge, './biz': biz, './components/RecordPanel': { RecordPanel },
@@ -75,6 +77,7 @@ test('batched desktop events refresh saved credentials and the current user with
   }, window)
   function Probe({ antEnabled = true }) {
     controls.clear()
+    cells.length = 0
     pendingFor = undefined
     Shell({ me, antEnabled, setMe: user => { currentUser = user } })
     RecordPanel(panel)
@@ -101,6 +104,8 @@ test('batched desktop events refresh saved credentials and the current user with
 
   act(() => controls.get('edit-record').onClick())
   assert.equal(pendingFor, undefined)
+  assert.equal(controls.get('input-password').type, 'text')
+  act(() => controls.get('toggle-editor-secrets').onClick())
   act(() => controls.get('input-prefix').onInput({ currentTarget: { value: 'draft' } }))
   act(() => controls.get('input-password').onInput({ currentTarget: { value: 'draft-value' } }))
   act(() => { send('record', 8); send('group', 0) })
@@ -116,6 +121,31 @@ test('batched desktop events refresh saved credentials and the current user with
   assert.equal(controls.get('input-prefix').value, 'draft')
   assert.equal(controls.get('input-password').value, 'draft-value')
   assert.equal(controls.get('panel-notice').children, '此记录已有修改，保存时会提示冲突')
+  assert.equal(controls.get('input-password').type, 'password')
+
+  await t.test('conflict values stay masked independently of the visible editor, including on retry', async () => {
+    act(() => controls.get('toggle-editor-secrets').onClick())
+    let saves = 0
+    api.updateRecord = async () => {
+      saves++
+      throw Object.assign(new bridge.ApiError(), { code: 'conflict', body: { current: record } })
+    }
+    for (let attempt = 1; attempt <= 2; attempt++) {
+      await act(async () => {
+        controls.get('record-form').onSubmit({ preventDefault() {} })
+        await settle()
+      })
+      assert.equal(saves, attempt)
+      assert.equal(controls.get('input-password').type, 'text')
+      const password = cells.indexOf('密码')
+      assert.ok(password >= 0)
+      assert.deepEqual(cells.slice(password + 1, password + 3), ['••••', '••••'])
+      act(() => controls.get('toggle-conflict-secrets').onClick())
+      assert.deepEqual(cells.slice(password + 1, password + 3), ['draft-value', 'newer-value'])
+      act(() => controls.get('conflict-dialog').onClose())
+      assert.equal(controls.get('input-password').type, 'text')
+    }
+  })
 })
 
 test('local sync notice accepts only presence flags and ignores late replies across refreshes and records', async t => {

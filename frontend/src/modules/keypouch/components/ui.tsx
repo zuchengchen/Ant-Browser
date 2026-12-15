@@ -149,9 +149,10 @@ export function SecretValue(props: { value: string; what: string; testid?: strin
 
 // ---- TOTP ----
 
-export function TotpCode(props: { secret: string }) {
+export function TotpCode(props: { secret: string; visibility?: { shown: boolean; toggle: () => void } }) {
   const [code, setCode] = useState<string | null>("");
-  const [shown, setShown] = useState(false);
+  const [localShown, setLocalShown] = useState(false);
+  const { shown, toggle } = props.visibility ?? { shown: localShown, toggle: () => setLocalShown(!localShown) };
   const [ttl, setTtl] = useState(30);
   useEffect(() => {
     let alive = true;
@@ -179,7 +180,7 @@ export function TotpCode(props: { secret: string }) {
       <span class="code" data-testid="totp-code">
         {shown ? code : "••••••"}
       </span>
-      <button type="button" class="small" aria-pressed={shown} onClick={() => setShown(!shown)}>{shown ? "隐藏" : "显示"}</button>
+      <button type="button" class="small" aria-pressed={shown} onClick={toggle}>{shown ? "隐藏" : "显示"}</button>
       <span class="ttl" data-testid="totp-ttl">
         {ttl}s
       </span>

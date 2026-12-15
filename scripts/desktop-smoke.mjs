@@ -25,7 +25,7 @@ const showing = (locator, text) => show(locator.filter({hasText:text}))
 const shot = async label => {
   const name = label+'.png'
   const png = await page.screenshot({path:resolve(dest,name), animations:'disabled', mask:[
-    page.locator('input[type=password], [data-testid="input-username"], [data-testid="current-user"]')
+    page.locator('input[type=password], #record-form input, #record-form textarea, .totp .code, [data-testid="input-username"], [data-testid="current-user"]')
   ]})
   report.screenshots.push({name,sha256:hash(png),width:png.readUInt32BE(16),height:png.readUInt32BE(20)})
 }

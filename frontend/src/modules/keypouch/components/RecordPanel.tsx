@@ -45,6 +45,10 @@ const apiTestLabels: Record<APITestResult["status"], string> = {
 
 type PendingCopy = { kind: "text"; text: string; label: string } | { kind: "totp"; secret: string; task?: Promise<void> };
 
+function editorVisibility(visible: boolean) {
+  return { showSecrets: visible, showTotp: visible, showCode: visible, showApi: visible, showCardNumber: visible, showOutlookPassword: visible };
+}
+
 function toForm(r: RecordItem, fieldDefs: Field[] = []): Form {
   const fields: Record<string, string> = {};
   for (const [k, v] of Object.entries(r.fields)) fields[k] = String(v);
@@ -211,11 +215,12 @@ export function RecordPanel(props: {
   const [emailMatches, setEmailMatches] = useState<{ username: string; groups: DuplicateEmailGroup[] } | null>(null);
   const [duplicateConfirmation, setDuplicateConfirmation] = useState<{ username: string; groups: DuplicateEmailGroup[]; force: boolean } | null>(null);
   const [history, setHistory] = useState<HistoryEntry[] | null>(null);
-  const [showSecrets, setShowSecrets] = useState(false);
-  const [showTotp, setShowTotp] = useState(false);
-  const [showApi, setShowApi] = useState(false);
-  const [showCardNumber, setShowCardNumber] = useState(false);
-  const [showOutlookPassword, setShowOutlookPassword] = useState(false);
+  const [visibility, setVisibility] = useState(() => editorVisibility(true));
+  const { showSecrets, showTotp, showCode, showApi, showCardNumber, showOutlookPassword } = visibility;
+  const anyVisible = Object.values(visibility).some(Boolean);
+  const toggleField = (key: keyof typeof visibility) =>
+    setVisibility((current) => ({ ...current, [key]: !current[key] }));
+  const [showComparisonSecrets, setShowComparisonSecrets] = useState(false);
   const [testingAPI, setTestingAPI] = useState(false);
   const [apiTestError, setAPITestError] = useState("");
   const [importText, setImportTextState] = useState("");
@@ -292,6 +297,7 @@ export function RecordPanel(props: {
     }
   };
   const hydrateForm = (value: Form) => {
+    setVisibility(editorVisibility(true));
     formRef.current = value;
     setFormState(value);
     setDuplicateConfirmation(null);
@@ -536,11 +542,6 @@ export function RecordPanel(props: {
   const startEdit = () => {
     if (!rec) return;
     cancelCopy();
-    setShowSecrets(false);
-    setShowTotp(false);
-    setShowApi(false);
-    setShowCardNumber(false);
-    setShowOutlookPassword(false);
     setAPITestError("");
     draftActive.current = false;
     backup.current?.dispose();
@@ -616,11 +617,6 @@ export function RecordPanel(props: {
       editBaseRef.current = current ? { ...current, version: draft.base_version ?? 0 } : null;
       setEditBase(editBaseRef.current);
       hydrateForm({ ...draft.form, prefix: draft.form.prefix ?? current?.prefix ?? "", fields: { ...draft.form.fields } });
-      setShowSecrets(false);
-      setShowTotp(false);
-      setShowApi(false);
-      setShowCardNumber(false);
-      setShowOutlookPassword(false);
       setAPITestError("");
       importTextRef.current = draft.import_text;
       setImportTextState(draft.import_text);
@@ -728,6 +724,7 @@ export function RecordPanel(props: {
       } else {
         setDuplicateConfirmation(null);
         if (e instanceof ApiError && e.code === "conflict") {
+          setShowComparisonSecrets(false);
           setConflict(e.body.current as RecordItem);
         } else {
           setError(errMsg(e));
@@ -768,7 +765,7 @@ export function RecordPanel(props: {
 
   const showHistory = async () => {
     if (props.id === null) return;
-    setShowSecrets(false);
+    setShowComparisonSecrets(false);
     setMode("history");
     try {
       setHistory(await api.history(props.id));
@@ -885,7 +882,7 @@ export function RecordPanel(props: {
       return (
         <><div class="row api-key-row">
           <input id="record-api" data-testid={tid} type={showApi ? "text" : "password"} autocomplete="off" spellcheck={false} autocapitalize="off" placeholder="API 密钥（可留空）" value={v} onInput={onInput} />
-          <button type="button" aria-label={showApi ? "隐藏API" : "显示API"} aria-pressed={showApi} aria-controls="record-api" data-testid="toggle-api-visibility" onClick={() => setShowApi(!showApi)}>{showApi ? "隐藏" : "显示"}</button>
+          <button type="button" aria-label={showApi ? "隐藏API" : "显示API"} aria-pressed={showApi} aria-controls="record-api" data-testid="toggle-api-visibility" onClick={() => toggleField("showApi")}>{showApi ? "隐藏" : "显示"}</button>
           <button type="button" aria-label="复制API" data-testid="copy-input-api" disabled={!v} onClick={() => copyNow(v, "API")}>复制</button>
           {testButton}
         </div>{testStatus}</>
@@ -897,7 +894,7 @@ export function RecordPanel(props: {
           <input id="record-payment-card" aria-label={f.name} data-testid={tid} type={showCardNumber ? "text" : "password"}
             inputMode="numeric" autocomplete="off" spellcheck={false} value={v} onInput={onInput} />
           <button type="button" aria-label={`${showCardNumber ? "隐藏" : "显示"}${f.name}`} aria-pressed={showCardNumber}
-            aria-controls="record-payment-card" data-testid="toggle-card-number" onClick={() => setShowCardNumber(!showCardNumber)}>
+            aria-controls="record-payment-card" data-testid="toggle-card-number" onClick={() => toggleField("showCardNumber")}>
             {showCardNumber ? "隐藏" : "显示"}
           </button>
         </div>
@@ -909,7 +906,7 @@ export function RecordPanel(props: {
           <div class="row">
             <label for="record-outlook-password">{fieldLabel(f)}</label>
             <button type="button" class="link" aria-label={`${showOutlookPassword ? "隐藏" : "显示"}${f.name}`} aria-pressed={showOutlookPassword}
-              aria-controls="record-outlook-password" data-testid="toggle-outlook-password" onClick={() => setShowOutlookPassword(!showOutlookPassword)}>
+              aria-controls="record-outlook-password" data-testid="toggle-outlook-password" onClick={() => toggleField("showOutlookPassword")}>
               {showOutlookPassword ? "隐藏" : "显示"}
             </button>
             <button type="button" class="link" aria-label={`生成${f.name}`} data-testid="generate-outlook-password" onClick={() => {
@@ -933,7 +930,7 @@ export function RecordPanel(props: {
     if (f.role === EMAIL_CODE_URL_ROLE && f.type === "text") {
       return (
         <div class="row">
-          <input type={showSecrets ? "text" : "password"} data-testid={tid} inputMode="url" autocomplete="off" placeholder="邮箱接码网址（可留空）" value={v} onInput={onInput} />
+          <input type={showSecrets ? "text" : "password"} data-testid={tid} inputMode="url" autocomplete="off" spellcheck={false} autocapitalize="off" placeholder="邮箱接码网址（可留空）" value={v} onInput={onInput} />
           <button type="button" aria-label="复制邮箱接码" data-testid="copy-input-email-code" disabled={!v.trim()} onClick={() => copyNow(v.trim(), "邮箱接码")}>复制</button>
         </div>
       );
@@ -980,7 +977,7 @@ export function RecordPanel(props: {
           </select>
         );
       case "secret":
-        return <input data-testid={tid} type={showSecrets ? "text" : "password"} autocomplete="off" value={v} onInput={onInput} />;
+        return <input data-testid={tid} type={showSecrets ? "text" : "password"} autocomplete="off" spellcheck={false} autocapitalize="off" value={v} onInput={onInput} />;
       default:
         return <input data-testid={tid} value={v} onInput={onInput} />;
     }
@@ -1378,29 +1375,31 @@ export function RecordPanel(props: {
               </div>}
               <label>
                 密码{" "}
-                <button type="button" class="link" onClick={() => setShowSecrets(!showSecrets)}>
-                  {showSecrets ? "隐藏敏感值" : "显示敏感值"}
+                <button type="button" class="link" data-testid="toggle-editor-secrets" onClick={() => setVisibility(editorVisibility(!anyVisible))}>
+                  {anyVisible ? "隐藏敏感值" : "显示敏感值"}
                 </button>{" "}
                 <button type="button" class="link" aria-label="生成密码" data-testid="generate-password" onClick={generatePassword}>
                   生成
                 </button>
               </label>
               <div class="row">
-                <input data-testid="input-password" type={showSecrets ? "text" : "password"} autocomplete="new-password" value={form.password} onInput={(e) => onPasswordInput((e.currentTarget as HTMLInputElement).value)} />
+                <input data-testid="input-password" type={showSecrets ? "text" : "password"} autocomplete="new-password" spellcheck={false} autocapitalize="off" value={form.password} onInput={(e) => onPasswordInput((e.currentTarget as HTMLInputElement).value)} />
                 <button type="button" aria-label="复制密码" data-testid="copy-input-password" disabled={!form.password} onClick={() => copyNow(form.password, "密码")}>复制</button>
               </div>
               <label>
                 2FA 密钥（Base32）{" "}
-                <button type="button" class="link" aria-label={showTotp ? "隐藏2FA种子" : "显示2FA种子"} aria-pressed={showTotp} aria-controls="record-totp" data-testid="toggle-totp-visibility" onClick={() => setShowTotp(!showTotp)}>
+                <button type="button" class="link" aria-label={showTotp ? "隐藏2FA种子" : "显示2FA种子"} aria-pressed={showTotp} aria-controls="record-totp" data-testid="toggle-totp-visibility" onClick={() => toggleField("showTotp")}>
                   {showTotp ? "隐藏" : "显示"}
                 </button>{" "}
                 <button type="button" class="link" aria-label="生成2FA密钥" data-testid="generate-totp" onClick={generateTOTP}>生成</button>
               </label>
               <div class="row">
-                <input id="record-totp" data-testid="input-totp" type={showTotp ? "text" : "password"} autocomplete="off" value={form.totp_secret} onInput={(e) => onTotpInput((e.currentTarget as HTMLInputElement).value)} />
+                <input id="record-totp" data-testid="input-totp" type={showTotp ? "text" : "password"} autocomplete="off" spellcheck={false} autocapitalize="off" value={form.totp_secret} onInput={(e) => onTotpInput((e.currentTarget as HTMLInputElement).value)} />
                 <button type="button" aria-label="复制2FA密钥" data-testid="copy-input-totp" disabled={!form.totp_secret.trim()} onClick={() => copyNow(form.totp_secret.trim(), "2FA 密钥")}>复制</button>
               </div>
-              {form.totp_secret.trim() && <TotpCode secret={form.totp_secret} />}
+              {form.totp_secret.trim() && <TotpCode secret={form.totp_secret} visibility={{
+                shown: showCode, toggle: () => toggleField("showCode"),
+              }} />}
               <label for="record-login-status">能否登录</label>
               <select id="record-login-status" data-testid="input-login-status" value={editLoginStatus} data-login-status={editLoginStatus}
                 onChange={(e) => setForm({ ...form, manual_login_status: e.currentTarget.value as LoginStatus })}>
@@ -1437,8 +1436,8 @@ export function RecordPanel(props: {
           {history === null && <div class="muted">加载中…</div>}
           {history?.length === 0 && <div class="muted">暂无历史</div>}
           {history && history.length > 0 && (
-            <button class="small" onClick={() => setShowSecrets(!showSecrets)}>
-              {showSecrets ? "隐藏敏感值" : "显示敏感值"}
+            <button class="small" onClick={() => setShowComparisonSecrets(!showComparisonSecrets)}>
+              {showComparisonSecrets ? "隐藏敏感值" : "显示敏感值"}
             </button>
           )}
           {history?.map((h) => (
@@ -1454,7 +1453,7 @@ export function RecordPanel(props: {
                   if (c.field === "login_status") return loginStatusLabel(v as LoginStatus);
                   if (c.field === "schedulable") return v == null ? "未知" : v ? "开启" : "关闭";
                   if (c.field === "logged_in" || c.field === "refunded") return v ? "是" : "否";
-                  return v === null || v === undefined || v === "" ? "（空）" : sensitive && !showSecrets ? "••••" : String(v);
+                  return v === null || v === undefined || v === "" ? "（空）" : sensitive && !showComparisonSecrets ? "••••" : String(v);
                 };
                 return (
                   <div class="change" data-testid="history-change">
@@ -1493,8 +1492,8 @@ export function RecordPanel(props: {
               {conflictRows().map((r) => (
                 <tr>
                   <td>{r.label}</td>
-                  <td>{r.secret && !showSecrets ? "••••" : r.mine || "（空）"}</td>
-                  <td>{r.secret && !showSecrets ? "••••" : r.theirs || "（空）"}</td>
+                  <td>{r.secret && !showComparisonSecrets ? "••••" : r.mine || "（空）"}</td>
+                  <td>{r.secret && !showComparisonSecrets ? "••••" : r.theirs || "（空）"}</td>
                 </tr>
               ))}
             </tbody>
@@ -1519,8 +1518,8 @@ export function RecordPanel(props: {
             >
               保留草稿并重新加载
             </button>
-            <button class="link" onClick={() => setShowSecrets(!showSecrets)}>
-              {showSecrets ? "隐藏敏感值" : "显示敏感值"}
+            <button class="link" data-testid="toggle-conflict-secrets" onClick={() => setShowComparisonSecrets(!showComparisonSecrets)}>
+              {showComparisonSecrets ? "隐藏敏感值" : "显示敏感值"}
             </button>
           </div>
         </Modal>

@@ -66,7 +66,7 @@ const shot = async (label, target = page) => {
     path: resolve(outDir, name),
     animations: 'disabled',
     maskColor:'#a0acbd',
-    mask: [target.locator('input[type="password"], [data-testid*="password"], textarea.masked-input, .secret-row .value, .totp .code')],
+    mask: [target.locator('input[type="password"], [data-testid*="password"], #record-form input, #record-form textarea, textarea.masked-input, [data-testid="conflict-dialog"] .diff, .secret-row .value, .totp .code')],
   })
   assert.equal(data.readUInt32BE(16), width)
   assert.equal(data.readUInt32BE(20), height)
@@ -256,8 +256,25 @@ const transfer = async (direction, submit, target) => {
   assert.ok(item.ms <= 3000, '单次提交到对端界面可见超过 3 秒')
 }
 const webRow = () => web.locator('[data-testid="record-row"][data-username="' + account + '"]')
+const checkEditorVisibility = async shown => {
+  const type = shown ? 'text' : 'password'
+  await visible(id('record-form'))
+  assert.equal(await id('toggle-editor-secrets').innerText(), shown ? '隐藏敏感值' : '显示敏感值')
+  for (const field of ['input-password', 'input-totp', 'field-邮箱接码']) {
+    assert.equal(await id(field).getAttribute('type'), type, field)
+  }
+  for (const field of ['record-api', 'record-payment-card', 'record-outlook-password']) {
+    assert.equal(await page.locator('#' + field).getAttribute('type'), type, field)
+  }
+  for (const field of ['credential-import', 'record-notes', 'record-raw_info']) {
+    assert.equal(await page.locator('#' + field).evaluate(el => getComputedStyle(el).webkitTextSecurity), shown ? 'none' : 'disc', field)
+  }
+}
 check('停止输入后 500 毫秒内触发草稿写入，切页立即保存最后一次输入', async () => {
   await click('new-record')
+  await checkEditorVisibility(true)
+  await click('toggle-editor-secrets')
+  await checkEditorVisibility(false)
   await id('input-username').fill(draftName)
   await textIncludes(id('draft-status'), '草稿已保存在本机')
   const elapsed = await page.evaluate(() => window.draftDelay)
@@ -290,16 +307,39 @@ check('停止输入后 500 毫秒内触发草稿写入，切页立即保存最�
   await textIncludes(id('panel-notice'), '已恢复草稿')
   assert.equal(await id('input-username').inputValue(), draftName + 'partial')
 })
-check('从草稿创建正式账号，检查默认掩码与桌面实例入口', async () => {
+check('恢复草稿默认显示全部敏感字段，可单项或统一隐藏，保存后详情恢复遮罩', async () => {
+  await checkEditorVisibility(true)
+  await click('generate-totp')
+  await visible(id('totp-code').filter({ hasText: /^\d{6}$/ }))
+  for (const key of ['toggle-totp-visibility', 'toggle-api-visibility', 'toggle-card-number', 'toggle-outlook-password']) {
+    const field = page.locator('#' + await id(key).getAttribute('aria-controls'))
+    await click(key)
+    assert.equal(await field.getAttribute('type'), 'password')
+    assert.equal(await id('input-password').getAttribute('type'), 'text')
+    await click(key)
+    assert.equal(await field.getAttribute('type'), 'text')
+  }
   await id('input-username').fill(account)
   await id('input-password').fill(secret)
+  await click('toggle-editor-secrets')
+  await checkEditorVisibility(false)
+  await textIncludes(id('totp-code'), '••••••')
+  await click('toggle-api-visibility')
+  assert.equal(await page.locator('#record-api').getAttribute('type'), 'text')
   assert.equal(await id('input-password').getAttribute('type'), 'password')
+  await click('toggle-editor-secrets')
+  await checkEditorVisibility(false)
+  await click('toggle-editor-secrets')
+  await checkEditorVisibility(true)
+  assert.equal(await id('input-password').inputValue(), secret)
   await transfer('desktop-to-web', id('save-record-top'), webRow())
   await visible(id('record-view'))
   await visible(row())
   await visible(id('ant-create-instance'))
   await visible(row().getByTestId('record-ant'))
   await textIncludes(id('view-password'), '••••')
+  await textIncludes(id('view-totp-secret'), '••••')
+  await textIncludes(id('totp-code'), '••••••')
   await assertNoSecret()
   await click('panel-close')
 })
@@ -371,6 +411,13 @@ for (const [width, height] of [[1200, 700], [1750, 1000], [1366, 768]]) {
 }
 check('追加已结算并检查高亮，重新读取后跳转到该记录的版本比较', async () => {
   await click('edit-record')
+  await checkEditorVisibility(true)
+  assert.equal(await id('input-password').inputValue(), secret)
+  await click('toggle-editor-secrets')
+  await id('record-form').getByRole('button', {name:'取消', exact:true}).click()
+  await textIncludes(id('view-password'), '••••')
+  await click('edit-record')
+  await checkEditorVisibility(true)
   const prefix = '试用已结算'
   await id('input-prefix').fill('试用')
   await click('settled-prefix-top')
@@ -388,6 +435,8 @@ check('追加已结算并检查高亮，重新读取后跳转到该记录的版�
   await row().click()
   await click('tab-history')
   await visible(id('history'))
+  await visible(id('history').getByRole('button', {name:'显示敏感值', exact:true}))
+  await assertNoSecret()
   await click('record-versions')
   await page.waitForURL(url => url.pathname === '/key/sync' && Boolean(url.searchParams.get('record')))
   const kind = page.getByLabel('历史类型')
