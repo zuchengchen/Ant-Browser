@@ -486,7 +486,8 @@ function requireConfirmedSave(reply, field) {
   }
   if (reply.pending === true) {
     const conflict = reply.error === 'KeyPouch 返回 HTTP 409' ? '网站拒绝写入（HTTP 409），请核对记录和实例的关联。' : ''
-    throw new Error(`${field}已写入 Ant 实例缓存，KeyPouch 记录仍待同步。${conflict}${stopped}`)
+    const saved = reply.localSaved === true ? '已保存到本机账号列表' : '已写入 Ant 实例缓存'
+    throw new Error(`${field}${saved}，KeyPouch 记录仍待同步。${conflict}${stopped}`)
   }
   const written = reply.updated === true && !reply.skipped
   const current = reply.skipped === 'current' && !reply.updated
@@ -501,7 +502,7 @@ async function addPassword(tabId, password, record, say) {
   tabId = opened.tabId
   if (opened.state.hasPassword && !opened.state.canAddPassword) {
     say('password', '账号已有密码，不修改。')
-    return { tabId, password: '' }
+    return { tabId, passwordSaved: false }
   }
   let current = tabId
   let passwordTab = current
@@ -556,9 +557,9 @@ async function addPassword(tabId, password, record, say) {
   }
   opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
   if (!opened.state.hasPassword && !opened.state.canChangePassword) {
-    return { tabId, password }
+    return { tabId, passwordSaved: true }
   }
-  return { tabId: opened.tabId, password }
+  return { tabId: opened.tabId, passwordSaved: true }
 }
 
 async function totpSetupTab(windowId, tabId) {
@@ -739,18 +740,16 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
       say('login', '当前标签页已登录 ChatGPT。')
     }
   }
-  const generatedPassword = generatePassword()
-  const added = await addPassword(tabId, generatedPassword, record, say)
+  const added = await addPassword(tabId, generatePassword(), record, say)
   tabId = added.tabId
   const totpSecret = await addAuthenticator(tabId, record, say)
   if (totpSecret) {
     say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
     const applied = await notifyAntEmailSetupApplied({
-      email: record.email, site: record.site, recordId: record.recordId,
-      password: added.password, totpSecret,
+      email: record.email, site: record.site, recordId: record.recordId, totpSecret,
     })
-    requireConfirmedSave(applied, added.password ? '密码和 2FA' : '2FA')
-  } else if (!added.password) {
+    requireConfirmedSave(applied, '2FA')
+  } else if (!added.passwordSaved) {
     say('sync', '本次没有新的写入结果。')
     throw new Error('本次没有新的保存回执，无法确认记录内容。已保留其他会话和应用授权。')
   }

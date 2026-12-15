@@ -11,6 +11,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"ant-chrome/backend/internal/keydesk"
 	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/launchcode"
 	"ant-chrome/backend/internal/logger"
@@ -27,10 +28,12 @@ type chatGPTEmailSetupApplied struct {
 }
 
 type chatGPTEmailSetupApplyResult struct {
-	Updated bool   `json:"updated,omitempty"`
-	Skipped string `json:"skipped,omitempty"`
-	Error   string `json:"error,omitempty"`
-	Pending bool   `json:"pending,omitempty"`
+	Updated    bool   `json:"updated,omitempty"`
+	Skipped    string `json:"skipped,omitempty"`
+	Error      string `json:"error,omitempty"`
+	Pending    bool   `json:"pending,omitempty"`
+	LocalSaved bool   `json:"localSaved,omitempty"`
+	receipt    *keydesk.LoginReceipt
 }
 
 func IsChatGPTEmailSetupLink(raw string) bool {
@@ -119,10 +122,25 @@ func (a *App) ApplyChatGPTEmailSetupFromLaunch(req launchcode.ChatGPTEmailSetupA
 	if err != nil {
 		return launchcode.ChatGPTEmailSetupApplyReply{}, err
 	}
-	return launchcode.ChatGPTEmailSetupApplyReply{Updated: result.Updated, Skipped: result.Skipped, Error: result.Error, Pending: result.Pending}, nil
+	return launchcode.ChatGPTEmailSetupApplyReply{Updated: result.Updated, Skipped: result.Skipped, Error: result.Error, Pending: result.Pending, LocalSaved: result.LocalSaved}, nil
 }
 
 func (a *App) handleChatGPTEmailSetupApplied(ctx context.Context, applied chatGPTEmailSetupApplied) (chatGPTEmailSetupApplyResult, error) {
+	result, err := a.saveChatGPTEmailSetup(ctx, applied)
+	if err != nil || result.receipt == nil {
+		return result, err
+	}
+	// The local transaction and the instance update are complete. Do not hold
+	// the browser manager lock while the desktop sync loop contacts KeyPouch.
+	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	result.Updated = result.receipt.Confirmed(wait)
+	result.Pending = !result.Updated
+	result.receipt = nil
+	return result, nil
+}
+
+func (a *App) saveChatGPTEmailSetup(ctx context.Context, applied chatGPTEmailSetupApplied) (chatGPTEmailSetupApplyResult, error) {
 	var result chatGPTEmailSetupApplyResult
 	m := a.browserMgr
 	if m == nil {
@@ -155,19 +173,35 @@ func (a *App) handleChatGPTEmailSetupApplied(ctx context.Context, applied chatGP
 			next.Email = old.Email
 		}
 	}
+	if next.Site == a.keyPouchSite() {
+		receipt, err := a.keyDesktop().SaveBoundLogin(ctx, match.ProfileId, next, applied.Password, applied.TOTPSecret)
+		if err != nil {
+			return result, errors.New("本机账号记录保存失败，请核对实例绑定、记录版本和同步状态")
+		}
+		result.receipt = receipt
+		result.LocalSaved = receipt != nil
+	}
 	if applied.Password != "" {
 		next.Password = applied.Password
 	}
 	if totp := strings.TrimSpace(applied.TOTPSecret); totp != "" {
 		next.TOTPSecret = totp
 	}
-	next.LoginSecretsPending = true
+	// A bound record has exactly one uploader, the durable desktop queue.
+	// Do not let the old paired-device retry overwrite a later manual edit.
+	next.LoginSecretsPending = !result.LocalSaved
 	if err := a.saveLocalGPTCredential(match.ProfileId, next); err != nil {
+		if result.LocalSaved {
+			return chatGPTEmailSetupApplyResult{LocalSaved: true, Pending: true, Error: "本机记录已保存，实例缓存更新失败"}, nil
+		}
 		return result, err
 	}
 	paths := m.ProfileExtensionLoadPaths(match)
 	if err := a.publishGPTCredentialLocked(ctx, match, paths, &next); err != nil {
 		logger.New("KeyPouch").Warn("邮箱登录后未能刷新登录 GPT 凭据", logger.F("error", err.Error()))
+	}
+	if result.LocalSaved {
+		return result, nil
 	}
 	skipped, syncErr := a.syncKeyPouchLoginSecrets(ctx, next.Site, next.RecordID, match.ProfileId, next.Email, next.Password, next.TOTPSecret)
 	if syncErr != nil {

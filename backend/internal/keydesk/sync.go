@@ -81,6 +81,11 @@ func (c *Client) call(unlock bool) rpc {
 	}
 }
 func (c *Client) synchronize() {
+	// A write made during an in-flight pull needs the *next* exchange.
+	if round := c.loginSync; round != nil {
+		c.loginSync = nil
+		defer close(round)
+	}
 	v := c.v
 	epoch := c.epoch
 	previous, from, pending := c.status.State, v.cursor.Seq, c.status.Pending

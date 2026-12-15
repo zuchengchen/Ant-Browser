@@ -69,6 +69,7 @@ type Client struct {
 	stopPull                context.CancelFunc
 	openBatches             map[string]openBatch
 	wake                    chan struct{}
+	loginSync               chan struct{}
 	http                    *http.Client
 	v                       *vault
 	auth                    session

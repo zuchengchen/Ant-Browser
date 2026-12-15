@@ -83,10 +83,11 @@ type ChatGPTEmailSetupApplyRequest struct {
 
 // ChatGPTEmailSetupApplyReply reports KeyPouch password/TOTP write-back.
 type ChatGPTEmailSetupApplyReply struct {
-	Updated bool
-	Skipped string
-	Error   string
-	Pending bool
+	LocalSaved bool
+	Updated    bool
+	Skipped    string
+	Error      string
+	Pending    bool
 }
 
 // ChatGPTEmailSetupApplier is implemented by App to apply a finished email login setup.

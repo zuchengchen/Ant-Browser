@@ -42,6 +42,6 @@ func (s *LaunchServer) handleChatGPTEmailSetupApplied(w http.ResponseWriter, r *
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok": true, "updated": reply.Updated, "skipped": reply.Skipped, "error": reply.Error, "pending": reply.Pending,
+		"ok": true, "updated": reply.Updated, "skipped": reply.Skipped, "error": reply.Error, "pending": reply.Pending, "localSaved": reply.LocalSaved,
 	})
 }

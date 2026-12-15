@@ -130,20 +130,25 @@ func (v *vault) init() error {
 	return nil
 }
 func (v *vault) close() { v.st.Close(); v.keys.Clear() }
+func (v *vault) beginLocalWrite(allowDuplicate bool) error {
+	allow := "0"
+	if allowDuplicate {
+		allow = "1"
+	}
+	if err := v.set("allow_dup", allow); err != nil {
+		return err
+	}
+	_, err := v.db.Exec("UPDATE desktop_context SET op=?,actor=?,device=?,kind='',uid='',quiet=0", newID(), v.user.ID, v.device)
+	return err
+}
+
 func (v *vault) local(method, path, body string) Reply {
 	if method != "GET" {
 		var opt struct {
 			Allow bool `json:"allow_duplicate_email"`
 		}
 		_ = json.Unmarshal([]byte(body), &opt)
-		allow := "0"
-		if opt.Allow {
-			allow = "1"
-		}
-		if err := v.set("allow_dup", allow); err != nil {
-			return saveError
-		}
-		if _, err := v.db.Exec("UPDATE desktop_context SET op=?,actor=?,device=?,kind='',uid='',quiet=0", newID(), v.user.ID, v.device); err != nil {
+		if err := v.beginLocalWrite(opt.Allow); err != nil {
 			return saveError
 		}
 		defer v.db.Exec(resetContext)

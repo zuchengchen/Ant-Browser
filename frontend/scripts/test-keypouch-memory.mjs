@@ -36,11 +36,11 @@ function probeRoot(t) {
   return root
 }
 
-test('batched desktop events refresh the open record and current user without replacing a draft', async t => {
+test('batched desktop events refresh saved credentials and the current user without replacing a draft', async t => {
   const root = probeRoot(t)
-  const window = { clearTimeout, sessionStorage: { getItem: () => '7', removeItem() {} } }
+  const window = { clearTimeout, setTimeout: () => 0, sessionStorage: { getItem: () => '7', removeItem() {} } }
   const me = { id: 12, username: 'reader' }
-  let record = { id: 7, username: 'before', prefix: '', fields: {}, version: 1 }
+  let record = { id: 7, username: 'before', password: 'old-value', prefix: '', fields: {}, version: 1 }
   let receive, panel, currentUser, reads = 0
   let pendingFor
   const api = {
@@ -54,6 +54,7 @@ test('batched desktop events refresh the open record and current user without re
   const jsx = (type, props) => {
     if (type === RecordPanel) panel = props
     if (type?.name === 'LocalLoginNotice') pendingFor = props.id
+    if (props.testid) controls.set(props.testid, props)
     if (props['data-testid']) controls.set(props['data-testid'], props)
   }
   const common = { 'preact/hooks': hooks, 'preact/jsx-runtime': { jsx, jsxs: jsx } }
@@ -80,23 +81,28 @@ test('batched desktop events refresh the open record and current user without re
     return null
   }
   const send = (kind, id) => receive({ kind, id, action: id ? 'update' : 'sync' })
+  const savedCredentials = () => receive({ kind: 'record', id: 7, action: 'ant_sync' })
   act(() => render(h(Probe), root))
   await act(settle)
   assert.equal(controls.get('panel-title').children, 'before')
+  assert.equal(controls.get('view-password').value, 'old-value')
   assert.equal(pendingFor, 7)
   act(() => render(h(Probe, { antEnabled: false }), root))
   assert.equal(pendingFor, undefined)
   act(() => render(h(Probe), root))
-  record = { ...record, username: 'after', version: 2 }
-  act(() => { send('record', 7); send('user', 12); send('record', 8); send('field', 0) })
+  record = { ...record, username: 'after', password: 'saved-value', totp_secret: 'fixture', version: 2 }
+  act(() => { savedCredentials(); send('user', 12); send('record', 8); send('field', 0) })
   await act(settle)
   assert.equal(controls.get('panel-title').children, 'after')
+  assert.equal(controls.get('view-password').value, 'saved-value')
+  assert.equal(controls.get('view-totp-secret').value, 'fixture')
   assert.equal(currentUser.username, 'updated')
   assert.equal(reads, 2)
 
   act(() => controls.get('edit-record').onClick())
   assert.equal(pendingFor, undefined)
   act(() => controls.get('input-prefix').onInput({ currentTarget: { value: 'draft' } }))
+  act(() => controls.get('input-password').onInput({ currentTarget: { value: 'draft-value' } }))
   act(() => { send('record', 8); send('group', 0) })
   await act(settle)
   assert.equal(reads, 2)
@@ -104,10 +110,11 @@ test('batched desktop events refresh the open record and current user without re
   await act(settle)
   assert.equal(reads, 3)
   assert.ok(!controls.has('panel-notice'))
-  record = { ...record, prefix: 'saved', version: 3 }
-  act(() => { send('record', 7); send('record', 8); send('user', 13) })
+  record = { ...record, prefix: 'saved', password: 'newer-value', version: 3 }
+  act(() => { savedCredentials(); send('record', 8); send('user', 13) })
   await act(settle)
   assert.equal(controls.get('input-prefix').value, 'draft')
+  assert.equal(controls.get('input-password').value, 'draft-value')
   assert.equal(controls.get('panel-notice').children, '此记录已有修改，保存时会提示冲突')
 })
 
