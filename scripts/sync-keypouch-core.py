@@ -54,7 +54,7 @@ save('store/db.go','package store\nimport ("context";"database/sql";"errors";"fm
 s=(src/'server/server.go').read_text().replace("s.infoBatches.removeGroup(id)", "")
 routes='\n'.join(l for l in span(s,'func (s *Server) Handler()', 'func securityHeaders').splitlines()
                  if 'mux.HandleFunc' in l and any(k in l for k in ('/api/groups','/api/fields','/api/records','/api/drafts','/api/business','GET /api/users'))
-                 and not any(k in l for k in ('/schedulable','/api-test','/refresh-info')))
+                 and not any(k in l for k in ('/schedulable','/api-test','/refresh-info','/refresh-scheduling')))
 save('api/routes.go','''package api
 import ("context";"encoding/json";"errors";"fmt";"net/http";"strconv";"strings";"keymemo/internal/store")
 func(s *Server) routes(mux *http.ServeMux) {

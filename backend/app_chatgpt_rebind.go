@@ -76,20 +76,19 @@ func (a *App) clearChatGPTRebindMailboxLocked(ctx context.Context, p *BrowserPro
 func (a *App) chatGPTRebindMailboxInput(p *BrowserProfile, c *keypouch.LocalOutlookCredential) (map[string]any, error) {
 	input := map[string]any{
 		"outlookEmail": c.Email, "emailCodeURL": c.EmailCodeURL,
-		"site": c.Site, "recordId": c.RecordID, "accountName": p.ProfileName,
+		"site": c.Site, "recordId": c.RecordID, "accountName": p.ProfileName, "profileId": p.ProfileId,
 	}
 	gpt, err := a.readLocalGPTCredential(p.ProfileId)
 	if err != nil {
 		return nil, err
 	}
 	if gpt != nil {
+		if gpt.Site != c.Site || gpt.RecordID != c.RecordID || !strings.EqualFold(gpt.Email, c.RecordEmail) || gpt.LoginSecretsPending {
+			return nil, errors.New("账号凭据与 Outlook 绑定不一致或仍有待同步的密码，请核对后重试")
+		}
 		input["gptEmail"] = gpt.Email
 		input["gptPassword"] = gpt.Password
 		input["totpSecret"] = gpt.TOTPSecret
-		if input["site"] == "" && gpt.Site != "" {
-			input["site"] = gpt.Site
-			input["recordId"] = gpt.RecordID
-		}
 	}
 	return input, nil
 }

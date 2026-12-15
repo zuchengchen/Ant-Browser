@@ -53,7 +53,24 @@ func (c *Client) call(unlock bool) rpc {
 			return err
 		}
 		if r.Status == 200 {
-			return json.Unmarshal([]byte(r.Body), out)
+			if err := json.Unmarshal([]byte(r.Body), out); err != nil {
+				return err
+			}
+			if op == "pull" && unlock && c.v != nil {
+				// Re-negotiate after every unlock. Older servers can merge an
+				// offline verdict onto different credentials as a disjoint edit.
+				supported := h.Get("X-Key-Login-Result") == "1"
+				if supported && !c.v.loginResultSync {
+					c.signal()
+				}
+				c.v.loginResultSync = supported
+			}
+			return nil
+		}
+		if b.LoginResult && r.Status == 400 && c.v != nil {
+			// A downgraded server rejects the new field. Pull capabilities
+			// again before retrying. Never resend this as an ordinary edit.
+			c.v.loginResultSync = false
 		}
 		if r.Status == 401 || r.Status == 403 {
 			if unlock {
@@ -122,6 +139,7 @@ func (c *Client) synchronize() {
 			err = v.set("recovery", recovery)
 		}
 	}
+	c.dialOffline = errors.Is(err, errDialOffline)
 	syncedAt := now()
 	if recovery == "" && err == nil && c.status.Initializing {
 		// An interrupted download can have many committed pages but no
@@ -241,12 +259,14 @@ func (c *Client) exchange() error {
 func (v *vault) batch(ctx context.Context) (store.DesktopBatch, error) {
 	b := store.DesktopBatch{Cursor: v.cursor}
 	// An unresolved operation blocks its own descendants, not unrelated edits.
-	rows, err := v.db.QueryContext(ctx, `SELECT op,kind,id,uid,base,next,allow_dup FROM desk_pending WHERE op=(
+	rows, err := v.db.QueryContext(ctx, `SELECT op,kind,id,uid,base,next,allow_dup,
+ EXISTS(SELECT 1 FROM desk_login_results l WHERE l.op=desk_pending.op) FROM desk_pending WHERE op=(
  SELECT q.op FROM desk_pending q
  WHERE NOT EXISTS(SELECT 1 FROM desk_conflict WHERE op=q.op)
+ AND (? OR NOT EXISTS(SELECT 1 FROM desk_login_results l WHERE l.op=q.op))
  AND NOT EXISTS(SELECT 1 FROM desk_pending a JOIN desk_pending b
  ON a.kind=b.kind AND a.id=b.id AND a.seq>b.seq AND a.op<>b.op WHERE a.op=q.op)
- ORDER BY q.seq LIMIT 1) ORDER BY seq`)
+ ORDER BY q.seq LIMIT 1) ORDER BY seq`, v.loginResultSync)
 	if err != nil {
 		return b, err
 	}
@@ -254,7 +274,7 @@ func (v *vault) batch(ctx context.Context) (store.DesktopBatch, error) {
 	for rows.Next() {
 		var e store.DesktopEdit
 		var base, next string
-		if err = rows.Scan(&b.Op, &e.Kind, &e.ID, &e.UID, &base, &next, &b.AllowDuplicate); err != nil {
+		if err = rows.Scan(&b.Op, &e.Kind, &e.ID, &e.UID, &base, &next, &b.AllowDuplicate, &b.LoginResult); err != nil {
 			return b, err
 		}
 		if e.Base, err = store.DecodeRow([]byte(base)); err != nil {

@@ -404,13 +404,28 @@ func mofaStockSchedulingEnabled(account mofaStockAccount) bool {
 }
 
 func (c *mofaClient) stockSchedulingResult(ctx context.Context, email string, account mofaStockAccount, action string, groupID int64) (mofaStockResult, error) {
+	if mofaStockEmail(account.Credentials.Email) != mofaStockEmail(email) || account.Status == "" {
+		return mofaStockResult{}, errMofaStockTargetChanged
+	}
+	if account.schedulingBlocked(time.Now()) {
+		return account.stockResult(action, groupID), nil
+	}
+	if _, valid := mofaStockExpiry(account.TempUnschedulableUntil); !valid || account.Schedulable == nil {
+		return mofaStockResult{}, errMofaStockScheduling
+	}
 	account, err := c.enableStockScheduling(ctx, email, account)
 	if err != nil {
 		return mofaStockResult{}, err
 	}
+	if account.schedulingBlocked(time.Now()) {
+		return account.stockResult(action, groupID), nil
+	}
 	account, err = c.setStockConcurrency(ctx, email, account)
 	if err != nil {
 		return mofaStockResult{}, err
+	}
+	if !account.schedulingBlocked(time.Now()) && !mofaStockSchedulingEnabled(account) {
+		return mofaStockResult{}, errMofaStockScheduling
 	}
 	return account.stockResult(action, groupID), nil
 }
@@ -422,6 +437,9 @@ func (c *mofaClient) openStockScheduling(ctx context.Context, email string, resu
 	account, err := c.stockWriteAccount(ctx, result.AccountID, email)
 	if err != nil {
 		return mofaStockResult{}, err
+	}
+	if !mofaStockIdentityFieldMatches(result.workspaceID, account.Credentials.ChatGPTAccountID) || !slices.Contains(account.GroupIDs, result.GroupID) {
+		return mofaStockResult{}, errMofaStockTargetChanged
 	}
 	return c.stockSchedulingResult(ctx, email, account, result.Action, result.GroupID)
 }

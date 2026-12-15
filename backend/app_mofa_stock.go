@@ -24,14 +24,15 @@ var (
 )
 
 type mofaStockResult struct {
-	Action        string
-	AccountID     int64
-	GroupID       int64
-	SearchHint    string
-	InTargetGroup bool
-	Schedulable   *bool
-	Billing       string
-	workspaceID   string
+	Action         string
+	AccountID      int64
+	GroupID        int64
+	SearchHint     string
+	InTargetGroup  bool
+	Schedulable    *bool
+	SchedulingSync string
+	Billing        string
+	workspaceID    string
 }
 
 type mofaStockGroup struct {
@@ -42,17 +43,19 @@ type mofaStockGroup struct {
 }
 
 type mofaStockAccount struct {
-	ID           int64   `json:"id"`
-	Name         string  `json:"name"`
-	Platform     string  `json:"platform"`
-	Type         string  `json:"type"`
-	Status       string  `json:"status"`
-	ErrorMessage string  `json:"error_message"`
-	GroupIDs     []int64 `json:"group_ids"`
-	ProxyID      *int64  `json:"proxy_id"`
-	Schedulable  *bool   `json:"schedulable"`
-	Concurrency  int     `json:"concurrency"`
-	Credentials  struct {
+	ID                      int64           `json:"id"`
+	Name                    string          `json:"name"`
+	Platform                string          `json:"platform"`
+	Type                    string          `json:"type"`
+	Status                  string          `json:"status"`
+	ErrorMessage            string          `json:"error_message"`
+	TempUnschedulableUntil  json.RawMessage `json:"temp_unschedulable_until"`
+	TempUnschedulableReason string          `json:"temp_unschedulable_reason"`
+	GroupIDs                []int64         `json:"group_ids"`
+	ProxyID                 *int64          `json:"proxy_id"`
+	Schedulable             *bool           `json:"schedulable"`
+	Concurrency             int             `json:"concurrency"`
+	Credentials             struct {
 		Email            string          `json:"email"`
 		AuthMode         string          `json:"auth_mode"`
 		LegacyMode       string          `json:"openai_auth_mode"`
@@ -76,19 +79,49 @@ type mofaStockAccountPage struct {
 	Pages    int                `json:"pages"`
 }
 
+// Match keypouch.scheduling_flag: only a current OAuth 401 cooldown
+// invalidates an active account's flag. A rate limit or a historical 401
+// remains independent of the user's switch.
+func (a mofaStockAccount) schedulingBlocked(now time.Time) bool {
+	if a.Status != "active" {
+		return true
+	}
+	until, valid := mofaStockExpiry(a.TempUnschedulableUntil)
+	if !valid || !until.After(now) {
+		return false
+	}
+	reason := a.TempUnschedulableReason
+	if strings.HasPrefix(reason, "OAuth 401:") || strings.HasPrefix(reason, "Authentication failed (401):") ||
+		strings.HasPrefix(reason, "token refresh retry exhausted: ") && strings.Contains(reason, "token refresh failed: status 401,") {
+		return true
+	}
+	var state struct {
+		Status int `json:"status_code"`
+	}
+	return strings.HasPrefix(strings.TrimSpace(reason), "{") && json.Unmarshal([]byte(reason), &state) == nil && state.Status == 401
+}
+
 func (a mofaStockAccount) stockResult(action string, groupID int64) mofaStockResult {
+	flag := a.Schedulable
+	if a.schedulingBlocked(time.Now()) {
+		flag = nil
+	}
 	return mofaStockResult{
 		Action:        action,
 		AccountID:     a.ID,
 		GroupID:       groupID,
 		SearchHint:    strings.TrimSpace(a.Name),
 		InTargetGroup: slices.Contains(a.GroupIDs, groupID),
-		Schedulable:   a.Schedulable,
+		Schedulable:   flag,
 		workspaceID:   a.Credentials.ChatGPTAccountID,
 	}
 }
 
 func (c *mofaClient) lookupStockAccount(ctx context.Context, email string) (mofaStockResult, error) {
+	return c.lookupStockAccountState(ctx, email, nil)
+}
+
+func (c *mofaClient) lookupStockAccountState(ctx context.Context, email string, blocked *bool) (mofaStockResult, error) {
 	email = strings.TrimSpace(email)
 	normalizedEmail := mofaStockEmail(email)
 	if normalizedEmail == "" {
@@ -123,6 +156,9 @@ func (c *mofaClient) lookupStockAccount(ctx context.Context, email string) (mofa
 		return mofaStockResult{Action: "creation_required", GroupID: groupID, SearchHint: email}, nil
 	}
 	now := time.Now()
+	if blocked != nil {
+		*blocked = mofaStockEmail(account.Credentials.Email) == normalizedEmail && account.Status != "" && account.schedulingBlocked(now)
+	}
 	if expiry, ok := account.refreshableAccessExpiry(); ok && !expiry.After(now) {
 		return account.stockResult("refresh_required", groupID), nil
 	}

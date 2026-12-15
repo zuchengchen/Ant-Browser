@@ -50,7 +50,7 @@ export function pageCall(action, arg) {
   const namedButton = (pattern, root = document) => [...root.querySelectorAll('button,a,[role="button"]')].filter(visible).find(el => pattern.test(labelOf(el).split('\n')[0]))
   const accountEmailState = expected => {
     const change = buttons().find(el => /change email|更改邮箱|更换邮箱/i.test(labelOf(el)))
-    const current = /change email:\s*(\S+@\S+)/i.exec(change ? labelOf(change) : '')?.[1]
+    const current = /(?:change email|更改邮箱|更换邮箱)[:：]\s*(\S+@\S+)/i.exec(change ? labelOf(change) : '')?.[1]
       || (document.querySelector('main')?.innerText.match(/Email\nThe email address linked to your account\n(\S+@\S+)/i) || [])[1]
       || ''
     const want = (expected || '').trim().toLowerCase()

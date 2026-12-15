@@ -1,0 +1,165 @@
+package keydesk
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"net"
+	"strconv"
+	"strings"
+
+	"ant-chrome/backend/internal/keydesk/store"
+)
+
+// Only a failure to establish a connection is evidence for continuing an
+// offline rebind. A lost acknowledgement or a server error is indeterminate.
+var errDialOffline = fmt.Errorf("%w: 未建立连接", errOffline)
+
+func desktopConnectionError(err error) error {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return errDialOffline
+	}
+	return errOffline
+}
+
+type RebindReceipt struct {
+	client                  *Client
+	epoch                   uint64
+	round                   <-chan struct{}
+	id, uid, profile, email string
+}
+
+// SaveBoundRebind commits the new username and the desktop operation together.
+// A nil receipt and nil error mean this device has only the legacy paired path.
+func (c *Client) SaveBoundRebind(ctx context.Context, site string, recordID int64, profile, from, to string) (*RebindReceipt, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	v := c.v
+	if c.ctx.Err() != nil || c.site != site || c.status.Initializing || c.status.State == "recovery" {
+		return nil, errSession
+	}
+	if v == nil {
+		if c.status.State == "signed_out" {
+			return nil, nil
+		}
+		return nil, errSession
+	}
+	if v.get("recovery") != "" || v.cursor.Database == "" {
+		return nil, errSession
+	}
+	id := strconv.FormatInt(recordID, 10)
+	var uid, bound string
+	err := v.db.QueryRowContext(ctx, "SELECT uid,profile FROM desk_links WHERE id=? OR profile=? ORDER BY id=? DESC LIMIT 1", recordID, profile, recordID).Scan(&uid, &bound)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if bound != profile || profile == "" || uid == "" || from == "" || to == "" {
+		return nil, store.ErrConflict
+	}
+	receipt := &RebindReceipt{client: c, epoch: c.epoch, id: id, uid: uid, profile: profile, email: to}
+	if !receipt.bound(ctx, v) {
+		return nil, store.ErrConflict
+	}
+	r, err := v.st.GetRecord(ctx, recordID, false)
+	if err != nil {
+		return nil, err
+	}
+	mailbox, _, _, err := v.st.DesktopMailbox(ctx, recordID, r.Version)
+	if err != nil {
+		return nil, err
+	}
+	if r.DeletedAt != nil || mailbox != "" && !strings.EqualFold(mailbox, to) {
+		return nil, store.ErrConflict
+	}
+	if !strings.EqualFold(r.Username, to) {
+		if !strings.EqualFold(r.Username, from) {
+			return nil, store.ErrConflict
+		}
+		// As with the paired endpoint, a different record may own the same
+		// address. Only the verified UID above is ever eligible for editing.
+		if err = v.beginLocalWrite(true); err != nil {
+			return nil, err
+		}
+		defer v.db.Exec(resetContext)
+		if err = v.st.UpdateDesktopRebind(ctx, v.user.ID, recordID, r.Version, uid, from, to); err != nil {
+			return nil, err
+		}
+		c.change("record", "ant_sync", recordID)
+		c.report()
+	}
+	if c.status.State != "paused" {
+		if c.loginSync == nil {
+			c.loginSync = make(chan struct{})
+		}
+		receipt.round = c.loginSync
+		c.signal()
+	}
+	return receipt, nil
+}
+
+func (s *RebindReceipt) bound(ctx context.Context, v *vault) bool {
+	var valid bool
+	err := v.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM desktop_head h
+		JOIN desk_links l ON l.id=CAST(h.id AS INTEGER) AND l.uid=h.uid
+		WHERE h.kind='record' AND h.id=? AND h.uid=? AND l.profile=?
+		AND NOT EXISTS(SELECT 1 FROM desk_links WHERE profile=l.profile AND id<>l.id)
+		AND NOT EXISTS(SELECT 1 FROM desk_conflict c JOIN desk_pending p USING(op)
+			WHERE p.kind='record' AND p.id=h.id))`, s.id, s.uid, s.profile).Scan(&valid)
+	return err == nil && valid
+}
+
+type RebindState string
+
+const (
+	RebindPending   RebindState = "pending"
+	RebindConflict  RebindState = "conflict"
+	RebindOffline   RebindState = "offline"
+	RebindConfirmed RebindState = "confirmed"
+)
+
+// State requires a fresh exchange. Neither an empty queue nor a cached
+// "offline" badge authorizes the extension to finish the remaining steps.
+func (s *RebindReceipt) State(ctx context.Context) RebindState {
+	if s.round == nil {
+		return RebindPending
+	}
+	c := s.client
+	select {
+	case <-ctx.Done():
+		return RebindPending
+	case <-c.ctx.Done():
+		return RebindPending
+	case <-s.round:
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.v == nil || c.epoch != s.epoch || !s.bound(ctx, c.v) {
+		return RebindConflict
+	}
+	var pending, remote, local bool
+	err := c.v.db.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM desk_pending WHERE kind='record' AND id=? AND uid=?
+			AND json_extract(next,'$.username')=? COLLATE NOCASE),
+		EXISTS(SELECT 1 FROM desk_remote WHERE kind='record' AND id=? AND uid=?
+			AND json_extract(data,'$.deleted_at') IS NULL AND json_extract(data,'$.username')=? COLLATE NOCASE),
+		EXISTS(SELECT 1 FROM record WHERE id=? AND deleted_at IS NULL AND username=? COLLATE NOCASE)`,
+		s.id, s.uid, s.email, s.id, s.uid, s.email, s.id, s.email).Scan(&pending, &remote, &local)
+	if err != nil {
+		return RebindPending
+	}
+	if !local {
+		return RebindConflict
+	}
+	if c.status.State == "online" && remote && !pending {
+		return RebindConfirmed
+	}
+	if c.status.State == "offline" && c.dialOffline && pending {
+		return RebindOffline
+	}
+	return RebindPending
+}

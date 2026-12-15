@@ -974,7 +974,9 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       if (!confirmedEmail && !usedSavedCredential && !submitted.has('selectAccount') && !submitted.has('switchAccount')) {
         return result('deviceLimitUnverified')
       }
-      return { ...result(reason), verdict: 'success', deviceLimit: true }
+      // Choosing a saved account or submitting only its address can also
+      // reach this screen. Only a submitted credential supports a receipt.
+      return { ...result(reason), ...(usedSavedCredential && { verdict: 'success' }), deviceLimit: true }
     }
     const outcome = result(reason === 'credentialRejected' ? 'rejected' : reason)
     if (reauthenticateSameAccount && reason === 'success') {

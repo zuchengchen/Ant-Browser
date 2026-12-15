@@ -36,6 +36,10 @@ func gptExtensionAt(items any, dir string) string {
 }
 
 func installGPTSession(ctx context.Context, port int, profileDir, extensionDir string, credential *localGPTCredential) error {
+	return installGPTSessionWithReport(ctx, port, profileDir, extensionDir, credential, nil)
+}
+
+func installGPTSessionWithReport(ctx context.Context, port int, profileDir, extensionDir string, credential *localGPTCredential, issue func(origin string) any) error {
 	write := `async function () { await this.remove('antLocalGPT'); return true }`
 	args := []map[string]any{}
 	if credential != nil {
@@ -45,9 +49,19 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 			await this.set({antLocalGPT: record})
 			return true
 		}`
-		args = []map[string]any{{"value": gptCredentialFields(*credential)}}
 	}
-	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, nil, func(page gptSessionCall, objectID, _ string) error {
+	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, nil, func(page gptSessionCall, objectID, root string) error {
+		if credential != nil {
+			fields := gptCredentialFields(*credential)
+			if issue != nil {
+				if report := issue(strings.TrimSuffix(root, "/")); report != nil {
+					fields["desktopLogin"] = report
+					delete(fields, "loginBinding")
+					delete(fields, "loginAttempt")
+				}
+			}
+			args = []map[string]any{{"value": fields}}
+		}
 		if !callExtensionHandoff(page, objectID, write, args) {
 			return errGPTSessionWrite
 		}

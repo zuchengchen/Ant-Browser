@@ -66,7 +66,9 @@ func TestChatGPTRebindLinkRoundTrip(t *testing.T) {
 
 func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 	isolateKeyPouchUser(t)
+	t.Setenv("ANT_KEYPOUCH_URL", "https://keys.example.test")
 	app, _ := startPersistenceTestApp(t)
+	defer app.closeKeyDesktop()
 	p := app.browserMgr.Profiles["target"]
 	const from, to = "treads_62polish@icloud.com", "covellikuehner389@outlook.com"
 	p.ProfileName = "ops " + from
@@ -85,6 +87,25 @@ func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	applied := chatGPTRebindApplied{From: from, To: to, Site: gpt.Site, RecordID: gpt.RecordID}
+	t.Setenv("ANT_KEYPOUCH_URL", "https://other.example.test")
+	if _, err := app.applyChatGPTRebindApplied(context.Background(), applied); err == nil || p.ProfileName != "ops "+from {
+		t.Fatal("switched site was accepted")
+	}
+	t.Setenv("ANT_KEYPOUCH_URL", gpt.Site)
+	swapped := outlook
+	swapped.RecordEmail = "different@example.test"
+	if err := keypouch.SaveLocalOutlookCredential(app.appRoot, p.ProfileId, swapped); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.chatGPTRebindMailboxInput(p, &swapped); err == nil {
+		t.Fatal("mixed credential handoff")
+	}
+	if _, err := app.applyChatGPTRebindApplied(context.Background(), applied); err == nil || p.ProfileName != "ops "+from {
+		t.Fatal("mismatched caches accepted")
+	}
+	if err := keypouch.SaveLocalOutlookCredential(app.appRoot, p.ProfileId, outlook); err != nil {
+		t.Fatal(err)
+	}
 	result, err := app.applyChatGPTRebindApplied(context.Background(), applied)
 	if err != nil {
 		t.Fatal(err)
@@ -97,11 +118,11 @@ func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 	}
 	storedGPT, err := app.readLocalGPTCredential(p.ProfileId)
 	if err != nil || storedGPT == nil || storedGPT.Email != to || storedGPT.Password != gpt.Password || storedGPT.RecordID != gpt.RecordID {
-		t.Fatalf("gpt credential = %+v err=%v", storedGPT, err)
+		t.Fatal("unexpected GPT credentials", err)
 	}
 	storedOutlook, err := keypouch.ReadLocalOutlookCredential(app.appRoot, p.ProfileId)
 	if err != nil || storedOutlook == nil || storedOutlook.RecordEmail != to || storedOutlook.Email != to || storedOutlook.Password != outlook.Password {
-		t.Fatalf("outlook credential = %+v err=%v", storedOutlook, err)
+		t.Fatal("unexpected Outlook credentials", err)
 	}
 	if _, err := app.applyChatGPTRebindApplied(context.Background(), applied); err != nil {
 		t.Fatal(err)
@@ -113,7 +134,9 @@ func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 
 func TestApplyChatGPTRebindRejectsNameConflict(t *testing.T) {
 	isolateKeyPouchUser(t)
+	t.Setenv("ANT_KEYPOUCH_URL", "https://keys.example.test")
 	app, _ := startPersistenceTestApp(t)
+	defer app.closeKeyDesktop()
 	p := app.browserMgr.Profiles["target"]
 	other := app.browserMgr.Profiles["untouched"]
 	const from, to = "old@icloud.com", "new@outlook.com"

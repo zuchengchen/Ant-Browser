@@ -18,14 +18,16 @@ import (
 )
 
 type vault struct {
-	st     *store.Store
-	db     *sql.DB
-	user   store.User
-	device string
-	keys   *keypouch.DesktopKeys
-	cursor store.DesktopCursor
-	api    *api.Server
-	notify func(string, string, int64)
+	loginResultSync bool
+	gptLoginSession string
+	st              *store.Store
+	db              *sql.DB
+	user            store.User
+	device          string
+	keys            *keypouch.DesktopKeys
+	cursor          store.DesktopCursor
+	api             *api.Server
+	notify          func(string, string, int64)
 }
 type rpc func(context.Context, string, store.DesktopBatch, any) error
 
@@ -53,6 +55,11 @@ const initReplica = `
 CREATE TABLE IF NOT EXISTS desk_kv(key TEXT PRIMARY KEY,value TEXT);
 CREATE TABLE IF NOT EXISTS desk_pending(seq INTEGER PRIMARY KEY AUTOINCREMENT,op TEXT,kind TEXT,id TEXT,uid TEXT,base TEXT,next TEXT,allow_dup INTEGER DEFAULT 0, UNIQUE(op,uid));
 CREATE INDEX IF NOT EXISTS pending_entity ON desk_pending(kind,id,seq);
+CREATE TABLE IF NOT EXISTS desk_login_results(op TEXT PRIMARY KEY);
+CREATE TRIGGER IF NOT EXISTS desk_remove_login_result AFTER DELETE ON desk_pending
+ WHEN OLD.kind='record' BEGIN
+ DELETE FROM desk_login_results WHERE op=OLD.op;
+END;
 CREATE TABLE IF NOT EXISTS desk_remote(kind TEXT,id TEXT,uid TEXT,data TEXT,PRIMARY KEY(kind,id));
 CREATE TABLE IF NOT EXISTS desk_archive(token TEXT PRIMARY KEY,seq INTEGER,kind TEXT,id TEXT,uid TEXT,at TEXT,actor INTEGER,device TEXT,op TEXT,data TEXT);
 CREATE INDEX IF NOT EXISTS archive_op ON desk_archive(op,uid);

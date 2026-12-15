@@ -58,8 +58,8 @@ function mockPermitStorage(t, permit) {
 test('the import page and toolbar show the plugin version', async () => {
   const html = await readFile(new URL('import.html', extensionDir), 'utf8')
   assert.match(html, /<h1>导入到 MOFA <span id="version"><\/span><\/h1>/)
-  assert.equal(pluginManifest.version, '1.0.16')
-  assert.equal(pluginManifest.background.service_worker, 'toolbar-v1-0-16.js')
+  assert.equal(pluginManifest.version, '1.0.17')
+  assert.equal(pluginManifest.background.service_worker, 'toolbar-v1-0-17.js')
   assert.equal(pluginManifest.action.default_title, '导入到 MOFA')
 })
 
@@ -358,6 +358,7 @@ test('only an explicit click during this import can focus its authorization tab'
   stream.write(JSON.stringify({result: {...healthy, billing: 'opened'}}) + '\n')
   await setImmediate()
   assert.match(labels.status.textContent, /本次跳过/)
+  assert.match(labels.status.textContent, /本机账号列表未确认调度状态/)
   assert.match(labels.status.textContent, /已打开 OpenAI 平台账单页/)
   assert.equal(location.href, importPage)
   click()
@@ -411,8 +412,8 @@ for (const [status, schedulable, message, billing] of [
   ['group_added', false, '已将原账号加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。'],
   ['skipped', false, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。该账号的 MOFA 调度当前已关闭。'],
   ['reauthorized', true, '已重新授权原账号，并确认账号在「GPT-不降智」。该账号的 MOFA 调度已打开。'],
-  ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。'],
-  ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。已打开 OpenAI 平台账单页。', 'opened'],
+  ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。该账号的 MOFA 调度未知。'],
+  ['skipped', null, '已核对。账号授权有效且已在「GPT-不降智」，本次跳过。该账号的 MOFA 调度未知。已打开 OpenAI 平台账单页。', 'opened'],
   ['imported', true, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度已打开。'],
   ['imported', false, '已导入账号，并加入「GPT-不降智」。该账号的 MOFA 调度当前已关闭。请在打开的 OpenAI 账单页继续登录。', 'login_required'],
 ]) {
@@ -424,12 +425,14 @@ for (const [status, schedulable, message, billing] of [
       if (url === base + 'site.json') return Response.json({site, bridgePort})
       assert.equal(url, `http://127.0.0.1:${bridgePort}/mofa/import`)
       acceptImport()
-      return Response.json({result: {...healthy, status, schedulable, billing}})
+      return Response.json({result: {...healthy, status, schedulable, billing, schedulingNotice: '调度状态已保存到本机账号列表，KeyPouch 尚未确认，请稍后更新信息。'}})
     })
     await import(`./builtinassets/mofa-import/page.js?status=${status}&schedulable=${schedulable}&billing=${billing}`)
     await requested
     await setImmediate()
-    assert.equal(labels.status.textContent, message)
+    const notice = '调度状态已保存到本机账号列表，KeyPouch 尚未确认，请稍后更新信息。'
+    assert.ok(labels.status.textContent.includes(notice))
+    assert.equal(labels.status.textContent.replace(notice, ''), message)
   })
 }
 

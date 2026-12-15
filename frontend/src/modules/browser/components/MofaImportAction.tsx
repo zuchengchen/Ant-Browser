@@ -30,7 +30,7 @@ function canShowAuthorization(phase: MofaImportPhase) {
   return ['waiting_for_oauth', 'retrying_oauth', 'logging_in', 'email_entered', 'login_required', 'verification_required', 'opening_billing'].includes(phase)
 }
 
-function showImportResult(profileName: string, { status, accountId, schedulable, billing }: MofaImportResult) {
+function showImportResult(profileName: string, { status, accountId, schedulable, schedulingNotice, schedulingConfirmed, billing }: MofaImportResult) {
   const group = '「GPT-不降智」'
   const outcomes = {
     skipped: ['已跳过', `MOFA 账号 #${accountId} 已在${group}，授权有效。`],
@@ -39,9 +39,10 @@ function showImportResult(profileName: string, { status, accountId, schedulable,
     group_added: ['已加入分组', `已将账号 #${accountId} 加入${group}。`],
   }
   const [title, message] = outcomes[status]
-  const scheduling = schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : schedulable === true ? '该账号的 MOFA 调度已打开。' : ''
+  const scheduling = schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : schedulable === true ? '该账号的 MOFA 调度已打开。' : '该账号的 MOFA 调度未知。'
   const billingNote = billing === 'opened' ? '已打开 OpenAI 平台账单页。' : billing === 'login_required' ? '请在打开的 OpenAI 账单页继续登录。' : ''
-  toast.success(message + scheduling + billingNote, undefined, { title: `「${profileName}」${title}` })
+  const show = schedulingConfirmed && schedulable !== null ? toast.success : toast.info
+  show(message + scheduling + schedulingNotice + billingNote, undefined, { title: `「${profileName}」${title}` })
 }
 
 function setPendingImport(profileId: string, job?: PendingImport) {

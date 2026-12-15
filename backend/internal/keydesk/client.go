@@ -77,6 +77,7 @@ type Client struct {
 	lastUse                 time.Time
 	warning                 bool
 	busy                    bool
+	dialOffline             bool
 	epoch                   uint64
 }
 
@@ -314,7 +315,7 @@ func (c *Client) request(ctx context.Context, method, route, body string, a sess
 		return offline, nil, errStopped
 	}
 	if err != nil || len(data) > 32<<20 {
-		return offline, nil, errOffline
+		return offline, nil, desktopConnectionError(err)
 	}
 	return Reply{resp.StatusCode, string(data)}, resp.Header, nil
 }

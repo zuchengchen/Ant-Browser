@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"ant-chrome/backend/internal/browser"
+	"ant-chrome/backend/internal/keydesk"
+	"ant-chrome/backend/internal/keydesk/store"
 	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/launchcode"
 	"ant-chrome/backend/internal/logger"
@@ -19,13 +21,19 @@ import (
 const chatGPTRebindAppliedPrefix = "ant-browser://chatgpt-rebind/applied/"
 
 type chatGPTRebindApplied struct {
-	From     string `json:"from,omitempty"`
-	To       string `json:"to"`
-	Site     string `json:"site,omitempty"`
-	RecordID int64  `json:"recordId,omitempty"`
+	CheckOnly bool   `json:"-"`
+	ProfileID string `json:"profileId,omitempty"`
+	From      string `json:"from,omitempty"`
+	To        string `json:"to"`
+	Site      string `json:"site,omitempty"`
+	RecordID  int64  `json:"recordId,omitempty"`
 }
 
 type chatGPTRebindApplyResult struct {
+	LocalSaved      bool   `json:"localSaved"`
+	Pending         bool   `json:"pending"`
+	Offline         bool   `json:"offline"`
+	Conflict        bool   `json:"conflict"`
 	ProfileName     string `json:"profileName,omitempty"`
 	UsernameUpdated bool   `json:"usernameUpdated"`
 	UsernameSkipped string `json:"usernameSkipped,omitempty"`
@@ -113,7 +121,7 @@ func HandleChatGPTRebindLink(a *App, raw string) {
 }
 
 func (a *App) ApplyChatGPTRebindFromLaunch(req launchcode.ChatGPTRebindApplyRequest) (launchcode.ChatGPTRebindApplyReply, error) {
-	applied := chatGPTRebindApplied{From: req.From, To: req.To, Site: req.Site, RecordID: req.RecordID}
+	applied := chatGPTRebindApplied{CheckOnly: req.CheckOnly, ProfileID: req.ProfileID, From: req.From, To: req.To, Site: req.Site, RecordID: req.RecordID}
 	if err := applied.validate(); err != nil {
 		return launchcode.ChatGPTRebindApplyReply{}, err
 	}
@@ -121,6 +129,7 @@ func (a *App) ApplyChatGPTRebindFromLaunch(req launchcode.ChatGPTRebindApplyRequ
 	defer cancel()
 	result, err := a.handleChatGPTRebindApplied(ctx, applied)
 	return launchcode.ChatGPTRebindApplyReply{
+		LocalSaved: result.LocalSaved, Pending: result.Pending, Offline: result.Offline, Conflict: result.Conflict,
 		ProfileName: result.ProfileName, UsernameUpdated: result.UsernameUpdated,
 		UsernameSkipped: result.UsernameSkipped, UsernameError: result.UsernameError,
 	}, err
@@ -129,7 +138,10 @@ func (a *App) ApplyChatGPTRebindFromLaunch(req launchcode.ChatGPTRebindApplyRequ
 func (a *App) handleChatGPTRebindApplied(ctx context.Context, applied chatGPTRebindApplied) (chatGPTRebindApplyResult, error) {
 	a.keyPouchActionMu.Lock()
 	defer a.keyPouchActionMu.Unlock()
-	if err := ctx.Err(); err != nil || a.browserMgr == nil {
+	if a.browserMgr == nil {
+		return chatGPTRebindApplyResult{}, errors.New("浏览器尚未就绪")
+	}
+	if err := ctx.Err(); err != nil {
 		return chatGPTRebindApplyResult{}, err
 	}
 	return a.applyChatGPTRebindApplied(ctx, applied)
@@ -166,14 +178,21 @@ func renamedProfileName(current, from, to string) string {
 func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebindApplied) (chatGPTRebindApplyResult, error) {
 	var updated *BrowserProfile
 	var result chatGPTRebindApplyResult
+	site, siteErr := keypouch.NormalizeOrigin(a.keyPouchSite())
+	if siteErr != nil || applied.RecordID <= 0 || !validRebindAccountEmail(applied.From) || site != applied.Site {
+		result.Conflict = true
+		return result, errors.New("换绑站点或记录不匹配，请重新核对绑定")
+	}
 	var profileID string
+	var receipt *keydesk.RebindReceipt
 	err := func() error {
 		m := a.browserMgr
 		m.Mutex.Lock()
 		defer m.Mutex.Unlock()
 		p := a.findChatGPTRebindProfileLocked(applied)
-		if p == nil {
-			return errors.New("未找到对应实例")
+		if p == nil || (applied.ProfileID != "" && applied.ProfileID != p.ProfileId) {
+			result.Conflict = true
+			return errors.New("无法核对换绑实例，请检查绑定")
 		}
 		profileID = p.ProfileId
 		nextName := renamedProfileName(p.ProfileName, applied.From, applied.To)
@@ -189,6 +208,40 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 		if err != nil {
 			return err
 		}
+		// Never use a matching cache to authorize a write to another record.
+		// A retry may find the new address in either cache or the profile.
+		matchAddress := func(address string) bool {
+			return strings.EqualFold(address, applied.From) || strings.EqualFold(address, applied.To)
+		}
+		if oldGPT != nil && (oldGPT.Site != applied.Site || oldGPT.RecordID != applied.RecordID ||
+			!matchAddress(oldGPT.Email) || oldGPT.LoginSecretsPending) ||
+			oldOutlook != nil && (oldOutlook.Site != applied.Site || oldOutlook.RecordID != applied.RecordID ||
+				!matchAddress(oldOutlook.RecordEmail) || !strings.EqualFold(oldOutlook.Email, applied.To)) {
+			result.Conflict = true
+			return errors.New("本机凭据与换绑记录不一致或仍有待同步凭据，请核对后重试")
+		}
+		if address := expectedChatGPTEmail(previousName); address != "" && !matchAddress(address) {
+			result.Conflict = true
+			return errors.New("实例名与换绑记录不一致，请核对后重试")
+		}
+		if applied.CheckOnly {
+			// The site may have rejected an offline change while the plugin
+			// was checking billing. Never replay the rename to answer a poll.
+			if oldOutlook == nil ||
+				nextName != previousName || !strings.EqualFold(oldOutlook.RecordEmail, applied.To) ||
+				oldGPT != nil && !strings.EqualFold(oldGPT.Email, applied.To) {
+				result.Conflict = true
+				return errors.New("实例绑定已变化，请核对后重试")
+			}
+			receipt, err = a.keyDesktop().SaveBoundRebind(ctx, applied.Site, applied.RecordID, profileID, applied.To, applied.To)
+			if err != nil || receipt == nil {
+				result.Conflict = true
+				return errors.New("未能确认本机账号状态")
+			}
+			result.LocalSaved = true
+			result.ProfileName = p.ProfileName
+			return nil
+		}
 		rollback := func() {
 			if p.ProfileName != previousName {
 				_ = a.renameChatGPTRebindProfileLocked(p, p.ProfileName, previousName)
@@ -202,12 +255,19 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 		}
 		if previousName != nextName {
 			if err := a.renameChatGPTRebindProfileLocked(p, previousName, nextName); err != nil {
+				result.Conflict = errors.Is(err, browser.ErrBoundProfileConflict)
 				return err
 			}
+		}
+		if oldOutlook == nil {
+			rollback()
+			result.Conflict = true
+			return errors.New("无法核对源邮箱与目标 Outlook 邮箱，请重新同步实例")
 		}
 		if oldGPT != nil && !strings.EqualFold(oldGPT.Email, applied.To) {
 			next := *oldGPT
 			next.Email = applied.To
+			next.LoginBinding, next.LoginAttempt = "", ""
 			if err := next.Validate(); err != nil {
 				rollback()
 				return err
@@ -229,34 +289,66 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 				return err
 			}
 		}
+		receipt, err = a.keyDesktop().SaveBoundRebind(ctx, applied.Site, applied.RecordID, profileID, applied.From, applied.To)
+		if err != nil {
+			rollback()
+			if errors.Is(err, store.ErrConflict) {
+				result.Conflict = true
+				return errors.New("本机绑定或账号记录冲突，请核对同步中心后再试")
+			}
+			return errors.New("本机账号列表保存失败，请检查解锁和同步状态后重试")
+		}
+		result.LocalSaved = receipt != nil
+		updated = copyBrowserProfileSnapshot(p)
+		result.ProfileName = p.ProfileName
 		if p.Running && p.DebugPort > 0 {
-			gpt, _ := a.readLocalGPTCredential(p.ProfileId)
-			outlook, _ := keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
+			gpt, gptErr := a.readLocalGPTCredential(p.ProfileId)
+			outlook, outlookErr := keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
+			if gptErr != nil || outlookErr != nil || oldGPT != nil && gpt == nil || oldOutlook != nil && outlook == nil {
+				result.UsernameError = "实例凭据读取失败，请重新打开实例后重试"
+				return nil
+			}
 			paths := m.ProfileExtensionLoadPaths(p)
 			if gpt != nil {
 				if err := a.publishGPTCredentialLocked(ctx, p, paths, gpt); err != nil {
-					logger.New("KeyPouch").Warn("换绑后未刷新登录 GPT 凭据", logger.F("error", err.Error()))
+					result.UsernameError = "登录 GPT 凭据刷新失败，请重新打开实例后重试"
 				}
 			}
 			if outlook != nil {
 				if err := a.publishOutlookCredentialLocked(ctx, p, paths, outlook); err != nil {
-					logger.New("KeyPouch").Warn("换绑后未刷新 Outlook 凭据", logger.F("error", err.Error()))
+					result.UsernameError = "Outlook 凭据刷新失败，请重新打开实例后重试"
 				}
 			}
 		}
-		updated = copyBrowserProfileSnapshot(p)
-		result.ProfileName = p.ProfileName
 		return nil
 	}()
 	a.emitBrowserInstanceUpdated(updated)
 	if err != nil {
 		return result, err
 	}
-	if applied.Site != "" && applied.RecordID > 0 && profileID != "" {
+	// Release the browser manager lock before waiting for a desktop push
+	// and a matching server readback. Never also send the paired POST.
+	if receipt != nil {
+		wait, cancel := context.WithTimeout(ctx, 8*time.Second)
+		defer cancel()
+		switch receipt.State(wait) {
+		case keydesk.RebindConfirmed:
+			result.UsernameUpdated = true
+		case keydesk.RebindOffline:
+			result.Pending, result.Offline = true, true
+		case keydesk.RebindConflict:
+			result.Conflict = true
+			result.UsernameError = "本机记录或同步状态冲突，请先核对同步中心"
+		default:
+			result.Pending = true
+		}
+		return result, nil
+	}
+	if profileID != "" {
 		skipped, syncErr := a.syncKeyPouchRebindUsername(ctx, applied.Site, applied.RecordID, profileID, applied.From, applied.To)
 		if syncErr != nil {
-			result.UsernameError = syncErr.Error()
-			logger.New("KeyPouch").Warn("换绑后未更新 KeyPouch 账号名", logger.F("error", syncErr.Error()))
+			result.Conflict = syncErr.Error() == "KeyPouch 返回 HTTP 409"
+			result.UsernameError = "KeyPouch 未确认账号名，请核对配对和绑定后重试"
 		} else if skipped != "" {
 			result.UsernameSkipped = skipped
 		} else {
@@ -284,6 +376,9 @@ func (a *App) syncKeyPouchRebindUsername(ctx context.Context, site string, recor
 	}, &out)
 	if err != nil {
 		return "", err
+	}
+	if !strings.EqualFold(out.Username, to) || (out.Skipped != "" && (out.Updated || out.Skipped != "current")) {
+		return "", errors.New("KeyPouch 未确认目标邮箱")
 	}
 	if out.Skipped != "" {
 		return out.Skipped, nil
@@ -327,25 +422,16 @@ func (a *App) findChatGPTRebindProfileLocked(applied chatGPTRebindApplied) *Brow
 		if p == nil || p.DeletedAt != "" {
 			continue
 		}
-		if applied.Site != "" && applied.RecordID > 0 {
-			gpt, err := a.readLocalGPTCredential(p.ProfileId)
-			if err != nil {
-				continue
-			}
-			outlook, err := keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
-			if err != nil {
-				continue
-			}
-			if gpt != nil && gpt.Site == applied.Site && gpt.RecordID == applied.RecordID ||
-				outlook != nil && outlook.Site == applied.Site && outlook.RecordID == applied.RecordID {
-				if match != nil {
-					return nil
-				}
-				match = p
-			}
+		gpt, err := a.readLocalGPTCredential(p.ProfileId)
+		if err != nil {
 			continue
 		}
-		if applied.From != "" && (p.ProfileName == applied.From || strings.EqualFold(expectedChatGPTEmail(p.ProfileName), applied.From)) {
+		outlook, err := keypouch.ReadLocalOutlookCredential(a.appRoot, p.ProfileId)
+		if err != nil {
+			continue
+		}
+		if gpt != nil && gpt.Site == applied.Site && gpt.RecordID == applied.RecordID ||
+			outlook != nil && outlook.Site == applied.Site && outlook.RecordID == applied.RecordID {
 			if match != nil {
 				return nil
 			}

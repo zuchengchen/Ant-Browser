@@ -69,6 +69,7 @@ export function normalizeRebindMailbox(input = {}) {
     totpSecret: typeof input.totpSecret === 'string' ? input.totpSecret : '',
     site: normalizeVaultSite(input.site),
     recordId: normalizeRecordID(input.recordId),
+    ...(typeof input.profileId === 'string' && input.profileId ? { profileId: input.profileId } : {}),
     accountName,
   }
 }

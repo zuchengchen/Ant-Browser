@@ -14,6 +14,7 @@ function openDB() {
       if (!db.objectStoreNames.contains("kv")) db.createObjectStore("kv");
     };
     request.onsuccess = () => resolve(request.result);
+    request.onblocked = () => reject(new Error("数据库被占用"));
     request.onerror = () => reject(request.error);
   });
 }
@@ -116,22 +117,38 @@ async function exportSnapshot() {
 }
 
 async function resetThisInstance() {
-  await chrome.storage.local.clear();
-  await chrome.storage.sync.clear();
-  localStorage.clear();
+  if ($("reset").disabled) return;
+  $("reset").disabled = true;
+  setStatus("正在清空本实例数据…", true);
+  let step = "IndexedDB";
+  let db;
   try {
-    const db = await openDB();
-    await new Promise((resolve) => {
+    db = await openDB();
+    await new Promise((resolve, reject) => {
       const tx = db.transaction("kv", "readwrite");
-      tx.objectStore("kv").clear();
       tx.oncomplete = () => resolve();
-      tx.onerror = () => resolve();
+      tx.onabort = tx.onerror = () => reject(tx.error);
+      tx.objectStore("kv").clear();
     });
-  } catch (error) {
-    // 忽略
+    step = "chrome.storage.local";
+    await chrome.storage.local.clear();
+    step = "chrome.storage.sync";
+    await chrome.storage.sync.clear();
+    step = "localStorage";
+    localStorage.clear();
+    setStatus("本实例数据已清空，其他实例不受影响", true);
+  } catch {
+    setStatus(`${step} 清空失败，本实例数据可能仍有残留，请重试。`, false);
+  } finally {
+    db?.close();
+    $("reset").disabled = false;
+    try {
+      await render();
+    } catch {
+      $("status").textContent += " 刷新失败，请重新打开自检。";
+      $("status").className = "bad";
+    }
   }
-  await render();
-  setStatus("本实例数据已清空，其他实例不受影响", true);
 }
 
 async function saveMark() {
@@ -142,7 +159,7 @@ async function saveMark() {
 }
 
 $("bumpAll").addEventListener("click", () => void bumpAll());
-$("reset").addEventListener("click", () => void resetThisInstance());
+$("reset").addEventListener("click", resetThisInstance);
 $("export").addEventListener("click", () => void exportSnapshot());
 $("saveMark").addEventListener("click", () => void saveMark());
 

@@ -1,6 +1,6 @@
 import { accountEmail, normalizeVaultSite, VaultError } from './vault.js'
 
-import { localLoginAttempt, receiptToken } from './receipt.js'
+import { desktopLoginAttempt, localLoginAttempt, receiptToken } from './receipt.js'
 
 export const localKey = 'antLocalGPT'
 
@@ -68,6 +68,14 @@ export const localVault = {
   },
   async login(record, signal, report = true) {
     const entry = await selectedSnapshot(record, signal)
+    // A local grant is exclusive. A stale/locked desktop must not redirect
+    // this attempt to a web binding from an earlier credential snapshot.
+    if (report && 'desktopLogin' in entry) {
+      const attempt = await desktopLoginAttempt(entry.desktopLogin, entry.email, signal)
+      signal.throwIfAborted()
+      return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret,
+        desktopLogin: entry.desktopLogin, attempt }
+    }
     const attempt = report && await localLoginAttempt(entry, signal)
     signal.throwIfAborted()
     return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret, ...(attempt && { attempt }) }
@@ -85,7 +93,7 @@ export function requestedGPTLogin(ticket, value) {
 
 export function desktopGPTLogin(value) {
   const entry = validateLocalRecord(value)
-  if ('loginBinding' in entry || 'loginAttempt' in entry) throw new VaultError('login_request')
+  if ('loginBinding' in entry || 'loginAttempt' in entry || 'desktopLogin' in entry) throw new VaultError('login_request')
   return oneTimeGPTLogin(entry)
 }
 

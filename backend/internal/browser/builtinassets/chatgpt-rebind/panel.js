@@ -134,6 +134,7 @@ async function begin(expectedEmail, sourceTabId) {
         lastError = error
         lastStatus = { step: lastStatus.step || 'relogin', message: error.message || String(error), failed: true }
         await publish(mailbox, lastStatus)
+        if (error.pauseRebind) break
         if (attempt === 0) await new Promise(resolve => setTimeout(resolve, 1200))
       }
     }

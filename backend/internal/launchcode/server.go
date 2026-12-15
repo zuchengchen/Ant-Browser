@@ -53,14 +53,20 @@ type LaunchRequest struct {
 
 // ChatGPTRebindApplyRequest is the local HTTP payload from the rebind extension.
 type ChatGPTRebindApplyRequest struct {
-	From     string
-	To       string
-	Site     string
-	RecordID int64
+	CheckOnly bool
+	ProfileID string
+	From      string
+	To        string
+	Site      string
+	RecordID  int64
 }
 
 // ChatGPTRebindApplyReply reports local rename and KeyPouch username sync.
 type ChatGPTRebindApplyReply struct {
+	LocalSaved      bool
+	Pending         bool
+	Offline         bool
+	Conflict        bool
 	ProfileName     string
 	UsernameUpdated bool
 	UsernameSkipped string
@@ -167,6 +173,7 @@ type LaunchServer struct {
 	activeID    string
 	activeName  string
 	apiAuth     APIAuthConfig
+	gptLogins   map[string]gptLoginSession
 }
 
 // NewLaunchServer 创建 LaunchServer
@@ -275,6 +282,7 @@ func (s *LaunchServer) Stop() error {
 	ln := s.listener
 	s.server = nil
 	s.listener = nil
+	s.gptLogins = nil
 	s.mu.Unlock()
 
 	// 先让 http.Server 正常关闭（它自己会关掉已注册的监听器），

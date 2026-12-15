@@ -24,7 +24,7 @@ finish() {
 }
 trap finish EXIT
 export KEY_DESKTOP_BINARY="$work/keymemo"
-export TMPDIR="$work"
+export TMPDIR="$work" GOTMPDIR="$work"
 
 run_step() {
   local label=$1
@@ -89,7 +89,7 @@ if [[ $probe != 3 ]]; then
 fi
 echo 'PASS 联调报告校准'
 
-suites=(Browser Offline Config Mailboxes Conflicts Interrupted Security Recovery)
+suites=(Browser Offline PluginWriteback Config Mailboxes Conflicts Interrupted Security Recovery)
 expected=(TestDesktopIntegration)
 for suite in "${suites[@]}"; do expected+=("TestDesktopIntegration/$suite"); done
 printf '%s\n' "${expected[@]}" | tee "$DESKTOP_REPORT/expected.txt"

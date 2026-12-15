@@ -142,10 +142,13 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
 	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
-		name, mismatch                        string
-		launch, rejectLaunch, loadLater, busy bool
+		name, mismatch                                 string
+		launch, rejectLaunch, loadLater, busy, desktop bool
 	}{
 		{name: "credential delivery"},
+		{name: "scoped desktop receipt", desktop: true},
+		{name: "scoped desktop receipt/wrong profile", desktop: true, mismatch: "profile"},
+		{name: "scoped desktop receipt/wrong extension", desktop: true, mismatch: "extension"},
 		{name: "credential delivery/wrong profile", mismatch: "profile"},
 		{name: "credential delivery/wrong extension", mismatch: "extension"},
 		{name: "login launch", launch: true},
@@ -162,7 +165,10 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 				page = "chrome-extension://" + extID + "/" + gptRequestPage
 			}
 			sample := localGPTCredential{RecordID: 17, Site: "https://vault.example.test", Email: "a@example.test", Password: "synthetic", TOTPSecret: "seed", LoginAttempt: "d" + strings.Repeat("e", 31)}
-			var applied, closed, activated atomic.Int32
+			if tc.desktop {
+				sample.LoginBinding = ticket + "." + strings.Repeat("b", 43)
+			}
+			var applied, closed, activated, issued atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/json/version" {
 					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws://" + r.Host + "/devtools/browser/test"})
@@ -276,6 +282,14 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 							t.Error("unexpected extension snapshot")
 							return
 						}
+						if tc.desktop && (fields["desktopLogin"] == nil || fields["loginBinding"] != nil || fields["loginAttempt"] != nil) {
+							t.Error("desktop handoff must exclude old paired receipts")
+							return
+						}
+						if !tc.desktop && fields["desktopLogin"] != nil {
+							t.Error("unexpected grant in a web or legacy delivery")
+							return
+						}
 						applied.Add(1)
 						result["result"] = map[string]any{"value": !tc.rejectLaunch}
 						if tc.busy {
@@ -296,6 +310,14 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 				err = launchGPTSession(ctx, port, profileDir, ext, ticket, func() (localGPTCredential, error) {
 					return sample, nil
 				})
+			} else if tc.desktop {
+				err = installGPTSessionWithReport(ctx, port, profileDir, ext, &sample, func(origin string) any {
+					if origin != "chrome-extension://"+extID {
+						t.Error("wrong grant origin")
+					}
+					issued.Add(1)
+					return map[string]any{"grant": "fixture"}
+				})
 			} else {
 				err = installGPTSession(ctx, port, profileDir, ext, &sample)
 			}
@@ -308,6 +330,9 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			var wantApplied int32 = 1
 			if tc.mismatch != "" {
 				wantApplied = 0
+			}
+			if tc.desktop && issued.Load() != wantApplied {
+				t.Fatal("issued grant outside verified handoff")
 			}
 			if calls := applied.Load(); calls != wantApplied {
 				t.Fatalf("handoff calls = %d, want %d", calls, wantApplied)

@@ -42,6 +42,7 @@ type DesktopBatch struct {
 	Op             string        `json:"op"`
 	Edits          []DesktopEdit `json:"edits"`
 	AllowDuplicate bool          `json:"allow_duplicate,omitempty"`
+	LoginResult    bool          `json:"login_result,omitempty"`
 }
 type DesktopConflict struct {
 	DesktopEdit

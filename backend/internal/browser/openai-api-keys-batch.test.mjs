@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 
 let localValues = {}
+const sessionValues = {}
 const steps = []
 const cleared = Promise.withResolvers()
 globalThis.chrome = {
@@ -10,7 +11,10 @@ globalThis.chrome = {
       get: async () => structuredClone(localValues),
       set: async values => { Object.assign(localValues, structuredClone(values)) },
     },
-    session: { get: async () => ({}) },
+    session: {
+      get: async () => structuredClone(sessionValues),
+      set: async values => { Object.assign(sessionValues, structuredClone(values)) },
+    },
   },
   alarms: { get: async () => ({}), clear: async () => cleared.resolve() },
   tabs: { get: async id => ({ id, url: 'https://platform.openai.com/api-keys', status: 'complete' }) },
@@ -74,8 +78,10 @@ test('the worker migrates an unresolved batch once and rejects a key from earlie
   const before = Date.now()
   for (const count of [1, 2]) {
     // Enqueue an explicit finish immediately so these real commands never open a platform tab.
-    const results = await Promise.all([command('start', null, count), command('finish')])
+    const tab = count === 1 ? null : { windowId: 42 }
+    const results = await Promise.all([command('start', tab, count), command('finish')])
     assert.deepEqual(results, [{}, {}])
+    assert.deepEqual(sessionValues, { openaiApiKeysWindow: tab?.windowId ?? -1 })
   }
   const ended = await readBatch()
   assert.equal(ended.active, false)

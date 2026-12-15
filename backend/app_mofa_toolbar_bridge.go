@@ -23,8 +23,8 @@ import (
 
 const (
 	mofaToolbarPath            = "/mofa/import"
-	mofaToolbarVersion         = "1.0.16"
-	mofaToolbarPreviousVersion = "1.0.15"
+	mofaToolbarVersion         = "1.0.17"
+	mofaToolbarPreviousVersion = "1.0.16"
 	mofaToolbarStream          = "application/x-ndjson"
 	mofaToolbarFocusAction     = "focus_oauth"
 )
@@ -208,6 +208,12 @@ func serveMofaToolbarImport(w http.ResponseWriter, stream bool, run func(func(st
 	}
 	if schedulable, ok := result["schedulable"].(bool); ok {
 		response["schedulable"] = schedulable
+	}
+	switch result["schedulingSync"] {
+	case "confirmed", "local", "unconfirmed", "conflict":
+		state := result["schedulingSync"].(string)
+		response["schedulingSync"] = state
+		response["schedulingNotice"] = mofaSchedulingNotice(state)
 	}
 	if billing, ok := result["billing"].(string); ok && (billing == mofaPlatformBillingOpened || billing == mofaPlatformBillingLoginRequired) {
 		response["billing"] = billing

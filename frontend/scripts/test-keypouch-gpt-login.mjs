@@ -236,6 +236,15 @@ test('the official device limit page completes the selected login and keeps the 
   assert.equal(await verifyAfterChallenge(tabId, email, b.controller.signal), 'deviceLimit')
 })
 
+test('a device limit after only the email step does not verify credentials', async t => {
+  const limit = { url: auth + '/device-limit?auth_page=fixture', heading: 'Device limit reached' }
+  const b = browser(t, { kind: 'email', next: limit })
+  const outcome = await b.run()
+  assert.deepEqual(b.clicks.map(click => click.kind), ['email'])
+  assert.equal(outcome.deviceLimit, true)
+  assert.equal(outcome.verdict, undefined)
+})
+
 test('a device limit address alone cannot confirm a login', async t => {
   const limit = { url: auth + '/device-limit?auth_page=fixture', heading: 'Device limit reached' }
   const b = browser(t, limit)

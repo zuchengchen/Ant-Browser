@@ -9,7 +9,7 @@ import {
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, isRebindPluginTab, loginEmailsForRebind, receiptEmailAction, rebindLoginAssistAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
+  runChatGPTRebind, syncMailboxToKeyPouch, canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, isRebindPluginTab, loginEmailsForRebind, receiptEmailAction, rebindLoginAssistAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.15.js')
-  assert.equal(manifest.version, '1.0.36')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.37.js')
+  assert.equal(manifest.version, '1.0.37')
   assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
@@ -890,4 +890,161 @@ test('sign-in app cleanup reads the All tab count and leaves other groups untouc
   all.innerText = 'All\n0'
   assert.deepEqual(pageCall('updateSignInApps', 'revoke'), { action: 'wait', count: 0 })
   assert.deepEqual(clicks, ['app'])
+})
+
+const rebindMailbox = {
+  site: 'https://key.example.test', profileId: 'fixture-profile', recordId: 7,
+  gptEmail: 'before@example.test', outlookEmail: 'after@example.test',
+  emailCodeURL: 'https://inbox.example.test/private-fixture',
+  gptPassword: 'password-fixture', totpSecret: 'seed-fixture',
+}
+const confirmedRename = {
+  ok: true, profileName: 'ops ' + rebindMailbox.outlookEmail, usernameUpdated: true, localSaved: true,
+  usernameSkipped: '', usernameError: '', conflict: false, pending: false, offline: false,
+}
+const offlineRename = { ...confirmedRename, usernameUpdated: false, pending: true, offline: true }
+
+test('writeback needs the confirmed settings email, an explicit receipt and an unambiguous result', async t => {
+  let reply, calls = 0
+  t.mock.method(globalThis, 'fetch', async () => {
+    calls++
+    return Response.json(reply)
+  })
+  const save = account => syncMailboxToKeyPouch(rebindMailbox, () => {}, account)
+  const current = { matches: true, current: rebindMailbox.outlookEmail }
+  for (const state of [null, { signedOut: true }, { matches: true, current: 'unrelated@example.test' }]) {
+    await assert.rejects(save(state), /官网尚未确认/)
+  }
+  assert.equal(calls, 0)
+  for (reply of [
+    { ok: true, usernameError: 'local-protocol' },
+    { ok: true, usernameUpdated: true, profileName: confirmedRename.profileName },
+    { ...confirmedRename, usernameError: 'private-fixture' },
+    { ...confirmedRename, usernameSkipped: 'current' },
+    { ...confirmedRename, conflict: true }, { ...confirmedRename, profileName: 'other@example.test' },
+    { ...offlineRename, localSaved: false }, { ...offlineRename, offline: false },
+    { ...offlineRename, usernameUpdated: true },
+  ]) {
+    await assert.rejects(save(current), error => {
+      assert.equal(error.pauseRebind, true)
+      assert.match(error.message, /已暂停并保留/)
+      assert.doesNotMatch(error.message, /private-fixture|local-protocol|已完成/)
+      return true
+    })
+  }
+  reply = { ...confirmedRename, localSaved: false, usernameUpdated: false, usernameSkipped: 'current' }
+  assert.match((await save(current)).note, /实例缓存.*已确认/)
+  assert.equal(calls, 10)
+})
+
+function rebindRunFixture(t, replies, signedOut = false) {
+  let now = Date.now()
+  t.mock.method(Date, 'now', () => now)
+  const delay = globalThis.setTimeout
+  t.mock.method(globalThis, 'setTimeout', (action, ms, ...args) => {
+    if (ms >= 15000) return delay(action, ms, ...args)
+    now += ms
+    return delay(action, 0, ...args)
+  })
+  const tab = { id: 11, windowId: 1, status: 'complete', url: 'https://chatgpt.com/settings/account' }
+  const inbox = { id: 12, windowId: 1, status: 'complete', url: rebindMailbox.emailCodeURL }
+  const calls = [], steps = [], requests = []
+  let submitted = false, firstCheck = true
+  const original = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
+  t.after(() => original ? Object.defineProperty(globalThis, 'chrome', original) : delete globalThis.chrome)
+  globalThis.chrome = {
+    tabs: {
+      query: async () => [tab], get: async id => id === tab.id ? tab : inbox,
+      create: async () => inbox, update: async (_id, change) => Object.assign(tab, change),
+    },
+    scripting: { executeScript: async ({ args: [action] }) => {
+      calls.push(action)
+      let result
+      switch (action) {
+        case 'accountPageReady': case 'settingsReady': result = true; break
+        case 'loggedInChatGPT':
+          result = !(submitted && firstCheck)
+          if (!result) { firstCheck = false; calls.push('signed-out') }
+          break
+        case 'accountEmailState':
+          result = signedOut && !submitted
+            ? { matches: false, current: rebindMailbox.gptEmail, canChange: true }
+            : { matches: true, current: rebindMailbox.outlookEmail }
+          if (result.matches) calls.push('verified')
+          break
+        case 'pageText': result = !submitted ? rebindMailbox.outlookEmail : 'Active sessions'; break
+        case 'verificationState': result = !submitted ? 'code' : ''; break
+        case 'inboxCode': result = '123456'; break
+        case 'submitVerificationCode': submitted = true; result = 'submitted'; break
+        case 'receiptEmailState': result = { matches: true, enabled: true }; break
+        case 'billingEmailState': result = { matches: true, current: rebindMailbox.outlookEmail }; break
+        case 'logoutOtherSessions': result = { loggedOut: 0 }; break
+        case 'updateSignInApps': result = { count: 0 }; break
+        default: result = false
+      }
+      return [{ result }]
+    } },
+  }
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    calls.push('writeback')
+    requests.push(JSON.parse(init.body))
+    const next = replies.shift()
+    return typeof next === 'number' ? Response.json({ ok: false }, { status: next }) : Response.json(next)
+  })
+  const run = () => runChatGPTRebind({
+    api: chrome, mailbox: rebindMailbox, windowId: 1, onStatus: value => steps.push(value),
+  })
+  return { calls, steps, run, requests }
+}
+
+test('a sign-out alone never triggers a rename and progress never exposes the code', async t => {
+  const { calls, steps, run, requests } = rebindRunFixture(t, [confirmedRename], true)
+  assert.equal(await run(), true)
+  assert.ok(calls.indexOf('signed-out') >= 0)
+  assert.ok(calls.indexOf('verified') > calls.indexOf('signed-out'))
+  assert.ok(calls.indexOf('writeback') > calls.indexOf('verified'))
+  assert.ok(calls.indexOf('billingEmailState') > calls.indexOf('writeback'))
+  assert.deepEqual(requests, [{
+    from: rebindMailbox.gptEmail, to: rebindMailbox.outlookEmail, site: rebindMailbox.site,
+    profileId: rebindMailbox.profileId, recordId: rebindMailbox.recordId, checkOnly: false,
+  }])
+  assert.equal(steps.at(-1).step, 'done')
+  assert.match(steps.at(-1).message, /账号列表.*已确认.*本次登录早于换绑保存，未回填登录状态。请重新验证。/)
+  assert.doesNotMatch(JSON.stringify(steps), /123456|private-fixture|password-fixture|seed-fixture/)
+})
+
+test('a confirmed offline save may finish all steps but reports pending synchronization', async t => {
+  const { calls, steps, run, requests } = rebindRunFixture(t, [offlineRename, offlineRename])
+  assert.equal(await run(), true)
+  assert.deepEqual(requests.map(item => item.checkOnly), [false, true])
+  assert.ok(calls.includes('billingEmailState') && calls.includes('logoutOtherSessions') && calls.includes('updateSignInApps'))
+  assert.equal(steps.at(-1).step, 'done')
+  assert.match(steps.at(-1).message, /离线.*待同步/)
+  assert.doesNotMatch(steps.at(-1).message, /本次登录早于换绑保存/)
+})
+
+test('a 409 never falls back to a protocol write or performs later actions', async t => {
+  const { calls, steps, run, requests } = rebindRunFixture(t, [409])
+  await assert.rejects(run(), /冲突.*保留/)
+  assert.equal(requests.length, 1)
+  assert.ok(calls.includes('verified') && calls.includes('writeback'))
+  assert.ok(!calls.includes('billingEmailState') && !calls.includes('logoutOtherSessions'))
+  assert.ok(!steps.some(item => ['sessions', 'apps', 'done'].includes(item.step)))
+})
+
+test('a conflict found after reconnecting during billing stops before session cleanup', async t => {
+  const { calls, steps, run, requests } = rebindRunFixture(t, [offlineRename, { ...offlineRename, conflict: true }])
+  await assert.rejects(run(), /冲突.*保留/)
+  assert.deepEqual(requests.map(item => item.checkOnly), [false, true])
+  assert.ok(calls.includes('billingEmailState') && !calls.includes('logoutOtherSessions'))
+  assert.ok(!steps.some(item => ['sessions', 'apps', 'done'].includes(item.step)))
+})
+
+test('a failed local save stops before billing and retains sessions', async t => {
+  const { calls, steps, run, requests } = rebindRunFixture(t, [500])
+  await assert.rejects(run(), /本机保存失败.*保留/)
+  assert.equal(requests.length, 1)
+  assert.ok(calls.includes('verified') && calls.includes('writeback'))
+  assert.ok(!calls.includes('billingEmailState') && !calls.includes('logoutOtherSessions'))
+  assert.ok(!steps.some(item => ['sessions', 'apps', 'done'].includes(item.step)))
 })

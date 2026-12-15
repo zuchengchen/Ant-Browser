@@ -279,7 +279,10 @@ func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile,
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	if err := installGPTSession(ctx, p.DebugPort, profileDir, dir, credential); err != nil {
+	issue := func(origin string) any {
+		return a.issueGPTLoginLocked(ctx, p.ProfileId, p.DebugPort, origin, *credential)
+	}
+	if err := installGPTSessionWithReport(ctx, p.DebugPort, profileDir, dir, credential, issue); err != nil {
 		return err
 	}
 	if setupErr := a.publishChatGPTEmailSetupLocked(ctx, p, paths, credential); setupErr != nil {

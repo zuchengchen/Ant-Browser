@@ -54,6 +54,20 @@ func (v *vault) resolve(ctx context.Context, p params) error {
 			return store.ErrInvalid
 		}
 	}
+	// A stale plugin result is evidence for an older revision. It cannot
+	// be rebased onto another account or override a later manual status.
+	var verdict bool
+	if err = tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM desk_login_results WHERE op=?)", p.ID).Scan(&verdict); err != nil {
+		return err
+	}
+	if verdict {
+		for _, choice := range p.Choices {
+			if choice != "remote" {
+				return errors.New("旧登录结果无法用于已更改的记录，请保留网站记录并重新登录")
+			}
+		}
+		p.Choices = map[string]string{"$": "remote"}
+	}
 	merged, fields := store.MergeDesktop(e.DesktopEdit, e.Remote, p.Choices)
 	if len(fields) > 0 {
 		return store.ErrConflict

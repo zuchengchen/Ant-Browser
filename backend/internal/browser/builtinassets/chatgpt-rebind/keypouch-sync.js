@@ -19,6 +19,7 @@ export function encodeChatGPTRebindAppliedLink(applied = {}) {
   const recordId = normalizeRecordID(applied.recordId)
   if (!to || !from && !(site && recordId)) return ''
   const body = { from, to }
+  if (applied.profileId) body.profileId = applied.profileId
   if (site) body.site = site
   if (recordId) body.recordId = recordId
   return appliedPrefix + bytesToBase64Url(new TextEncoder().encode(JSON.stringify(body)))
@@ -142,6 +143,8 @@ export async function syncKeyPouchUsername(mailbox, onStatus) {
 
 export async function notifyAntRebindApplied(applied) {
   const body = {
+    profileId: applied?.profileId || '',
+    checkOnly: applied?.checkOnly === true,
     from: applied?.from || '',
     to: applied?.to || '',
     site: applied?.site || '',
@@ -152,14 +155,19 @@ export async function notifyAntRebindApplied(applied) {
       const response = await fetch('http://127.0.0.1:' + port + '/api/chatgpt-rebind/applied', {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        cache: 'no-store',
+        cache: 'no-store', credentials: 'omit', redirect: 'error',
+        signal: AbortSignal.timeout(40_000),
         body: JSON.stringify(body),
       })
-      if (!response.ok) continue
-      const result = await response.json().catch(() => null)
-      if (result?.ok) return result
-    } catch { /* try the next local port */ }
+      if (response.status === 404) continue
+      if (!response.ok || response.redirected) return { ok: false, conflict: response.status === 409, saveFailed: response.status === 500 }
+      return await response.json().catch(() => null)
+    } catch (error) {
+      if (error?.name === 'TimeoutError') return { ok: false }
+      // The desktop may be listening on the other local port.
+    }
   }
+  if (body.checkOnly) return { ok: false }
   const url = encodeChatGPTRebindAppliedLink(applied)
   if (!url) return { ok: false }
   try {
@@ -168,5 +176,5 @@ export async function notifyAntRebindApplied(applied) {
   } catch {
     window.open(url, '_blank', 'noopener')
   }
-  return { ok: true, usernameError: 'local-protocol' }
+  return { ok: false, usernameError: 'local-protocol' }
 }

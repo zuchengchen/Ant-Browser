@@ -146,6 +146,7 @@ func (a *App) markProfileStoppedLocked(profileId string, profile *BrowserProfile
 	a.releaseProfileProxyBridge(profileId)
 	if a.launchServer != nil {
 		a.launchServer.ClearActiveProfile(profileId)
+		a.launchServer.RevokeGPTLogin(profileId)
 	}
 	a.releaseInstanceLaunchSlot(profileId)
 }

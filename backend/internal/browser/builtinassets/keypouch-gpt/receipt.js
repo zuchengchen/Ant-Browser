@@ -1,6 +1,6 @@
 import { normalizeVaultSite } from './vault.js'
 
-// This module only talks to the vault. Login remains usable offline and with
+// Login remains usable when a receipt cannot be delivered, offline or with
 // older servers. Neither a page error nor a missing receipt changes the verdict.
 async function post(site, path, data, signal) {
   const url = normalizeVaultSite(site) + path
@@ -35,4 +35,23 @@ export async function sendLoginResult(site, attempt, email, result, signal) {
   if (!receiptToken(attempt) || !['success', 'rejected'].includes(result)) return
   const reply = await post(site, '/api/gpt-plugin/login-result', { attempt, email, result }, signal)
   return reply !== null
+}
+
+// The address comes from the verified desktop handoff. Neither the website
+// nor a vault response can choose a host or supply a desktop authorization.
+async function desktopReceipt(binding, email, signal, fields = {}) {
+  if (!Number.isInteger(binding?.port) || binding.port < 1 || binding.port > 65535 ||
+      typeof binding.grant !== 'string' || !/^[a-f0-9]{64}$/.test(binding.grant)) return null
+  return post('http://127.0.0.1:' + binding.port, '/gpt-login/receipt', { grant: binding.grant, email, ...fields }, signal)
+}
+
+export async function desktopLoginAttempt(binding, email, signal) {
+  const reply = await desktopReceipt(binding, email, signal)
+  return receiptToken(reply?.attempt)
+}
+
+export async function sendDesktopLoginResult(binding, attempt, email, result, signal) {
+  if (!receiptToken(attempt) || !['success', 'rejected'].includes(result)) return null
+  const reply = await desktopReceipt(binding, email, signal, { attempt, result })
+  return reply?.localSaved === true ? reply : null
 }

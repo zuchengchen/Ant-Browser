@@ -1,7 +1,7 @@
 import { getVaultAccount, getVaultSession, listVaultAccounts, normalizeVaultSite, VAULT_PAGE_SIZE, VaultError } from './vault.js'
 import { deviceLimitMessage, loginToChatGPT, verifyAfterChallenge } from './login.js'
 import { findOrOpenHelpTab } from './help.js'
-import { sendLoginResult } from './receipt.js'
+import { sendDesktopLoginResult, sendLoginResult } from './receipt.js'
 import { openPairedVault } from './paired.js'
 import { desktopGPTLogin, localKey, localVault, requestedGPTLogin } from './local.js'
 
@@ -308,7 +308,7 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
   const signal = login.signal
   targetTabId = undefined
   const overrideEmail = click?.rebind ? await loginEmailOverride() : ''
-  let pickerTabId, completed = false
+  let pickerTabId, completed = false, keepNotice = false
   el('login-email').textContent = overrideEmail || record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
@@ -329,7 +329,11 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
         return
       }
-      const account = vault ? await vault.login(record, signal, !helpPage) : await getVaultAccount(site, record.id, record.email, signal, !helpPage)
+      // A rebind can need one login under the new address before the site
+      // confirms the change. Never claim an attempt for the prior address.
+      const sameAddress = !overrideEmail || overrideEmail.toLowerCase() === record.email.toLowerCase()
+      const report = !helpPage && sameAddress
+      const account = vault ? await vault.login(record, signal, report) : await getVaultAccount(site, record.id, record.email, signal, report)
       if (overrideEmail) account.email = overrideEmail
       if (!local && await configuredSite(signal) !== site) {
         connectionMessage('KeyPouch 站点已变更，请重新连接并选择账号。')
@@ -379,10 +383,28 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
             ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : '已确认此实例登录的是所选 ChatGPT 账号。'
         }
       }
-      if (verdict && account.attempt) {
-        const reported = await sendLoginResult(local ? record.site : site, account.attempt, record.email, verdict, signal)
-        if (signal.aborted) return
-        message += reported ? ' 已回填到 KeyPouch。' : ' 本次结果未能回填到 KeyPouch。'
+      if (verdict && !desktopRefund) {
+        if (!sameAddress || account.email.toLowerCase() !== record.email.toLowerCase()) {
+          message += ' 登录邮箱与原记录不同，未回填到原记录。'
+          keepNotice = true
+        } else if (vault === localVault && 'desktopLogin' in account) {
+          const saved = await sendDesktopLoginResult(account.desktopLogin, account.attempt, account.email, verdict, signal)
+          if (signal.aborted) return
+          if (!saved) {
+            message += ' 本机未确认保存登录结果，请核对实例与账号绑定后重试。'
+            keepNotice = true
+          } else if (!saved.supported) {
+            message += ' 本机已保存登录结果，KeyPouch 尚未确认支持安全回填，请联网同步并检查服务器版本。'
+            keepNotice = true
+          } else {
+            message += ' 本机已保存登录结果，等待 KeyPouch 同步。'
+          }
+        } else if (account.attempt) {
+          const reported = await sendLoginResult(local ? record.site : site, account.attempt, account.email, verdict, signal)
+          if (signal.aborted) return
+          message += reported ? ' 已回填到 KeyPouch。' : ' 本次结果未能回填到 KeyPouch。'
+          keepNotice = !reported
+        }
       }
       completed = verdict === 'success' || result.status === 'success'
       if (completed && !requested) await clearLoginEmailOverride()
@@ -410,7 +432,7 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
     el('cancel').hidden = true
     el('choose-again').hidden = isRequestPage()
   }
-  if (completed && !signal.aborted && Number.isInteger(pickerTabId)) {
+  if (completed && !keepNotice && !signal.aborted && Number.isInteger(pickerTabId)) {
     await chrome.tabs.remove(pickerTabId).catch(() => {})
   }
 }

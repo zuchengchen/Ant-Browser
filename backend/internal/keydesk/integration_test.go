@@ -44,6 +44,7 @@ func TestDesktopIntegration(t *testing.T) {
 	}
 	t.Run("Browser", desktopBrowser)
 	t.Run("Offline", desktopOffline)
+	t.Run("PluginWriteback", desktopPluginWriteback)
 	t.Run("Config", desktopConfig)
 	t.Run("Mailboxes", desktopMailboxes)
 	t.Run("Conflicts", desktopConflicts)

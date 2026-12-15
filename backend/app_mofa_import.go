@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"time"
+
+	"ant-chrome/backend/internal/keydesk"
 )
 
 const mofaImportTimeout = 8 * time.Minute
@@ -51,9 +53,11 @@ func (a *App) browserMofaImport(profileID string, source *mofaToolbarSource, not
 	}
 	response := map[string]interface{}{
 		"status": result.Action, "accountId": result.AccountID, "groupId": result.GroupID,
-		"inTargetGroup": result.InTargetGroup,
+		"inTargetGroup":    result.InTargetGroup,
+		"schedulingSync":   result.SchedulingSync,
+		"schedulingNotice": mofaSchedulingNotice(result.SchedulingSync),
 	}
-	if result.Schedulable != nil {
+	if result.Schedulable != nil && result.SchedulingSync != "conflict" {
 		response["schedulable"] = *result.Schedulable
 	}
 	if result.Billing == mofaPlatformBillingOpened || result.Billing == mofaPlatformBillingLoginRequired {
@@ -233,35 +237,54 @@ func (a *App) importMofaProfile(job *mofaImportJob, profileID string, progress f
 	if err := client.login(ctx, settings); err != nil {
 		return mofaStockResult{}, err
 	}
-	result, err := client.lookupStockAccount(ctx, email)
+	var binding *keydesk.MofaBinding
+	if cred, err := a.readLocalGPTCredential(profileID); err == nil && cred != nil && strings.EqualFold(cred.Email, email) {
+		binding = a.keyDesktop().MofaBinding(ctx, profileID, cred.Site, email, cred.RecordID)
+	}
+	var blocked bool
+	result, err := client.lookupStockAccountState(ctx, email, &blocked)
+	if checkErr := checkOperation(); checkErr != nil {
+		return mofaStockResult{}, checkErr
+	}
+	if err == nil {
+		switch result.Action {
+		case "skipped":
+			result, err = client.openStockScheduling(ctx, email, result)
+		case "group_required", "refresh_required":
+			progress("saving")
+			result, err = client.addStockTargetGroup(ctx, email, result)
+		case "creation_required", "reauthorization_required":
+			result, err = a.runMofaOAuth(job, &client, instance, profileID, email, result, checkOperation, progress)
+		default:
+			return mofaStockResult{}, errors.New("MOFA 未返回可处理的账号状态")
+		}
+	}
+	if checkErr := checkOperation(); checkErr != nil {
+		return mofaStockResult{}, checkErr
+	}
 	if err != nil {
+		// An unusable grant can stop the import before the normal result.
+		// A confirmed disabled account still invalidates the previous flag.
+		if blocked && (errors.Is(err, errMofaStockHealth) || errors.Is(err, errMofaStockOAuthInactive)) {
+			sync := binding.SaveScheduling(ctx, nil)
+			return mofaStockResult{}, errors.New(err.Error() + "。MOFA 调度未知。" + mofaSchedulingNotice(sync))
+		}
 		return mofaStockResult{}, err
 	}
-	if err := checkOperation(); err != nil {
-		return mofaStockResult{}, err
-	}
-	switch result.Action {
-	case "skipped":
-		result, err = client.openStockScheduling(ctx, email, result)
-		if err != nil {
-			return mofaStockResult{}, err
-		}
-		return a.finishMofaImport(job, instance, profileID, email, result, progress)
-	case "group_required", "refresh_required":
-		progress("saving")
-		result, err = client.addStockTargetGroup(ctx, email, result)
-		if err != nil {
-			return mofaStockResult{}, err
-		}
-		return a.finishMofaImport(job, instance, profileID, email, result, progress)
-	case "creation_required", "reauthorization_required":
-		result, err = a.runMofaOAuth(job, &client, instance, profileID, email, result, checkOperation, progress)
-		if err != nil {
-			return mofaStockResult{}, err
-		}
-		return a.finishMofaImport(job, instance, profileID, email, result, progress)
+	result.SchedulingSync = binding.SaveScheduling(ctx, result.Schedulable)
+	return a.finishMofaImport(job, instance, profileID, email, result, progress)
+}
+
+func mofaSchedulingNotice(state string) string {
+	switch state {
+	case "confirmed":
+		return "调度状态已写入本机账号列表，并由 KeyPouch 核实。"
+	case "local":
+		return "调度状态已保存到本机账号列表，KeyPouch 尚未确认，请稍后更新信息。"
+	case "conflict":
+		return "调度状态或账号记录已变化，请核对后更新信息。"
 	default:
-		return mofaStockResult{}, errors.New("MOFA 未返回可处理的账号状态")
+		return "未能确认本机账号列表的调度状态，请核对绑定并更新信息。"
 	}
 }
 

@@ -12,6 +12,8 @@ export interface MofaImportResult {
   accountId: number
   groupId: number
   schedulable: boolean | null
+  schedulingNotice: string
+  schedulingConfirmed: boolean
   billing: typeof billingStatuses[number] | null
 }
 
@@ -45,7 +47,9 @@ export async function importMofaAccount(profileId: string, onProgress: (phase: M
     }
     const schedulable = typeof result.schedulable === 'boolean' ? result.schedulable : null
     const billing = billingStatuses.find(candidate => candidate === result?.billing) ?? null
-    return { status, accountId, groupId, schedulable, billing }
+    const schedulingNotice = typeof result.schedulingNotice === 'string' ? result.schedulingNotice : '本机账号列表未确认调度状态。'
+    const schedulingConfirmed = result.schedulingSync === 'confirmed'
+    return { status, accountId, groupId, schedulable, schedulingNotice, schedulingConfirmed, billing }
   } finally {
     unsubscribe?.()
   }

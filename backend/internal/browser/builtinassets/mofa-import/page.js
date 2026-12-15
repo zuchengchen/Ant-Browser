@@ -98,9 +98,11 @@ async function startImport() {
     }, {signal: clickAction.signal})
     status.textContent = phaseLabels.checking
     const result = await requestMofaImport(config, proof, showPhase)
-    const scheduling = result.schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : result.schedulable === true ? '该账号的 MOFA 调度已打开。' : ''
+    const scheduling = result.schedulable === false ? '该账号的 MOFA 调度当前已关闭。' : result.schedulable === true
+      ? '该账号的 MOFA 调度已打开。' : '该账号的 MOFA 调度未知。'
+    const notice = typeof result.schedulingNotice === 'string' ? result.schedulingNotice : '本机账号列表未确认调度状态。'
     const billing = billingNotes[result.billing] || ''
-    status.textContent = outcomes[result.status] + scheduling + billing
+    status.textContent = outcomes[result.status] + scheduling + notice + billing
   } catch (error) {
     status.textContent = error?.message || missingBridge
   } finally {
