@@ -13,7 +13,7 @@ export function BatchImportDialog(props: {
   onImported: (count: number, skipped: number) => void;
 }) {
   const [text, setText] = useState("");
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(true);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const saving = useRef(false);

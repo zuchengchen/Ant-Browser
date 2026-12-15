@@ -66,7 +66,7 @@ const shot = async (label, target = page) => {
     path: resolve(outDir, name),
     animations: 'disabled',
     maskColor:'#a0acbd',
-    mask: [target.locator('input[type="password"], [data-testid*="password"], #record-form input, #record-form textarea, textarea.masked-input, [data-testid="conflict-dialog"] .diff, .secret-row .value, .totp .code')],
+    mask: [target.locator('input[type="password"], [data-testid*="password"], #record-form input, textarea, [data-testid="conflict-dialog"] .diff, .secret-row .value, .totp .code')],
   })
   assert.equal(data.readUInt32BE(16), width)
   assert.equal(data.readUInt32BE(20), height)
@@ -222,6 +222,44 @@ check('未登录可进入原实例列表，返回后使用测试账号登录', a
   await visible(id('sync-status'))
   await visible(id('group-item').first())
   assert.ok(report.calls.some(c => c.path === '/api/login' && c.verb === 'POST' && c.status === 200))
+})
+async function checkImportVisibility(open, dialog, field, sample, retained) {
+  const editor = id(field)
+  const button = name => id(dialog).getByRole('button', {name, exact:true})
+  const checkText = async (shown, value) => {
+    await visible(editor)
+    assert.equal(await editor.evaluate(el => getComputedStyle(el).webkitTextSecurity), shown ? 'none' : 'disc', field)
+    await visible(button(shown ? '隐藏内容' : '显示内容'))
+    assert.ok(await editor.inputValue() === value, '切换显示或重新打开时导入原文不符')
+  }
+  const start = report.calls.length
+  await click(open)
+  await checkText(true, '')
+  await editor.fill(sample)
+  await checkText(true, sample)
+  await button('隐藏内容').click()
+  await checkText(false, sample)
+  await button('显示内容').click()
+  await checkText(true, sample)
+  await button('隐藏内容').click()
+  await page.keyboard.press('Escape')
+  await hidden(id(dialog))
+  await click(open)
+  await checkText(true, retained ? sample : '')
+  await button('取消').click()
+  await hidden(id(dialog))
+  assert.ok(!report.calls.slice(start).some(c => c.verb === 'POST' &&
+    ['/api/records/import', '/api/outlook-mailboxes'].includes(c.path)))
+}
+check('分组批量导入和 OL 邮箱入库默认显示原文，手动隐藏后重开恢复明文', async () => {
+  await id('group-item').first().click()
+  await checkImportVisibility('open-batch-import', 'batch-import', 'batch-import-text',
+    'one@example.test----sample----fixture\ntwo@example.test|sample|token|client', false)
+  await click('nav-outlook-mailboxes')
+  await checkImportVisibility('outlook-mailboxes-add', 'outlook-mailboxes-dialog', 'outlook-mailboxes-text',
+    'mail@example.test----sample', true)
+  await click('group-all')
+  await visible(id('record-list'))
 })
 check('在独立浏览器会话中登录本机 Key 网站，建立实时通知', async () => {
   web = await browser.newPage({viewport:{width:1366, height:768}, serviceWorkers:'block'})

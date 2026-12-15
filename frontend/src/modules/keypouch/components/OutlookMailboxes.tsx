@@ -5,7 +5,7 @@ import { Modal, toast } from "./ui";
 
 export function OutlookMailboxesPage({ revision }: { revision: number }) {
   const [editing, setEditing] = useState(false);
-  const [shown, setShown] = useState(false);
+  const [shown, setShown] = useState(true);
   const [text, setText] = useState("");
   const [importing, setImporting] = useState(false);
   const [importError, setImportError] = useState("");
@@ -34,7 +34,6 @@ export function OutlookMailboxesPage({ revision }: { revision: number }) {
       const { added, duplicates } = await api.importOutlookMailboxes(text);
       setText("");
       setEditing(false);
-      setShown(false);
       setOffset(0);
       setReload((value) => value + 1);
       toast(`已入库 ${added} 条${duplicates ? `，跳过 ${duplicates} 条重复邮箱` : ""}`);
@@ -50,9 +49,12 @@ export function OutlookMailboxesPage({ revision }: { revision: number }) {
     <div class="row">
       <h2>OL 邮箱库</h2>
       <span class="spacer" />
-      <button type="button" class="primary" data-testid="outlook-mailboxes-add" onClick={() => setEditing(true)}>批量入库</button>
+      <button type="button" class="primary" data-testid="outlook-mailboxes-add" onClick={() => {
+        setShown(true);
+        setEditing(true);
+      }}>批量入库</button>
     </div>
-    {editing && <Modal title="批量入库" testid="outlook-mailboxes-dialog" onClose={() => { if (!importing) { setEditing(false); setShown(false); } }}>
+    {editing && <Modal title="批量入库" testid="outlook-mailboxes-dialog" onClose={() => { if (!importing) setEditing(false); }}>
       <form onSubmit={(e) => { e.preventDefault(); void importMailboxes(); }}>
         <label for="outlook-mailboxes-text">每行一条 <code>邮箱----密码</code>，附加信息可用 Tab 分隔</label>
         <textarea autoFocus class={shown ? "" : "masked-input"} id="outlook-mailboxes-text" data-testid="outlook-mailboxes-text" value={text}
@@ -61,7 +63,7 @@ export function OutlookMailboxesPage({ revision }: { revision: number }) {
         {importError && <p class="err" role="alert">{importError}</p>}
         <div class="actions">
           <button type="button" onClick={() => setShown(!shown)}>{shown ? "隐藏内容" : "显示内容"}</button>
-          <button type="button" disabled={importing} onClick={() => { setEditing(false); setShown(false); }}>取消</button>
+          <button type="button" disabled={importing} onClick={() => setEditing(false)}>取消</button>
           <button type="submit" class="primary" data-testid="outlook-mailboxes-import" disabled={importing || !text.trim()}>
             {importing ? "入库中…" : "批量入库"}
           </button>
