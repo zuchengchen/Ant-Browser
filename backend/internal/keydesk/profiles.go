@@ -2,11 +2,53 @@ package keydesk
 
 import (
 	"context"
+	"database/sql"
+	"errors"
 	"fmt"
 	"strconv"
+	"strings"
 
 	"ant-chrome/backend/internal/keydesk/store"
+	"ant-chrome/backend/internal/keypouch"
 )
+
+// localLoginStatus runs under the client's lock. Resolve the binding inside the
+// unlocked replica, never from a profile ID supplied by the webview. The two
+// flags are display-only and must not enter edits, exports or the sync journal.
+func (c *Client) localLoginStatus(id string) (string, error) {
+	if c.status.State == "recovery" || c.v.get("recovery") != "" {
+		return "", errSession
+	}
+	recordID, err := strconv.ParseInt(id, 10, 64)
+	if err != nil || recordID <= 0 || strconv.FormatInt(recordID, 10) != id {
+		return "", store.ErrInvalid
+	}
+	var profile, username string
+	err = c.v.db.QueryRowContext(c.ctx, `SELECT l.profile, r.username
+		FROM desk_links l JOIN record r ON r.id=l.id
+		JOIN desktop_head h ON h.kind='record' AND h.id=? AND h.uid=l.uid
+		WHERE l.id=? AND r.deleted_at IS NULL AND NOT EXISTS (
+			SELECT 1 FROM desk_conflict c JOIN desk_pending p USING(op)
+			WHERE p.kind='record' AND p.id=h.id)`, id, recordID).Scan(&profile, &username)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "{}", nil
+	}
+	if err != nil {
+		return "", err
+	}
+	local, err := keypouch.ReadLocalGPTCredential(c.installation, profile)
+	if err != nil {
+		return "", errors.New("无法核对本机实例的保存状态")
+	}
+	if local == nil || !local.LoginSecretsPending || local.RecordID != recordID ||
+		local.Site != c.site || !strings.EqualFold(local.Email, username) {
+		return "{}", nil
+	}
+	return encode(map[string]bool{
+		"hasPassword": local.Password != "",
+		"hasTOTP":     strings.TrimSpace(local.TOTPSecret) != "",
+	}), nil
+}
 
 // A batch belongs to the unlocked vault that created it. Removing its token
 // also rejects requests still in transit from the webview.

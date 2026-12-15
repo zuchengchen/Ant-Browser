@@ -17,7 +17,13 @@ func (a *App) readLocalGPTCredential(profileID string) (*localGPTCredential, err
 }
 
 func (a *App) saveLocalGPTCredential(profileID string, c localGPTCredential) error {
-	return keypouch.SaveLocalGPTCredential(a.appRoot, profileID, c)
+	if err := keypouch.SaveLocalGPTCredential(a.appRoot, profileID, c); err != nil {
+		return err
+	}
+	if c.RecordID > 0 {
+		a.emitRuntimeEvent("key:local-login-changed")
+	}
+	return nil
 }
 
 // BrowserProfileHasLocalGPTCredential exposes only whether the clone option applies.

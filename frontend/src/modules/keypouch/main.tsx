@@ -376,13 +376,21 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   };
   const [batchExport, setBatchExport] = useState<BatchExportTarget | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [lastEvent, setLastEvent] = useState<ChangeEvent | null>(null);
+  // Several changes can arrive before one render. Filter before batching so
+  // another record or a schema update cannot displace the open record's event.
+  const openRecord = useRef(open);
+  openRecord.current = open;
+  const [recordChange, setRecordChange] = useState<ChangeEvent | null>(null);
+  const [userRevision, setUserRevision] = useState(0);
+  const notifyRecord = useCallback((ev: ChangeEvent) => {
+    if (openRecord.current != null && (ev.id === 0 || ev.id === openRecord.current)) setRecordChange(ev);
+  }, []);
   const [batchRevision, setBatchRevision] = useState(0);
   const [outlookRevision, setOutlookRevision] = useState(0);
   const reloadAfterBatch = useCallback(() => {
     setRev((r) => ({ ...r, records: r.records + 1 }));
-    setLastEvent({ kind: "record", action: "sub2api_batch", id: 0, by: "" });
-  }, []);
+    notifyRecord({ kind: "record", action: "sub2api_batch", id: 0 });
+  }, [notifyRecord]);
   const listReq = useRef(0);
   const loadedTarget = useRef(PAGE);
 
@@ -450,7 +458,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
         else toast("MOFA 调度状态未知，未切换。请检查账号授权和启用状态。", 5500);
       }
       setItems((current) => current.map((item) => item.id === saved.id && item.version <= saved.version ? saved : item));
-      setLastEvent({ kind: "record", action: "update", id: record.id, by: me.username });
+      notifyRecord({ kind: "record", action: "update", id: record.id, by: me.username });
     } catch (e) {
       toast(errMsg(e), 5500);
     } finally {
@@ -543,7 +551,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     setRefreshing(new Set(refreshingIDs.current));
     const reload = () => {
       setRev((r) => ({ ...r, records: r.records + 1 }));
-      setLastEvent({ kind: "record", action: "sub2api_sync", id: record.id, by: me.username });
+      notifyRecord({ kind: "record", action: "sub2api_sync", id: record.id, by: me.username });
     };
     try {
       const { updated, unavailable, unbound } = await api.refreshRecordInfo(record.id, record.version, Boolean(record.deleted_at));
@@ -616,7 +624,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       if (assigned > 0) {
         setOutlookRevision((n) => n + 1);
         setRev((r) => ({ ...r, records: r.records + 1 }));
-        setLastEvent({ kind: "record", action: "outlook_mailbox", id: 0, by: me.username });
+        notifyRecord({ kind: "record", action: "outlook_mailbox", id: 0, by: me.username });
       }
       const messages = [`本次领用 ${assigned} 个 OL 邮箱`];
       if (already_used) messages.push(`跳过 ${already_used} 条已领用记录`);
@@ -677,7 +685,8 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       setOutlookRevision((n) => n + 1);
       if (ev.kind === "outlook_mailbox") return;
     }
-    setLastEvent(ev);
+    if (ev.kind === "record") notifyRecord(ev);
+    if (ev.kind === "user" && (ev.id === 0 || ev.id === me.id)) setUserRevision((n) => n + 1);
     if (ev.kind === "record" && ev.action === "api_test") return;
     if (ev.kind === "record" && (ev.action === "delete" || ev.action === "restore")) unpickRecord(ev.id);
     setRev((r) => {
@@ -685,11 +694,14 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       const key = (ev.kind === "business" ? "business" : ev.kind + "s") as keyof typeof r;
       return key in r ? { ...r, [key]: r[key] + 1 } : r;
     });
-  }), []);
+  }), [me.id, notifyRecord]);
 
   useEffect(() => {
-    if (lastEvent?.kind === "user" && lastEvent.id === me.id) api.session().then((s) => props.setMe(s.user)).catch(() => {});
-  }, [lastEvent]);
+    if (!userRevision) return;
+    let active = true;
+    api.session().then((s) => { if (active) props.setMe(s.user); }).catch(() => {});
+    return () => { active = false; };
+  }, [userRevision]);
 
   const go = async (v: View, group?: GroupSel) => {
     const request = ++openRequest.current;
@@ -1065,7 +1077,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                 partners={partners}
                 defaultGroup={defaultGroup}
                 deletedByDefault={showDeleted}
-                lastEvent={lastEvent}
+                lastEvent={recordChange}
                 onClose={() => setOpen(undefined)}
                 onTrashChange={(id) => {
                   unpickRecord(id);

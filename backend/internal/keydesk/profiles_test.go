@@ -14,6 +14,9 @@ import (
 
 func requireDesktopProfileDenied(t *testing.T, c *Client, uid string) {
 	t.Helper()
+	if s, err := c.Control("localLoginStatus", `{"id":"1"}`); err == nil || s != "" {
+		t.Fatal("unavailable vault disclosed local login status")
+	}
 	if batch, err := c.BeginOpenBatch(); batch != "" || !errors.Is(err, errSession) {
 		t.Fatal("unavailable vault accepted a batch")
 	}
@@ -26,6 +29,56 @@ func requireDesktopProfileDenied(t *testing.T, c *Client, uid string) {
 	if err := c.Bind(1, uid, "unauthorized-profile"); !errors.Is(err, errSession) {
 		t.Fatal("unavailable vault accepted a binding", err)
 	}
+}
+
+func TestLocalLoginStatusIsBoundReadOnlyAndDoesNotExtendSession(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("AppData", dir)
+	t.Setenv("HOME", dir)
+	f := testRecovery(t)
+	f.exec("DELETE FROM desk_kv WHERE key='recovery'")
+	c := &Client{ctx: context.Background(), v: f.vault, site: "https://site.example.invalid", installation: dir}
+	c.status.State = "offline"
+	read := func(want string) {
+		t.Helper()
+		s, err := c.Control("localLoginStatus", `{"id":"1"}`)
+		if err != nil || s != want || !c.lastUse.IsZero() {
+			t.Fatal("unexpected local status, extra fields, or idle timer changed", err)
+		}
+	}
+	local := keypouch.LocalGPTCredential{
+		Email: "one@example.invalid", Site: c.site, RecordID: 1,
+		Password: "private fixture", RawInfo: "private fixture", LoginSecretsPending: true,
+	}
+	save := func() {
+		t.Helper()
+		if err := keypouch.SaveLocalGPTCredential(dir, "linked", local); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save()
+	f.exec("UPDATE record SET username=? WHERE id=1", local.Email)
+	read("{}")
+	f.exec("INSERT INTO desk_links SELECT 1,uid,'linked' FROM desktop_head WHERE kind='record' AND id='1'")
+	read(`{"hasPassword":true,"hasTOTP":false}`)
+	local.TOTPSecret = "fixture"
+	save()
+	read(`{"hasPassword":true,"hasTOTP":true}`)
+	c.site = "https://other.example.invalid"
+	read("{}")
+	c.site = local.Site
+	f.exec("UPDATE record SET username='other@example.invalid' WHERE id=1")
+	read("{}")
+	f.exec("UPDATE record SET username=? WHERE id=1", local.Email)
+	local.LoginSecretsPending = false
+	save()
+	read("{}")
+	local.LoginSecretsPending = true
+	save()
+	f.exec("UPDATE desk_links SET uid=? WHERE id=1", newID())
+	read("{}")
+	f.check("NOT EXISTS(SELECT 1 FROM desk_pending)")
 }
 
 func TestDesktopProfileMappingAndAtomicBinding(t *testing.T) {

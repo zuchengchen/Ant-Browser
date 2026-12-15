@@ -477,6 +477,24 @@ async function ensureSecurityPage(tabId, record, say, ready) {
   throw new Error('未能打开 ChatGPT 安全设置。')
 }
 
+// Opening a protocol URL is not a receipt. The desktop cache and the KeyPouch
+// record can also differ while a write is pending. Keep recovery sessions intact.
+function requireConfirmedSave(reply, field) {
+  const stopped = '已停止，未退出其他会话或撤销应用授权。请保留当前登录。'
+  if (reply?.ok !== true || reply.secretsError) {
+    throw new Error(`Ant 未确认${field}是否已保存。${stopped}`)
+  }
+  if (reply.pending === true) {
+    const conflict = reply.error === 'KeyPouch 返回 HTTP 409' ? '网站拒绝写入（HTTP 409），请核对记录和实例的关联。' : ''
+    throw new Error(`${field}已写入 Ant 实例缓存，KeyPouch 记录仍待同步。${conflict}${stopped}`)
+  }
+  const written = reply.updated === true && !reply.skipped
+  const current = reply.skipped === 'current' && !reply.updated
+  if (reply.error || reply.pending || !(written || current)) {
+    throw new Error(`KeyPouch 未确认${field}已写入记录。${stopped}`)
+  }
+}
+
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
   let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
@@ -530,13 +548,11 @@ async function addPassword(tabId, password, record, say) {
     const passwordApplied = await notifyAntEmailSetupApplied({
       email: record.email, site: record.site, recordId: record.recordId, password,
     })
-    if (!passwordApplied?.ok) throw new Error('未能把密码交给本机 Ant。')
-    if (passwordApplied.error || passwordApplied.pending) {
-      say('password', '密码已保存在本机，连接上 KeyPouch 后会自动同步。')
-    } else {
-      say('password', '密码已保存到本机，并已同步到 KeyPouch。')
-    }
+    requireConfirmedSave(passwordApplied, '密码')
+    say('password', 'KeyPouch 已确认密码记录。')
     await sleep(1500)
+  } else {
+    throw new Error('未确认密码已提交，已停止。请保留当前登录并核对账号安全设置。')
   }
   opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
   if (!opened.state.hasPassword && !opened.state.canChangePassword) {
@@ -726,35 +742,18 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
   const generatedPassword = generatePassword()
   const added = await addPassword(tabId, generatedPassword, record, say)
   tabId = added.tabId
-  if (added.password) {
-    say('password', '正在把密码保存到本机并同步 KeyPouch。')
-    const passwordApplied = await notifyAntEmailSetupApplied({
-      email: record.email, site: record.site, recordId: record.recordId, password: added.password,
-    })
-    if (!passwordApplied?.ok) throw new Error('未能把密码交给本机 Ant。')
-    if (passwordApplied.error || passwordApplied.pending) {
-      say('password', '密码已保存在本机，连接上 KeyPouch 后会自动同步。')
-    } else {
-      say('password', '密码已保存到本机，并已同步到 KeyPouch。')
-    }
-  }
   const totpSecret = await addAuthenticator(tabId, record, say)
-  let applied = { ok: true, skipped: 'current' }
   if (totpSecret) {
     say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
-    applied = await notifyAntEmailSetupApplied({
+    const applied = await notifyAntEmailSetupApplied({
       email: record.email, site: record.site, recordId: record.recordId,
       password: added.password, totpSecret,
     })
-    if (!applied?.ok) throw new Error('未能把 2FA 交给本机 Ant。')
+    requireConfirmedSave(applied, added.password ? '密码和 2FA' : '2FA')
+  } else if (!added.password) {
+    say('sync', '本次没有新的写入结果。')
+    throw new Error('本次没有新的保存回执，无法确认记录内容。已保留其他会话和应用授权。')
   }
-  tabId = await logoutOtherSessionsAndApps(tabId, record, say)
-  if (!added.password && !totpSecret) {
-    say('done', '已经登录，密码和 2FA 都已就绪。其他会话已退出，Sign in with ChatGPT 已清空。')
-  } else if (applied.error || applied.pending || applied.secretsError) {
-    say('done', '凭据已保存在本机。其他会话已退出，Sign in with ChatGPT 已清空。')
-  } else {
-    say('done', '已完成设密和 2FA。其他会话已退出，Sign in with ChatGPT 已清空。')
-  }
-  return { password: added.password, totpSecret, applied }
+  await logoutOtherSessionsAndApps(tabId, record, say)
+  say('done', 'KeyPouch 已确认本次写入。其他会话已退出，Sign in with ChatGPT 已清空。')
 }

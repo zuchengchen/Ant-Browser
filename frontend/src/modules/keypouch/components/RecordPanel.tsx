@@ -1,5 +1,6 @@
 /** @jsxImportSource preact */
 import { openSyncCenter } from "../navigation";
+import { desktop, listen } from "../desktop";
 import { AntBrowser } from "./AntBrowser";
 import { GPTPluginAccess, isPluginEmail } from "./GPTPluginGrants";
 import type { ComponentChildren } from "preact";
@@ -140,6 +141,29 @@ const ACTIONS: Record<string, string> = { create: "新建", update: "修改", de
 
 function duplicateEmailMessage(groups: DuplicateEmailGroup[]): string {
   return `此邮箱已存在：${groups.map(({ name, count, deleted }) => `${deleted ? "" : "分组"}「${name}」${count} 条`).join("、")}。`;
+}
+
+// Keep this read-only indicator separate from the record and editor state.
+function LocalLoginNotice({ id }: { id: number }) {
+  const [fields, setFields] = useState("");
+  useEffect(() => {
+    let revision = 0;
+    const refresh = async () => {
+      const request = ++revision;
+      let pending = "";
+      try {
+        const status = JSON.parse(await desktop().KeyDesktopControl("localLoginStatus", JSON.stringify({ id: String(id) })));
+        pending = [status?.hasPassword === true && "密码", status?.hasTOTP === true && " 2FA"].filter(Boolean).join("和");
+      } catch { /* No pending state can be inferred from a failed read. */ }
+      if (request === revision) setFields(pending);
+    };
+    const off = listen("key:local-login-changed", refresh);
+    void refresh();
+    return () => { revision++; off?.(); };
+  }, [id]);
+  return fields ? <div role="status" class="notice" data-testid="local-login-pending">
+    本机实例已保存{fields}，KeyPouch 记录仍待同步。请保留当前登录。
+  </div> : null;
 }
 
 export function RecordPanel(props: {
@@ -485,37 +509,29 @@ export function RecordPanel(props: {
     };
   }, []);
 
-  // Changes from another tab using the same account also need to be synchronized.
+  // The initial read covers events from before this panel opened. Keep changes
+  // received during a save or draft restore pending until that operation ends.
+  const handledEvent = useRef(props.lastEvent);
   useEffect(() => {
     const ev = props.lastEvent;
-    if (!ev || ev.kind !== "record" || props.id === null) return;
-    if (ev.id === props.id && ev.action === "login_result") {
-      void load(props.id);
-      return;
-    }
-    if (busyRef.current && !testingAPI) return;
-    const batch = ev.action === "sub2api_batch" || ev.id === 0;
-    if (!batch && ev.id !== props.id) return;
-    if (ev.action === "api_test") {
-      void load(props.id);
-      return;
-    }
-    if (mode === "edit") {
-      if (batch) {
-        void api.record(props.id).then((latest) => {
-          if (mounted.current && editBaseRef.current && latest.version !== editBaseRef.current.version) {
-            setNotice("此记录在批量更新期间已有修改，保存时会提示冲突");
-          }
-        }).catch((e) => { if (mounted.current) setError(errMsg(e)); });
-        return;
+    const id = props.id;
+    if (!ev || ev === handledEvent.current || id === null || (ev.id !== 0 && ev.id !== id)) return;
+    if (busyRef.current && !testingAPI && ev.action !== "login_result") return;
+    handledEvent.current = ev;
+    // Refresh the saved snapshot only. The form and its original version
+    // remain the user's draft, including when a batch changed other rows.
+    const pending = load(id);
+    const read = latestRead.current;
+    void pending.then((latest) => {
+      if (!latest || !mounted.current || read !== latestRead.current) return;
+      if (draftActive.current && editBaseRef.current && latest.version !== editBaseRef.current.version) {
+        const change = ev.by ? `${ev.by} 刚刚修改了此记录` : "此记录已有修改";
+        setNotice(`${change}，保存时会提示冲突`);
+      } else if (mode === "history" && ev.action !== "api_test" && ev.action !== "login_result") {
+        api.history(id).then(setHistory).catch((e) => setError(errMsg(e)));
       }
-      setNotice(`${ev.by} 刚刚修改了此记录，保存时会提示冲突`);
-    } else {
-      load(props.id).then(() => {
-        if (mode === "history") api.history(props.id!).then(setHistory).catch((e) => setError(errMsg(e)));
-      });
-    }
-  }, [props.lastEvent]);
+    });
+  }, [props.lastEvent, busy]);
 
   const startEdit = () => {
     if (!rec) return;
@@ -1164,6 +1180,9 @@ export function RecordPanel(props: {
         <div class="record-body" data-testid="record-view">
           {rec.deleted_at && <div class="notice" data-testid="deleted-info">{fmtTime(rec.deleted_at)} 移入「已删除」，原分组为「{groupName(rec.group_id)}」。</div>}
           <RecordSection title="账号信息">
+            {props.antUserId && !rec.deleted_at && rec.id === props.id && (
+              <LocalLoginNotice key={`${props.antUserId}:${rec.id}`} id={rec.id} />
+            )}
             <div class="field-row">
               <dl class="kv">
                 <dt>分组</dt>

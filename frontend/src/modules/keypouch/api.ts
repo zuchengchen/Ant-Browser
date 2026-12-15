@@ -187,7 +187,7 @@ export interface ChangeEvent {
   kind: "record" | "group" | "field" | "user" | "business" | "record_info_batch" | "outlook_mailbox";
   action: string;
   id: number;
-  by: string;
+  by?: string;
 }
 
 export interface RecordInfoProgress {

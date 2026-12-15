@@ -10,15 +10,177 @@ import ts from 'typescript'
 
 // Load the actual modules without starting Wails or opening a user vault.
 function load(name, imports = {}, window, document) {
-  const file = new URL('../src/modules/keypouch/' + name + '.ts', import.meta.url)
+  const file = new URL('../src/modules/keypouch/' + (name.endsWith('.tsx') ? name : name + '.ts'), import.meta.url)
   const source = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020 },
+    fileName: file.pathname,
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2020, jsx: ts.JsxEmit.ReactJSX },
   }).outputText
   const exports = {}
-  compileFunction(source, ['exports', 'require', 'window', 'document'], { filename: file.pathname })(
-    exports, key => imports[key], window, document)
+  const expose = name === 'main.tsx' ? '\nexports.Shell = Shell'
+    : name === 'components/RecordPanel.tsx' ? '\nexports.LocalLoginNotice = LocalLoginNotice' : ''
+  compileFunction(source + expose, ['exports', 'require', 'window', 'document', 'sessionStorage'], { filename: file.pathname })(
+    exports, key => imports[key] ?? {}, window, document, window?.sessionStorage)
   return exports
 }
+
+// The probes render no nodes. Preact still checks the root's document.
+function probeRoot(t) {
+  const previous = globalThis.document
+  globalThis.document = {}
+  const root = { childNodes: [], ownerDocument: globalThis.document }
+  t.after(() => {
+    act(() => render(null, root))
+    if (previous === undefined) delete globalThis.document
+    else globalThis.document = previous
+  })
+  return root
+}
+
+test('batched desktop events refresh the open record and current user without replacing a draft', async t => {
+  const root = probeRoot(t)
+  const window = { clearTimeout, sessionStorage: { getItem: () => '7', removeItem() {} } }
+  const me = { id: 12, username: 'reader' }
+  let record = { id: 7, username: 'before', prefix: '', fields: {}, version: 1 }
+  let receive, panel, currentUser, reads = 0
+  let pendingFor
+  const api = {
+    groups: async () => [], users: async () => [], drafts: async () => [], business: async () => ({ partners: [], roles: [] }),
+    records: async () => ({ total: 0, items: [] }), recordsProfit: async () => null,
+    session: async () => ({ user: { ...me, username: 'updated' } }),
+    record: async id => { assert.equal(id, record.id); reads++; return record },
+  }
+  // Exercise the real Shell and RecordPanel hooks, collecting only visible controls.
+  const controls = new Map()
+  const jsx = (type, props) => {
+    if (type === RecordPanel) panel = props
+    if (type?.name === 'LocalLoginNotice') pendingFor = props.id
+    if (props['data-testid']) controls.set(props['data-testid'], props)
+  }
+  const common = { 'preact/hooks': hooks, 'preact/jsx-runtime': { jsx, jsxs: jsx } }
+  const biz = load('biz')
+  const bridge = { api, fmtTime: () => '', LOGIN_STATUSES: [] }
+  const { RecordPanel } = load('components/RecordPanel.tsx', {
+    ...common, '../api': bridge, '../biz': biz, './ui': { renderUsername: biz.displayUsername },
+    './GPTPluginGrants': { isPluginEmail: () => false },
+    '../recordForm': load('recordForm', { './biz': biz }),
+    '../drafts': { DraftBackup: class { update() {} dispose() {} } },
+  }, window)
+  const { Shell } = load('main.tsx', {
+    ...common, './api': bridge, './biz': biz, './components/RecordPanel': { RecordPanel },
+    './desktop': { siteKey: key => key, listen: (name, handler) => { assert.equal(name, 'key:change'); receive = handler } },
+    './leave': { setKeyLeaveGuard() {} },
+    './antRuntime': { useOpenAntRecords: () => new Set() },
+    './reminders': { localReminderDay: () => 0, useKeyFieldsAndReminders: () => ({ fields: [], fieldsLoaded: true, reminders: [] }) },
+  }, window)
+  function Probe({ antEnabled = true }) {
+    controls.clear()
+    pendingFor = undefined
+    Shell({ me, antEnabled, setMe: user => { currentUser = user } })
+    RecordPanel(panel)
+    return null
+  }
+  const send = (kind, id) => receive({ kind, id, action: id ? 'update' : 'sync' })
+  act(() => render(h(Probe), root))
+  await act(settle)
+  assert.equal(controls.get('panel-title').children, 'before')
+  assert.equal(pendingFor, 7)
+  act(() => render(h(Probe, { antEnabled: false }), root))
+  assert.equal(pendingFor, undefined)
+  act(() => render(h(Probe), root))
+  record = { ...record, username: 'after', version: 2 }
+  act(() => { send('record', 7); send('user', 12); send('record', 8); send('field', 0) })
+  await act(settle)
+  assert.equal(controls.get('panel-title').children, 'after')
+  assert.equal(currentUser.username, 'updated')
+  assert.equal(reads, 2)
+
+  act(() => controls.get('edit-record').onClick())
+  assert.equal(pendingFor, undefined)
+  act(() => controls.get('input-prefix').onInput({ currentTarget: { value: 'draft' } }))
+  act(() => { send('record', 8); send('group', 0) })
+  await act(settle)
+  assert.equal(reads, 2)
+  act(() => { send('record', 0); send('record', 8) })
+  await act(settle)
+  assert.equal(reads, 3)
+  assert.ok(!controls.has('panel-notice'))
+  record = { ...record, prefix: 'saved', version: 3 }
+  act(() => { send('record', 7); send('record', 8); send('user', 13) })
+  await act(settle)
+  assert.equal(controls.get('input-prefix').value, 'draft')
+  assert.equal(controls.get('panel-notice').children, '此记录已有修改，保存时会提示冲突')
+})
+
+test('local sync notice accepts only presence flags and ignores late replies across refreshes and records', async t => {
+  const root = probeRoot(t)
+  const requests = [], listeners = new Set()
+  const bridge = {
+    desktop: () => ({
+      KeyDesktopControl: (action, payload) => new Promise((resolve, reject) => requests.push({ action, payload, resolve, reject })),
+    }),
+    listen(name, receiver) {
+      assert.equal(name, 'key:local-login-changed')
+      listeners.add(receiver)
+      return () => listeners.delete(receiver)
+    },
+  }
+  const jsx = (_, props) => props.children.join('')
+  const { LocalLoginNotice } = load('components/RecordPanel.tsx', {
+    'preact/hooks': hooks, 'preact/jsx-runtime': { jsx, jsxs: jsx }, '../desktop': bridge,
+  })
+  let message
+  function Probe({ id }) {
+    message = LocalLoginNotice({ id })
+    return null
+  }
+  const show = id => act(() => render(h(Probe, { key: id, id }), root))
+  const refresh = () => { for (const notify of listeners) void notify() }
+  const reply = async value => {
+    requests.at(-1).resolve(JSON.stringify(value))
+    await act(settle)
+  }
+  show(7)
+  assert.equal(requests[0].action, 'localLoginStatus')
+  assert.deepEqual(JSON.parse(requests[0].payload), { id: '7' })
+  await reply({ hasPassword: true, hasTOTP: false })
+  assert.equal(message, '本机实例已保存密码，KeyPouch 记录仍待同步。请保留当前登录。')
+  refresh()
+  const late = requests.at(-1)
+  refresh()
+  await reply({ hasPassword: false, hasTOTP: true })
+  late.resolve('{}')
+  await act(settle)
+  assert.equal(message, '本机实例已保存 2FA，KeyPouch 记录仍待同步。请保留当前登录。')
+  refresh()
+  await reply({ hasPassword: true, hasTOTP: true })
+  assert.match(message, /密码和 2FA/)
+  refresh()
+  await reply({})
+  assert.equal(message, null)
+  refresh()
+  await reply({ hasPassword: true })
+  refresh()
+  const oldRecord = requests.at(-1)
+  show(8)
+  assert.equal(listeners.size, 1)
+  assert.equal(message, null)
+  assert.deepEqual(JSON.parse(requests.at(-1).payload), { id: '8' })
+  await reply({})
+  oldRecord.resolve('{"hasPassword":true}')
+  await act(settle)
+  assert.equal(message, null)
+  refresh()
+  await reply({ hasPassword: 'true', hasTOTP: 1 })
+  assert.equal(message, null)
+  refresh()
+  await reply({ hasTOTP: true })
+  refresh()
+  requests.at(-1).reject(new Error('unavailable'))
+  await act(settle)
+  assert.equal(message, null)
+  act(() => render(null, root))
+  assert.equal(listeners.size, 0)
+})
 
 function watch() {
   const requests = [], updates = [], timers = new Map()
@@ -173,15 +335,7 @@ test('joint sync queries reminders once with current fields, failed reads retry 
   const { useKeyFieldsAndReminders } = load('reminders', {
     './api': { api, errMsg: e => e.message }, './biz': load('biz'), 'preact/hooks': hooks,
   }, window)
-  // The component renders no nodes. Preact still checks the root's document.
-  const previous = globalThis.document
-  globalThis.document = {}
-  const root = { childNodes: [], ownerDocument: globalThis.document }
-  t.after(() => {
-    act(() => render(null, root))
-    if (previous === undefined) delete globalThis.document
-    else globalThis.document = previous
-  })
+  const root = probeRoot(t)
   let snapshot
   function Probe(rev) {
     snapshot = useKeyFieldsAndReminders(rev, new Date(2026, 11, 30).getTime(), 200)

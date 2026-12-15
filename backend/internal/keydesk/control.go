@@ -59,6 +59,10 @@ func (c *Client) Control(action, payload string) (string, error) {
 			return "", errors.New("请等待首次同步完成")
 		}
 	}
+	// Passive reads from the record panel must not extend the vault's idle timer.
+	if action == "localLoginStatus" {
+		return c.localLoginStatus(p.ID)
+	}
 	if action != "queue" && action != "conflicts" {
 		c.lastUse = time.Now()
 		c.warning = false
