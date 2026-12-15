@@ -23,10 +23,13 @@ func (a *App) withChatGPTEmailSetupHandoffLocked(ctx context.Context, p *Browser
 		return nil
 	}
 	checkExtension := func(id string) (bool, error) {
-		if id != browser.ChatGPTEmailSetupExtensionID {
+		if !chromiumExtensionID.MatchString(id) {
 			return false, nil
 		}
-		return true, browser.VerifyChatGPTEmailSetupFiles(dir)
+		if err := browser.VerifyChatGPTEmailSetupFiles(dir); err != nil {
+			return false, err
+		}
+		return true, nil
 	}
 	profileDir := a.browserMgr.ResolveUserDataDir(p)
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)

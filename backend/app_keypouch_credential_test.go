@@ -146,6 +146,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 		launch, rejectLaunch, loadLater, busy, desktop bool
 	}{
 		{name: "credential delivery"},
+		{name: "credential delivery/load unpacked", loadLater: true},
 		{name: "scoped desktop receipt", desktop: true},
 		{name: "scoped desktop receipt/wrong profile", desktop: true, mismatch: "profile"},
 		{name: "scoped desktop receipt/wrong extension", desktop: true, mismatch: "extension"},

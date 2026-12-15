@@ -226,10 +226,11 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		if allowUnloaded {
 			return nil
 		}
-		if pagePath == gptRequestPage {
-			if id, err := loadUnpackedGPTExtension(browser, extensionDir); err == nil {
-				extID = id
-			}
+		// Login GPT, email setup, Outlook, and rebind all write through this
+		// handoff. Chrome 150 may omit --load-extension plugins from
+		// Extensions.getExtensions until they have been opened.
+		if id, err := loadUnpackedGPTExtension(browser, extensionDir); err == nil {
+			extID = id
 		}
 	}
 	if extID == "" {
