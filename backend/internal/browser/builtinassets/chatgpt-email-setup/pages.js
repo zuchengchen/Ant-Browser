@@ -253,11 +253,13 @@ export function pageCall(action, arg, readerURL) {
     },
     hotmailCode: () => {
       const source = document.body?.innerText || ''
-      const labeled = source.match(/LATEST OTP CODE[\s\S]{0,120}?(\d{6})|MÃ OTP MỚI NHẤT[\s\S]{0,120}?(\d{6})/i)
-      if (labeled) return labeled[1] || labeled[2]
+      const labeled = source.match(/(?:LATEST (?:OTP|VERIFICATION) CODE|MÃ OTP MỚI NHẤT|MÃ XÁC MINH MỚI NHẤT|最新(?:OTP\s*)?(?:验证码|驗證碼))[\s\S]{0,200}?(\d{6})/i)
+      if (labeled) return labeled[1]
       const el = document.getElementById('singleOtpCode')
       const digits = String(el?.textContent || el?.innerText || '').replace(/\D/g, '')
-      return digits.length === 6 ? digits : ''
+      if (digits.length === 6) return digits
+      const login = source.match(/(?:temporary ChatGPT (?:login |verification )?code|临时 ChatGPT 登录代码|登录代码)[\s\S]{0,80}?(\d{6})/i)
+      return login ? login[1] : ''
     },
     openSecurity: () => {
       if (/\/settings\/security\/?$/i.test(location.pathname) || /#settings\/Security/i.test(location.hash) || /[?&]action=enable/.test(location.search)) return 'ready'

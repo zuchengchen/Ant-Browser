@@ -17,7 +17,7 @@ export function extractVerificationCode(text) {
 
 export function extractHotmailOTP(text) {
   const source = String(text || '')
-  const labeled = source.match(/LATEST OTP CODE[\s\S]{0,80}?(\d{6})|MÃ OTP MỚI NHẤT[\s\S]{0,80}?(\d{6})/i)
-  if (labeled) return labeled[1] || labeled[2]
+  const labeled = source.match(/(?:LATEST (?:OTP|VERIFICATION) CODE|MÃ OTP MỚI NHẤT|MÃ XÁC MINH MỚI NHẤT|最新(?:OTP\s*)?(?:验证码|驗證碼))[\s\S]{0,200}?(\d{6})/i)
+  if (labeled) return labeled[1]
   return extractVerificationCode(source)
 }

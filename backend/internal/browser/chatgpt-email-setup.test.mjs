@@ -15,8 +15,8 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.47')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.47.js')
+  assert.equal(manifest.version, '1.0.48')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.48.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -119,6 +119,8 @@ test('hotmail OTP prefers the latest OTP strip then OpenAI copy', () => {
   assert.equal(extractHotmailOTP('LATEST OTP CODE\n------\n123456\nCopy Code'), '123456')
   assert.equal(extractHotmailOTP('MÃ OTP MỚI NHẤT\n------\n654321'), '654321')
   assert.equal(extractHotmailOTP('MÃ OTP MỚI NHẤT\nOpenAI / ChatGPT\n349645\nCopy Code\nYour temporary ChatGPT login code\n056455'), '349645')
+  assert.equal(extractHotmailOTP('MÃ XÁC MINH MỚI NHẤT\nOpenAI / ChatGPT • Inbox • 1p\n026268\nSao chép mã'), '026268')
+  assert.equal(extractHotmailOTP('LATEST VERIFICATION CODE\nOpenAI / ChatGPT\n418203\nCopy code'), '418203')
   assert.equal(extractVerificationCode('Your ChatGPT verification code is 111222'), '111222')
 })
 
