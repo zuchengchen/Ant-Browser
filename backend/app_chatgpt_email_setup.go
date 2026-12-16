@@ -154,6 +154,7 @@ func (a *App) lookupChatGPTEmailSetupRecord(ctx context.Context, email string) (
 	return launchcode.ChatGPTEmailSetupRecordReply{
 		Email: item.credential.Email, RawInfo: item.credential.RawInfo,
 		Site: item.credential.Site, RecordID: item.credential.RecordID, TOTPSecret: item.credential.TOTPSecret,
+		HasPassword: strings.TrimSpace(item.credential.Password) != "",
 	}, nil
 }
 

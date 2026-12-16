@@ -332,7 +332,8 @@ export function pageCall(action, arg, readerURL) {
       const box = dialogs().at(-1) || document
       const passwords = [...box.querySelectorAll('input[type="password"]')].filter(visible)
       if (passwords.length < 1 || !arg) return 'missing-form'
-      for (const input of passwords.slice(0, 2)) fillInput(input, arg, true)
+      const targets = passwords.length >= 3 ? passwords.slice(-2) : passwords.slice(0, 2)
+      for (const input of targets) fillInput(input, arg, true)
       const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Save|Confirm|Update|Submit|继续|保存|确认)$/i.test(labelOf(el).split('\n')[0].trim()))
       if (!confirm) return 'missing-form'
       await waitEnabled(confirm)

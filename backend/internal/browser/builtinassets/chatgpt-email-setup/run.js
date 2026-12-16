@@ -697,13 +697,41 @@ function requireConfirmedSave(reply, field) {
   }
 }
 
+async function localHasPassword(record) {
+  if (record?.hasPassword) return true
+  const fresh = await fetchLocalChatGPTEmailSetup(record?.email || '')
+  if (fresh?.hasPassword) {
+    if (record) record.hasPassword = true
+    return true
+  }
+  return false
+}
+
+async function passwordChangeBlocked(windowId, tabId) {
+  const tabs = await chrome.tabs.query({ windowId }).catch(() => [])
+  for (const tab of [{ id: tabId }, ...tabs]) {
+    if (!tab?.id) continue
+    const info = await chrome.tabs.get(tab.id).catch(() => ({}))
+    const href = info.url || ''
+    const title = info.title || ''
+    if (/auth\.openai\.com\/error/i.test(href) || /can.?t change your password yet|wait 24 hours/i.test(title)) return true
+    const text = await pageText(tab.id).catch(() => '')
+    if (/can.?t change your password yet|wait 24 hours|for your security/i.test(text)) return true
+  }
+  return false
+}
+
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
   let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
   tabId = opened.tabId
-  if (opened.state.hasPassword && !opened.state.canAddPassword) {
-    say('password', '账号已有密码，不修改。')
+  const known = await localHasPassword(record)
+  if (opened.state.hasPassword && !opened.state.canAddPassword && known) {
+    say('password', '账号已有密码，本机记录也有，不修改。')
     return { tabId, passwordSaved: false }
+  }
+  if (opened.state.hasPassword && !known) {
+    say('password', '账号已有密码，本机记录没有，正在改为新密码并保存。')
   }
   let current = tabId
   let passwordTab = current
@@ -715,6 +743,9 @@ async function addPassword(tabId, password, record, say) {
   const followDeadline = Date.now() + 25000
   while (Date.now() < followDeadline) {
     const windowId = (await chrome.tabs.get(current)).windowId
+    if (await passwordChangeBlocked(windowId, current)) {
+      throw new Error('OpenAI 限制 24 小时内再次修改密码。本机记录仍没有这份密码，请到期后再运行 GPT 邮箱登录。')
+    }
     if (await hasEmailVerification(windowId, current)) {
       say('password', '添加密码需要再次邮箱验证。')
       current = await completeEmailCode(windowId, current, record, say)
@@ -733,7 +764,7 @@ async function addPassword(tabId, password, record, say) {
       break
     }
     const state = await exec(current, 'securityState').catch(() => null)
-    if (state?.newPasswordForm || state?.hasPassword || state?.canChangePassword) {
+    if (state?.newPasswordForm) {
       passwordTab = current
       break
     }

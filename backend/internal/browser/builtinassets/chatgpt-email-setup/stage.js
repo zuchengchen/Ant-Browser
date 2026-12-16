@@ -56,12 +56,14 @@ export function normalizeSetupRecord(input = {}) {
   const rawInfo = typeof input.rawInfo === 'string' ? input.rawInfo : typeof input.raw_info === 'string' ? input.raw_info : ''
   if (!email || !mailboxLine(rawInfo, email)) return null
   const totpSecret = typeof input.totpSecret === 'string' ? input.totpSecret : typeof input.totp_secret === 'string' ? input.totp_secret : ''
+  const hasPassword = input.hasPassword === true || (typeof input.password === 'string' && input.password.trim() !== '')
   return {
     email,
     rawInfo,
     site: normalizeVaultSite(input.site),
     recordId: normalizeRecordID(input.recordId || input.record_id),
     totpSecret,
+    hasPassword,
   }
 }
 

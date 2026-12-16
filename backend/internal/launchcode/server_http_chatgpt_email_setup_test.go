@@ -103,14 +103,15 @@ func TestHandleChatGPTEmailSetupRecord(t *testing.T) {
 		t.Fatalf("status = %d body = %s", rec.Code, rec.Body.Bytes())
 	}
 	var got struct {
-		OK       bool   `json:"ok"`
-		Email    string `json:"email"`
-		RawInfo  string `json:"rawInfo"`
-		Site     string `json:"site"`
-		RecordID int64  `json:"recordId"`
+		OK          bool   `json:"ok"`
+		Email       string `json:"email"`
+		RawInfo     string `json:"rawInfo"`
+		Site        string `json:"site"`
+		RecordID    int64  `json:"recordId"`
+		HasPassword bool   `json:"hasPassword"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil || !got.OK || got.Email != "user@example.test" ||
-		got.RawInfo != "user@example.test|pass|token|client" || got.Site != "https://key.example.test" || got.RecordID != 41 {
+		got.RawInfo != "user@example.test|pass|token|client" || got.Site != "https://key.example.test" || got.RecordID != 41 || got.HasPassword {
 		t.Fatalf("reply = %+v err=%v", got, err)
 	}
 	req = httptest.NewRequest(http.MethodPost, "/api/chatgpt-email-setup/record", strings.NewReader(`{"email":"other@example.test"}`))

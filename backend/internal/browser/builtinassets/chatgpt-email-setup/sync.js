@@ -40,7 +40,7 @@ export async function fetchLocalChatGPTEmailSetup(email = '') {
       if (!result?.ok) continue
       const record = normalizeSetupRecord({
         email: result.email, rawInfo: result.rawInfo, site: result.site, recordId: result.recordId,
-        totpSecret: result.totpSecret,
+        totpSecret: result.totpSecret, hasPassword: result.hasPassword === true,
       })
       if (record) return record
     } catch { /* try the next local port */ }
