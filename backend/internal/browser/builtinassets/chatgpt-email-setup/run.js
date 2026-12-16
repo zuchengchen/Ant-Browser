@@ -1,7 +1,7 @@
 import { pageCall } from './pages.js'
 import { authenticatorCode, extractAuthenticatorSecret, generatePassword } from './totp.js'
 import { mailboxLine } from './stage.js'
-import { notifyAntEmailSetupApplied } from './sync.js'
+import { fetchLocalChatGPTEmailSetup, notifyAntEmailSetupApplied } from './sync.js'
 
 export const steps = [
   ['login', '打开 ChatGPT 并用邮箱登录'],
@@ -494,12 +494,22 @@ async function submitEmailCode(tabId, code, say) {
   }
 }
 
+async function resolveTotpSecret(record) {
+  const fromRecord = typeof record?.totpSecret === 'string' ? record.totpSecret.trim() : ''
+  if (fromRecord) return fromRecord
+  const fresh = await fetchLocalChatGPTEmailSetup(record?.email || '')
+  const fromLocal = typeof fresh?.totpSecret === 'string' ? fresh.totpSecret.trim() : ''
+  if (fromLocal && record) record.totpSecret = fromLocal
+  return fromLocal
+}
+
 async function submitLoginTotp(tabId, record, say) {
-  const secret = typeof record?.totpSecret === 'string' ? record.totpSecret : ''
+  const secret = await resolveTotpSecret(record)
   if (!secret) throw new Error('登录需要身份验证器，本机记录没有 2FA 种子。')
   say('login', '邮箱已通过，正在填写身份验证器动态码。')
-  const code = await authenticatorCode(secret)
-  const filled = await exec(tabId, 'submitTOTP', code)
+  const otp = await authenticatorCode(secret)
+  if (!otp?.value) throw new Error('本机 2FA 种子无法生成动态码。')
+  const filled = await exec(tabId, 'submitTOTP', otp.value)
   if (filled !== 'submitted') throw new Error('未能提交身份验证器动态码。')
 }
 
@@ -938,6 +948,7 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
     void stayOnPanel(windowId)
     return onStatus?.({ step, message })
   }
+  await resolveTotpSecret(record)
   say('login', '正在检查 ChatGPT 是否已经登录。')
   let tabId = await chatTab(windowId, sourceTabId)
   const alreadyIn = await exec(tabId, 'loggedInChatGPT').catch(() => false)

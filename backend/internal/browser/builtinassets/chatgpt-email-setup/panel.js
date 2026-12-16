@@ -139,7 +139,17 @@ async function begin(email, sourceTabId) {
   try {
     unsaved = await navigator.locks.request(setupKey, { ifAvailable: true }, async lock => {
       if (!lock) return
-      const record = await readChatGPTEmailSetup()
+      let record = await readChatGPTEmailSetup()
+      const fresh = await fetchLocalChatGPTEmailSetup(email)
+      if (fresh && sameEmailAddress(email, fresh.email)) {
+        record = {
+          ...record,
+          ...fresh,
+          totpSecret: fresh.totpSecret || record?.totpSecret || '',
+          rawInfo: fresh.rawInfo || record?.rawInfo || '',
+        }
+        await stageChatGPTEmailSetup(record)
+      }
       if (record && sameEmailAddress(email, record.email)) return runInPanel(record, sourceTabId)
     })
   } finally {

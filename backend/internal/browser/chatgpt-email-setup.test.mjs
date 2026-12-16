@@ -15,8 +15,8 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.51')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.51.js')
+  assert.equal(manifest.version, '1.0.52')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.52.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -75,6 +75,9 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(runSource, /wakePage/)
   assert.match(runSource, /revealAuthTab/)
   assert.match(runSource, /waitVerificationOutcome/)
+  assert.match(runSource, /resolveTotpSecret/)
+  assert.match(runSource, /fetchLocalChatGPTEmailSetup/)
+  assert.match(runSource, /submitTOTP', otp\.value/)
   assert.match(runSource, /used\.add\(code\)\s*\n\s*return done/)
   assert.doesNotMatch(runSource, /value === 'rejected' \|\| value === 'oops' \|\| value === 'code'/)
   assert.match(runSource, /密码和 2FA 均已就绪，没有新的写入/)
@@ -178,7 +181,7 @@ test('plugin reads mailbox raw info from the local Ant API', async () => {
     return {
       json: async () => ({
         ok: true, email: 'user@example.test', rawInfo: 'user@example.test|pass|token|client',
-        site: 'https://key.example.test', recordId: 41,
+        site: 'https://key.example.test', recordId: 41, totpSecret: 'JBSWY3DPEHPK3PXP',
       }),
     }
   }
@@ -186,6 +189,7 @@ test('plugin reads mailbox raw info from the local Ant API', async () => {
     const record = await fetchLocalChatGPTEmailSetup()
     assert.equal(record.email, 'user@example.test')
     assert.equal(record.recordId, 41)
+    assert.equal(record.totpSecret, 'JBSWY3DPEHPK3PXP')
     assert.match(record.rawInfo, /\|token\|/)
   } finally {
     globalThis.fetch = previous

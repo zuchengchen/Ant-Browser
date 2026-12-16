@@ -357,7 +357,7 @@ export function pageCall(action, arg, readerURL) {
       const box = dialogs().at(-1) || document
       if (digits.length !== 6) return 'invalid-code'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
-      const input = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')
+      const input = [...box.querySelectorAll('input[autocomplete="one-time-code"], input[name="code"], input[inputmode="numeric"], input[type="text"], input[type="tel"]')].find(el => visible(el) || el.isConnected)
       if (slots.length >= 6) {
         for (let i = 0; i < 6; i++) fillInput(slots[i], digits[i])
       } else if (input) {
@@ -365,9 +365,10 @@ export function pageCall(action, arg, readerURL) {
       } else {
         return 'missing-form'
       }
+      await new Promise(resolve => setTimeout(resolve, 250))
       const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Confirm|Verify|Enable|Submit(?:\s+code)?|继续|确认|验证|启用|提交(?:验证码)?)$/i.test(labelOf(el).split('\n')[0].trim()))
       if (confirm) {
-        await waitEnabled(confirm)
+        await waitEnabled(confirm, 4000)
         submitControl((slots[0] || input)?.form || confirm.form, confirm)
         confirm.click()
       }
