@@ -452,6 +452,8 @@ test('the shared account reader verifies one visible email within official accou
     getComputedStyle: () => ({display: 'block', visibility: 'visible', opacity: '1'}),
   })
   assert.deepEqual(readAccountEmail(), {status: 'verified', email: 'synthetic@example.test'})
+  area.childNodes = [text('Email'), text('The email address linked to your account'), text('braylinaeryn605@hotmail.com')]
+  assert.deepEqual(readAccountEmail(), {status: 'verified', email: 'braylinaeryn605@hotmail.com'})
   area.childNodes.push(text('邮箱'), text('another@example.test'))
   assert.deepEqual(readAccountEmail(), {status: 'ambiguous'})
   location.href = 'https://example.test/settings/account'

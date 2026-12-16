@@ -14,6 +14,7 @@ export default function readAccountEmail() {
   const excluded = 'article,[data-message-author-role],[data-testid^="conversation-turn"],[contenteditable],textarea,[role="textbox"],form,input,select,button,a,[role="button"]'
   const hidden = '[hidden],[inert],[aria-hidden="true"]'
   const emailLabel = /^(?:Email(?: address)?|电子邮件|電子郵件|邮箱|電郵)$/i
+  const emailDescription = /^(?:The email address linked to your account|与你的账户关联的电子邮件地址|与您的帐户关联的电子邮件地址|與你的帳戶關聯的電子郵件地址)$/i
   const email = /^[^\s@<>\u0000-\u001f\u007f]+@[^\s@<>\u0000-\u001f\u007f]+\.[^\s@<>\u0000-\u001f\u007f]+$/
   const addresses = new Set()
   const visibleBranch = element => {
@@ -39,7 +40,15 @@ export default function readAccountEmail() {
       for (const raw of text.split('\n')) {
         const line = raw.trim()
         if (!line) continue
-        if (followingLabel) add(line)
+        if (followingLabel) {
+          if (email.test(line)) {
+            add(line)
+            followingLabel = false
+            continue
+          }
+          if (emailDescription.test(line) || emailLabel.test(line)) continue
+          followingLabel = false
+        }
         followingLabel = emailLabel.test(line)
       }
     }
