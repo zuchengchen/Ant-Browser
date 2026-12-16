@@ -97,6 +97,87 @@ async function exec(tabId, action, arg) {
   }
 }
 
+async function execMain(tabId, func, arg) {
+  const run = chrome.scripting.executeScript({
+    target: { tabId, frameIds: [0] }, world: 'MAIN', func,
+    args: arg === undefined ? [] : [arg],
+  })
+  let timer
+  try {
+    const [result] = await Promise.race([
+      run,
+      new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('script-timeout')), 15000) }),
+    ])
+    return result?.result
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+function installSignInAppCapture() {
+  if (window.__antSignInApps?.orig) return 'ready'
+  const orig = window.fetch.bind(window)
+  const box = { orig, headers: null }
+  window.__antSignInApps = box
+  window.fetch = function (input, init) {
+    try {
+      const url = typeof input === 'string' ? input : input && input.url || ''
+      if (String(url).includes('/backend-api/client_applications')) {
+        const h = init && init.headers
+        const read = name => {
+          if (!h) return ''
+          if (typeof Headers !== 'undefined' && h instanceof Headers) return h.get(name) || ''
+          if (typeof h.get === 'function') return h.get(name) || ''
+          const key = Object.keys(h).find(k => k.toLowerCase() === name.toLowerCase())
+          return key ? String(h[key]) : ''
+        }
+        const authorization = read('Authorization')
+        if (authorization) {
+          box.headers = {
+            Authorization: authorization,
+            'ChatGPT-Account-Id': read('ChatGPT-Account-Id'),
+            'OAI-Device-Id': read('OAI-Device-Id'),
+            'OAI-Client-Session': read('OAI-Client-Session'),
+            originator: read('originator') || 'web',
+            'x-openai-web-frontend': read('x-openai-web-frontend') || 'web',
+          }
+        }
+      }
+    } catch { /* ignore */ }
+    return orig(input, init)
+  }
+  return 'ready'
+}
+
+function capturedSignInAppAuth() {
+  return window.__antSignInApps?.headers ? 'ready' : ''
+}
+
+async function revokeCapturedSignInApps() {
+  const box = window.__antSignInApps
+  if (!box?.headers || !box.orig) return { remaining: -1, revoked: 0 }
+  const orig = box.orig
+  const headers = box.headers
+  const list = await orig('/backend-api/client_applications', { credentials: 'include', headers }).then(r => r.json())
+  const items = [...(list.third_party_items || []), ...(list.items || [])]
+  let revoked = 0
+  for (const item of items) {
+    if (!item?.id || !item.disconnect_target) continue
+    const res = await orig('/backend-api/client_applications/' + encodeURIComponent(item.id) + '/permissions/revoke', {
+      method: 'POST',
+      credentials: 'include',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ target: item.disconnect_target }),
+    })
+    if (res.ok || res.status === 404) revoked += 1
+  }
+  const after = await orig('/backend-api/client_applications', { credentials: 'include', headers }).then(r => r.json())
+  const remaining = [...(after.third_party_items || []), ...(after.items || [])].length
+  window.fetch = orig
+  window.__antSignInApps = null
+  return { remaining, revoked }
+}
+
 async function waitFor(tabId, action, arg, timeout, ok) {
   const deadline = Date.now() + timeout
   let last
@@ -642,6 +723,25 @@ async function pageText(tabId) {
   }
 }
 
+async function revokeSignInAppsViaApi(tabId) {
+  await execMain(tabId, installSignInAppCapture)
+  await exec(tabId, 'refreshSignInApps').catch(() => '')
+  await sleep(400)
+  await exec(tabId, 'refreshSignInApps', 'apps').catch(() => '')
+  const captured = await waitForMainAuth(tabId, 8000)
+  if (!captured) return { remaining: -1, revoked: 0 }
+  return await execMain(tabId, revokeCapturedSignInApps) || { remaining: -1, revoked: 0 }
+}
+
+async function waitForMainAuth(tabId, timeout) {
+  const deadline = Date.now() + timeout
+  while (Date.now() < deadline) {
+    if (await execMain(tabId, capturedSignInAppAuth).catch(() => '') === 'ready') return true
+    await sleep(200)
+  }
+  return false
+}
+
 async function clearSignInApps(tabId) {
   const progressTimeout = 15000
   let deadline = Date.now() + progressTimeout
@@ -669,7 +769,12 @@ async function clearSignInApps(tabId) {
     }
     await sleep(400)
   }
-  if (acted) {
+  if (remaining > 0) {
+    const api = await revokeSignInAppsViaApi(tabId)
+    if (api.remaining === 0) remaining = 0
+    else if (api.remaining > 0) remaining = api.remaining
+  }
+  if (acted || remaining === 0) {
     await updateTab(tabId, { url: securityURL })
     await waitLoaded(tabId)
     remaining = await waitFor(tabId, 'signInAppCount', undefined, progressTimeout, value => value === 0)

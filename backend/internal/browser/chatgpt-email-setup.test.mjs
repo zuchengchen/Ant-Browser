@@ -14,7 +14,7 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.43')
+  assert.equal(manifest.version, '1.0.44')
   assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
@@ -46,8 +46,12 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(runSource, /clickContinueWithEmail/)
   assert.match(runSource, /密码和 2FA 均已就绪，没有新的写入/)
   assert.match(runSource, /logoutOtherSessionsAndApps/)
+  assert.match(runSource, /permissions\/revoke/)
+  assert.match(runSource, /world: 'MAIN'/)
   const pagesSource = await readFile(new URL('pages.js', assets), 'utf8')
   assert.match(pagesSource, /Submit\(\?:\\s\+code\)\?/)
+  assert.match(pagesSource, /open-app/)
+  assert.match(pagesSource, /refreshSignInApps/)
   assert.match(toolbarSource, /closeRunnerTabs/)
   assert.equal(toolbarSource.includes('offscreen.createDocument'), false)
   assert.equal(/tabs\.create\([^)]*runner/.test(toolbarSource), false)

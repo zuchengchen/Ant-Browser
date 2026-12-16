@@ -58,7 +58,8 @@ export function pageCall(action, arg, readerURL) {
   const dialogs = () => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible)
   const settingsReady = () => /Account|Billing|Security and login|账号|账单|安全|Active sessions|活动会话|活跃会话/.test(document.querySelector('main')?.innerText || '')
   const signInAppsTitle = /^(?:Sign in with ChatGPT|使用 ChatGPT 登录|使用 ChatGPT 登入|使用 ChatGPT 登錄)$/i
-  const revokeAppControl = /^(?:Revoke(?: access)?|Remove access|Disconnect(?: app)?|撤销(?:访问|授权)?|移除访问|断开(?:连接)?|解除连接|撤銷(?:存取|授權)?|中斷連線)$/i
+  const revokeAppControl = /^(?:Revoke(?: access)?|Remove access|Disconnect(?: app)?|Disconnect|撤销(?:访问|授权)?|移除访问|断开(?:连接)?|解除连接|撤銷(?:存取|授權)?|中斷連線)$/i
+  const appRowHint = /an agent you connected|connected to ChatGPT|已连接|已授權|已授权/i
   const emptySignInApps = /^(?:No (?:connected |authorized )?apps(?: or (?:sites|websites))?(?: are connected| found| to display| yet)?[.!]?|You (?:haven['’]t signed in to|have not signed in to|don['’]t have|do not have) any (?:connected |authorized )?apps\b.*|(?:没有|目前没有|暂无)(?:任何)?(?:已连接|关联|已授权)?(?:的)?应用.*|(?:未连接|未授权|尚未授权)(?:任何)?应用.*)$/i
   const appTextLines = text => String(text || '').split('\n').map(line => line.trim()).filter(Boolean)
   const appCountFromLine = line => {
@@ -120,7 +121,18 @@ export function pageCall(action, arg, readerURL) {
       return click(confirm, 'confirm')
     }
     if (count === 0 || previousAction === 'revoke') return waiting
-    if (view) return click(revocationControl(view, revokeAppControl), 'revoke')
+    const root = view || document.querySelector('main') || document
+    const revoke = revocationControl(root, revokeAppControl)
+    if (revoke) return click(revoke, 'revoke')
+    if (previousAction === 'open-app') return waiting
+    const appRow = [...root.querySelectorAll('button,a,[role="button"]')].find(el => {
+      if (!visible(el) || el.disabled || el.getAttribute('aria-disabled') === 'true') return false
+      const lines = appTextLines(labelOf(el))
+      const first = lines[0] || ''
+      if (signInAppsTitle.test(first) || /^(?:Back|返回|All|全部|所有|Apps|应用|Sites|网站)$/i.test(first)) return false
+      return appRowHint.test(lines.join('\n')) || (view && view.contains(el) && lines.length > 1 && !/review .*apps|manage .*access/i.test(lines.join('\n')))
+    })
+    if (appRow) return click(appRow, 'open-app')
     if (previousAction === 'open') return waiting
     return click(entry, 'open')
   }
@@ -376,6 +388,24 @@ export function pageCall(action, arg, readerURL) {
     },
     signInAppCount: () => signInAppsState().count,
     updateSignInApps: () => updateSignInApps(arg),
+    refreshSignInApps: () => {
+      const appsTab = buttons().find(el => /^(?:Apps|应用)\n/i.test(labelOf(el)))
+      const allTab = buttons().find(el => /^(?:All|全部|所有)\n/i.test(labelOf(el)))
+      if (appsTab && allTab) {
+        if (arg === 'apps') {
+          allTab.click()
+          return 'all'
+        }
+        appsTab.click()
+        return 'apps'
+      }
+      const entry = buttons().find(el => appTextLines(labelOf(el)).some(line => signInAppsTitle.test(line)))
+      if (entry) {
+        entry.click()
+        return 'open'
+      }
+      return ''
+    },
   }
   if (!Object.hasOwn(actions, action)) throw new Error('unknown page action')
   return actions[action]()
