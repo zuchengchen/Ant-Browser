@@ -749,10 +749,13 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
       email: record.email, site: record.site, recordId: record.recordId, totpSecret,
     })
     requireConfirmedSave(applied, '2FA')
-  } else if (!added.passwordSaved) {
-    say('sync', '本次没有新的写入结果。')
-    throw new Error('本次没有新的保存回执，无法确认记录内容。已保留其他会话和应用授权。')
+  } else if (added.passwordSaved) {
+    say('sync', '密码已确认，账号已有 2FA。')
+  } else {
+    say('sync', '密码和 2FA 均已就绪，没有新的写入。')
   }
   await logoutOtherSessionsAndApps(tabId, record, say)
-  say('done', 'KeyPouch 已确认本次写入。其他会话已退出，Sign in with ChatGPT 已清空。')
+  say('done', totpSecret || added.passwordSaved
+    ? 'KeyPouch 已确认本次写入。其他会话已退出，Sign in with ChatGPT 已清空。'
+    : '密码和 2FA 已就绪。其他会话已退出，Sign in with ChatGPT 已清空。')
 }

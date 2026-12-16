@@ -44,6 +44,8 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(runSource, /withTabEditRetry/)
   assert.match(toolbarSource, /active: true/)
   assert.match(runSource, /clickContinueWithEmail/)
+  assert.match(runSource, /密码和 2FA 均已就绪，没有新的写入/)
+  assert.match(runSource, /logoutOtherSessionsAndApps/)
   const pagesSource = await readFile(new URL('pages.js', assets), 'utf8')
   assert.match(pagesSource, /Submit\(\?:\\s\+code\)\?/)
   assert.match(toolbarSource, /closeRunnerTabs/)
