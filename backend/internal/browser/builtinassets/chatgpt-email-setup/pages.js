@@ -192,9 +192,9 @@ export function pageCall(action, arg, readerURL) {
     verificationState: () => {
       const box = dialogs().at(-1) || document
       const text = box.innerText || ''
-      if (/oops|an error occurred/i.test(document.title || '') || /oops, an error occurred/i.test(text)) return 'rejected'
+      if (/oops|an error occurred/i.test(document.title || '') || /oops, an error occurred/i.test(text)) return 'oops'
       if (/couldn't send|could not send|未能发送|无法发送/i.test(text) && /resend|重新发送|重发/i.test(text)) return 'need-resend'
-      if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text) && !/couldn't send|could not send/i.test(text)) return 'rejected'
+      if (/invalid|incorrect|couldn't|could not|错误|无效/i.test(text) && /code|验证码/i.test(text) && !/couldn't send|could not send|oops/i.test(text)) return 'rejected'
       const slots = [...box.querySelectorAll('input')].filter(el => visible(el) && el.maxLength === 1)
       const code = box.querySelector('input[autocomplete="one-time-code"], input[name="code"], input[name="verification_code"], input[inputmode="numeric"]')
       if (slots.length >= 6 || code) return 'code'
@@ -203,6 +203,14 @@ export function pageCall(action, arg, readerURL) {
     clickForgotPassword: () => clickNamed(/forgot password|忘记密码|忘记口令/i),
     clickOneTimeCode: () => clickNamed(/one-time code|一次性验证码|一次性代码/i),
     clickResendEmail: () => clickNamed(/^(Resend email|Resend|重新发送|重发邮件)$/i),
+    wakePage: () => {
+      try {
+        Object.defineProperty(document, 'hidden', { configurable: true, get() { return false } })
+        Object.defineProperty(document, 'visibilityState', { configurable: true, get() { return 'visible' } })
+        document.dispatchEvent(new Event('visibilitychange'))
+      } catch { /* page may lock these */ }
+      return { hidden: document.hidden, vis: document.visibilityState, hasFocus: document.hasFocus() }
+    },
     submitVerificationCode: async () => {
       const digits = String(arg || '').replace(/\D/g, '')
       if (digits.length !== 6) return 'invalid-code'
@@ -214,17 +222,21 @@ export function pageCall(action, arg, readerURL) {
         input = [...root.querySelectorAll('input[name="code"], input[autocomplete="one-time-code"], input[inputmode="numeric"]')].find(el => visible(el) && el.placeholder !== 'Email address' && el.name !== 'email')
         if (slots.length >= 6 || input) break
       }
+      if (!slots.length && !input) {
+        input = [...document.querySelectorAll('input[name="code"], input[autocomplete="one-time-code"], input[inputmode="numeric"]')].find(el => el.placeholder !== 'Email address' && el.name !== 'email')
+      }
       if (slots.length >= 6) {
         for (let i = 0; i < 6; i++) fillInput(slots[i], digits[i])
       } else {
         if (!input) return 'missing-form'
-        fillInput(input, digits)
+        fillInput(input, digits, true)
         if (String(input.value || '').replace(/\D/g, '') !== digits) fillInput(input, digits, true)
       }
-      const confirm = [...document.querySelectorAll('button')].filter(visible).find(el => /^(Continue|Confirm|Verify|Submit(?:\s+code)?|继续|确认|验证|提交(?:验证码)?)$/i.test(labelOf(el).split('\n')[0].trim()))
+      const confirm = [...document.querySelectorAll('button')].filter(el => visible(el) || el.isConnected).find(el => /^(Continue|Confirm|Verify|Submit(?:\s+code)?|继续|确认|验证|提交(?:验证码)?)$/i.test(labelOf(el).split('\n')[0].trim()))
       const filled = (input && String(input.value || '').replace(/\D/g, '') === digits)
         || (slots.length >= 6 && slots.slice(0, 6).every((el, i) => el.value === digits[i]))
       if (!filled) return 'not-filled'
+      await new Promise(resolve => setTimeout(resolve, 250))
       if (!confirm) {
         const form = (slots[0] || input)?.form
         if (form && typeof form.requestSubmit === 'function') {

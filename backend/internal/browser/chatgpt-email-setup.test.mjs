@@ -15,8 +15,8 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.48')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.48.js')
+  assert.equal(manifest.version, '1.0.51')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.51.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -26,6 +26,23 @@ test('manifest hosts ChatGPT and the Hotmail reader', () => {
 test('setup steps cover login, hotmail OTP, password, 2FA and KeyPouch', () => {
   assert.deepEqual(steps.map(([id]) => id), ['login', 'verify', 'password', 'totp', 'sync', 'sessions', 'apps'])
   assert.equal(hotmailURL, 'https://hotmail-auth2.vercel.app/')
+})
+
+test('OpenAI verification fill and submit can run in the page world', async () => {
+  const runSource = await readFile(new URL('run.js', assets), 'utf8')
+  assert.match(runSource, /submitVerificationCode\|submitTOTP\|submitNewPassword/)
+  assert.match(runSource, /world: scriptWorld\(action\)/)
+})
+
+test('OpenAI oops page is retryable, not a rejected code', () => {
+  const location = { pathname: '/email-verification', origin: 'https://auth.openai.com' }
+  const document = {
+    title: 'Oops, an error occurred! - OpenAI',
+    body: { innerText: 'Oops, an error occurred!' },
+    querySelectorAll: () => [],
+    querySelector: () => null,
+  }
+  assert.equal(runInNewContext(`(${pageCall})('verificationState')`, { location, document }), 'oops')
 })
 
 test('login state treats MFA challenge as totp', () => {
@@ -54,11 +71,18 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(runSource, /withTabEditRetry/)
   assert.match(toolbarSource, /active: true/)
   assert.match(runSource, /clickContinueWithEmail/)
+  assert.match(runSource, /scriptWorld/)
+  assert.match(runSource, /wakePage/)
+  assert.match(runSource, /revealAuthTab/)
+  assert.match(runSource, /waitVerificationOutcome/)
+  assert.match(runSource, /used\.add\(code\)\s*\n\s*return done/)
+  assert.doesNotMatch(runSource, /value === 'rejected' \|\| value === 'oops' \|\| value === 'code'/)
   assert.match(runSource, /密码和 2FA 均已就绪，没有新的写入/)
   assert.match(runSource, /logoutOtherSessionsAndApps/)
   assert.match(runSource, /permissions\/revoke/)
   assert.match(runSource, /world: 'MAIN'/)
   const pagesSource = await readFile(new URL('pages.js', assets), 'utf8')
+  assert.match(pagesSource, /wakePage/)
   assert.match(pagesSource, /Submit\(\?:\\s\+code\)\?/)
   assert.match(pagesSource, /open-app/)
   assert.match(pagesSource, /refreshSignInApps/)

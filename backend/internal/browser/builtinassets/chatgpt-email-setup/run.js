@@ -82,17 +82,54 @@ async function showTabInPlace(tabId) {
   return tab
 }
 
+async function revealAuthTab(tabId) {
+  const held = holdProgressPanel
+  holdProgressPanel = false
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  if (tab?.windowId >= 0) {
+    const win = {}
+    win.focused = true
+    await chrome.windows.update(tab.windowId, win).catch(() => {})
+  }
+  if (tab?.id) await withTabEditRetry(() => chrome.tabs.update(tab.id, { active: true, autoDiscardable: false })).catch(() => {})
+  await sleep(400)
+  return async () => {
+    holdProgressPanel = held
+    if (held) await stayOnPanel(tab?.windowId)
+  }
+}
+
+async function waitVerificationOutcome(tabId, timeout = 12000) {
+  const deadline = Date.now() + timeout
+  let last = ''
+  while (Date.now() < deadline) {
+    const tab = await chrome.tabs.get(tabId).catch(() => null)
+    const url = tab?.url || ''
+    if (!/email-verification/i.test(url)) return { state: 'left', url }
+    last = await exec(tabId, 'verificationState').catch(() => '')
+    if (last === 'rejected' || last === 'oops' || last === 'need-resend') return { state: last, url }
+    await sleep(400)
+  }
+  const tab = await chrome.tabs.get(tabId).catch(() => null)
+  return { state: last || 'code', url: tab?.url || '' }
+}
+
 async function createBackgroundTab(windowId, url, _activate = false) {
   const created = await withTabEditRetry(() => chrome.tabs.create({ windowId, url, active: false }))
   await stayOnPanel(windowId)
   return created.id
 }
 
+function scriptWorld(action) {
+  if (/^(wakePage|submitVerificationCode|submitTOTP|submitNewPassword|clickContinue|fillEmail)$/.test(action)) return 'MAIN'
+  return 'ISOLATED'
+}
+
 async function exec(tabId, action, arg) {
   const args = action.startsWith('hotmail') ? [action, arg ?? null, hotmailURL]
     : arg === undefined ? [action] : [action, arg]
   const run = chrome.scripting.executeScript({
-    target: { tabId, frameIds: [0] }, world: 'ISOLATED', func: pageCall,
+    target: { tabId, frameIds: [0] }, world: scriptWorld(action), func: pageCall,
     args,
   })
   let timer
@@ -404,21 +441,57 @@ async function verificationTab(windowId, preferredId) {
 async function submitEmailCode(tabId, code, say) {
   say('verify', '已取得验证码，正在提交。')
   const id = await verificationTab((await chrome.tabs.get(tabId)).windowId, tabId)
-  await showTabInPlace(id)
-  await waitLoaded(id)
-  const ready = await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected' || value === 'need-resend')
-  if (ready === 'need-resend') {
-    await exec(id, 'clickResendEmail')
-    say('verify', '验证码未能发出，已点击重新发送。')
-    throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+  const restore = await revealAuthTab(id)
+  try {
+    await waitLoaded(id)
+    await exec(id, 'wakePage').catch(() => {})
+    let ready = await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected' || value === 'need-resend' || value === 'oops')
+    if (ready === 'oops') {
+      await exec(id, 'clickTryAgain').catch(() => {})
+      await waitLoaded(id)
+      await exec(id, 'wakePage').catch(() => {})
+      ready = await waitFor(id, 'verificationState', undefined, 12000, value => value === 'code' || value === 'rejected' || value === 'need-resend')
+    }
+    if (ready === 'need-resend') {
+      await exec(id, 'clickResendEmail')
+      say('verify', '验证码未能发出，已点击重新发送。')
+      throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    }
+    if (ready === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    let filled = await exec(id, 'submitVerificationCode', code)
+    if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    if (filled !== 'submitted' && filled !== 'not-filled') throw new Error('未能提交邮箱验证码。')
+    if (filled === 'not-filled') throw new Error('验证码未能填入验证框。')
+    let result = await waitVerificationOutcome(id, 12000)
+    if (result.state === 'code') {
+      say('verify', '验证页仍停留在输入框，正在再次提交。')
+      await exec(id, 'wakePage').catch(() => {})
+      filled = await exec(id, 'submitVerificationCode', code)
+      if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+      result = await waitVerificationOutcome(id, 12000)
+    }
+    if (result.state === 'oops') {
+      say('verify', 'OpenAI 页面报错，正在重试当前验证码。')
+      await exec(id, 'clickTryAgain').catch(() => {})
+      await waitLoaded(id)
+      await exec(id, 'wakePage').catch(() => {})
+      const againReady = await waitFor(id, 'verificationState', undefined, 12000, value => value === 'code' || value === 'rejected')
+      if (againReady === 'code') {
+        const again = await exec(id, 'submitVerificationCode', code)
+        if (again === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+        result = await waitVerificationOutcome(id, 12000)
+      } else {
+        result = { state: againReady }
+      }
+    }
+    if (result.state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    if (result.state === 'code' || result.state === 'need-resend') {
+      throw new Error('邮箱验证仍未完成，将重试当前或最新验证码。')
+    }
+    return id
+  } finally {
+    await restore()
   }
-  const filled = await exec(id, 'submitVerificationCode', code)
-  if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-  if (filled !== 'submitted' && filled !== 'not-filled') throw new Error('未能提交邮箱验证码。')
-  if (filled === 'not-filled') throw new Error('验证码未能填入验证框。')
-  const state = await waitFor(id, 'verificationState', undefined, 8000, value => value === 'rejected')
-  if (state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-  return id
 }
 
 async function submitLoginTotp(tabId, record, say) {
@@ -439,8 +512,8 @@ async function waitLoggedIn(windowId, tabId, record, say) {
     if (passwordForm?.id) return passwordForm.id
     for (const tab of tabs.filter(item => /email-verification/i.test(item.url || ''))) {
       const state = await exec(tab.id, 'verificationState').catch(() => '')
-      const crashed = await exec(tab.id, 'authError').catch(() => false)
-      if (state === 'rejected' || crashed) throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+      if (state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+      if (state === 'oops') await exec(tab.id, 'clickTryAgain').catch(() => {})
     }
     if (!totpTried) {
       const challenge = tabs.find(tab => /mfa-challenge/i.test(tab.url || ''))
@@ -468,7 +541,7 @@ async function waitLoggedIn(windowId, tabId, record, say) {
   }
   const leftover = await chrome.tabs.query({ windowId })
   if (leftover.some(tab => /email-verification/i.test(tab.url || ''))) {
-    throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    throw new Error('邮箱验证仍未完成，将重试当前或最新验证码。')
   }
   throw new Error('提交验证码后尚未确认 ChatGPT 已登录。')
 }
@@ -479,20 +552,24 @@ async function completeEmailCode(windowId, tabId, record, say, used = new Set())
       say('verify', '正在等待新的验证码邮件到达后再去接码。')
       await sleep(15000)
     } else {
-      say('verify', '验证码报错，5 秒后再刷新接码页读取新码。')
-      await sleep(5000)
+      say('verify', attempt === 1 ? '验证尚未完成，正在用当前验证码重试。' : '验证码报错，5 秒后再刷新接码页读取新码。')
+      await sleep(attempt === 1 ? 2000 : 5000)
       const verifyId = await verificationTab(windowId, tabId)
       await exec(verifyId, 'clickTryAgain').catch(() => {})
-      await exec(verifyId, 'clickResendEmail').catch(() => {})
-      say('verify', '正在刷新接码页读取新的验证码。')
+      if (attempt >= 2) {
+        await exec(verifyId, 'clickResendEmail').catch(() => {})
+        say('verify', '正在刷新接码页读取新的验证码。')
+      }
     }
-    const { code } = await readHotmailCode(windowId, record, say, used, attempt > 0)
-    used.add(code)
+    const { code } = await readHotmailCode(windowId, record, say, used, attempt >= 2)
     try {
       const submittedId = await submitEmailCode(tabId, code, say)
-      return await waitLoggedIn(windowId, submittedId, record, say)
+      const done = await waitLoggedIn(windowId, submittedId, record, say)
+      used.add(code)
+      return done
     } catch (error) {
-      if (!/未被 OpenAI 接受/.test(error.message) || attempt === 4) throw error
+      if (/未被 OpenAI 接受/.test(error.message)) used.add(code)
+      if (!/未被 OpenAI 接受|仍未完成/.test(error.message) || attempt === 4) throw error
     }
   }
   throw new Error('未能用邮箱验证码完成登录。')
