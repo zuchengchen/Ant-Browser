@@ -172,6 +172,39 @@ func TestSyncBuiltinExtensionsKeepsUserSettings(t *testing.T) {
 	}
 }
 
+func TestInstallDefaultExtensionsToConfiguredProfilesAddsAllDefaults(t *testing.T) {
+	m := newIsolationManager(t)
+	if err := m.SyncBuiltinExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	outlook, err := m.ExtensionDAO.Get(OutlookLoginExtensionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.ExtensionDAO.SetProfileSettings("manual", []string{OutlookLoginExtensionID}, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.InstallDefaultExtensionsToConfiguredProfiles(); err != nil {
+		t.Fatal(err)
+	}
+	got := m.ProfileExtensionLoadPaths(&Profile{ProfileId: "manual"})
+	defaults, err := m.ExtensionDAO.ListDefaultInstall()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := make([]string, 0, len(defaults))
+	for _, extension := range defaults {
+		if extension.Enabled {
+			want = append(want, extension.InstallDir)
+		}
+	}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("manual loads %v, want all defaults %v (seed %s)", got, want, outlook.InstallDir)
+	}
+}
+
 func TestSyncBuiltinVersionUpdateAddsToConfiguredProfiles(t *testing.T) {
 	m := newIsolationManager(t)
 	dao := m.ExtensionDAO

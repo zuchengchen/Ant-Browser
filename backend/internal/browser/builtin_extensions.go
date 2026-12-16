@@ -433,6 +433,27 @@ func (m *Manager) SyncBuiltinExtensions() error {
 	return nil
 }
 
+// InstallDefaultExtensionsToConfiguredProfiles writes every enabled default
+// builtin into manually configured instance lists so they load the current files.
+func (m *Manager) InstallDefaultExtensionsToConfiguredProfiles() error {
+	if m == nil || m.ExtensionDAO == nil {
+		return nil
+	}
+	extensions, err := m.ExtensionDAO.ListDefaultInstall()
+	if err != nil {
+		return err
+	}
+	for _, extension := range extensions {
+		if !extension.Enabled || !extension.DefaultInstall || !isBuiltinExtensionSource(extension.SourceURL) {
+			continue
+		}
+		if err := m.ExtensionDAO.AddExtensionToConfiguredProfiles(extension.ExtensionID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (m *Manager) builtinExtensionNeedsWrite(targetDir string, version string) bool {
 	manifestData, err := os.ReadFile(filepath.Join(targetDir, "manifest.json"))
 	if err != nil {
