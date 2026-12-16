@@ -16,6 +16,7 @@ type ExtensionDAO interface {
 	Upsert(extension Extension) error
 	SetEnabled(extensionID string, enabled bool) error
 	SetDefaultInstall(extensionID string, enabled bool) error
+	AddExtensionToConfiguredProfiles(extensionID string) error
 	Delete(extensionID string) error
 	GetProfileSettings(profileID string) (ProfileExtensionSettings, error)
 	SetProfileSettings(profileID string, extensionIDs []string, configured bool) (ProfileExtensionSettings, error)
@@ -123,6 +124,36 @@ func upsertExtension(execer extensionExecer, extension Extension) error {
 	return nil
 }
 
+func (d *SQLiteExtensionDAO) addExtensionToConfiguredProfilesTx(tx *sql.Tx, extensionID string) error {
+	now := time.Now().Format(time.RFC3339)
+	_, err := tx.Exec(`
+		INSERT OR IGNORE INTO browser_profile_extensions (profile_id, extension_id, enabled, created_at, updated_at)
+		SELECT profile_id, ?, 1, ?, ? FROM browser_profile_extension_settings WHERE configured <> 0`,
+		extensionID, now, now)
+	if err != nil {
+		return fmt.Errorf("更新现有实例的默认插件配置失败: %w", err)
+	}
+	return nil
+}
+
+// AddExtensionToConfiguredProfiles writes the plugin into every manually
+// configured instance list. Inherited instances keep following default install.
+func (d *SQLiteExtensionDAO) AddExtensionToConfiguredProfiles(extensionID string) error {
+	extensionID = strings.TrimSpace(extensionID)
+	if extensionID == "" {
+		return fmt.Errorf("插件 ID 不能为空")
+	}
+	tx, err := d.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := d.addExtensionToConfiguredProfilesTx(tx, extensionID); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 // registerAnalyticsDefault adds Analytics to existing explicit selections on first install.
 func (d *SQLiteExtensionDAO) registerAnalyticsDefault(extension Extension) error {
 	tx, err := d.db.Begin()
@@ -133,13 +164,8 @@ func (d *SQLiteExtensionDAO) registerAnalyticsDefault(extension Extension) error
 	if err := upsertExtension(tx, extension); err != nil {
 		return err
 	}
-	now := time.Now().Format(time.RFC3339)
-	if _, err := tx.Exec(`
-		INSERT OR IGNORE INTO browser_profile_extensions (profile_id, extension_id, enabled, created_at, updated_at)
-		SELECT profile_id, ?, 1, ?, ? FROM browser_profile_extension_settings WHERE configured <> 0`,
-		extension.ExtensionID, now, now,
-	); err != nil {
-		return fmt.Errorf("更新现有实例的默认插件配置失败: %w", err)
+	if err := d.addExtensionToConfiguredProfilesTx(tx, extension.ExtensionID); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

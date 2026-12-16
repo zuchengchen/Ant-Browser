@@ -184,6 +184,14 @@ export async function setBrowserExtensionDefaultInstall(extensionId: string, ena
   throw new Error('当前环境不支持插件默认安装设置')
 }
 
+export async function installBrowserExtensionToAllProfiles(extensionId: string): Promise<number> {
+  const bindings: any = await getBindings()
+  if (bindings?.BrowserExtensionInstallToAllProfiles) {
+    return Number(await bindings.BrowserExtensionInstallToAllProfiles(extensionId) || 0)
+  }
+  throw new Error('当前环境不支持把插件安装到全部实例')
+}
+
 export async function deleteBrowserExtension(extensionId: string): Promise<void> {
   const bindings: any = await getBindings()
   if (bindings?.BrowserExtensionDelete) {

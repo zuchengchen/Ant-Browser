@@ -14,6 +14,7 @@ import {
   openBrowserExtensionManualDownloadDir,
   setBrowserExtensionEnabled,
   setBrowserExtensionDefaultInstall,
+  installBrowserExtensionToAllProfiles,
   type BrowserExtensionManualDownloadFile,
   type BrowserExtensionManualInstallGuide,
 } from '../api/extensions'
@@ -37,7 +38,7 @@ export function ExtensionManagementPage() {
   const [importing, setImporting] = useState<'none' | 'file' | 'directory'>('none')
   const [updatingId, setUpdatingId] = useState('')
   const [busyId, setBusyId] = useState('')
-  const [busyAction, setBusyAction] = useState<'toggle' | 'delete' | 'default' | ''>('')
+  const [busyAction, setBusyAction] = useState<'toggle' | 'delete' | 'default' | 'all' | ''>('')
   const [proxies, setProxies] = useState<BrowserProxy[]>([])
   const [{ useProxy, proxyId: selectedProxyId }, setProxyPreference] = useState(loadExtensionDownloadProxyPreference)
   const [proxyModalOpen, setProxyModalOpen] = useState(false)
@@ -399,6 +400,20 @@ export function ExtensionManagementPage() {
     }
   }
 
+  const handleInstallToAllProfiles = async (item: BrowserExtension) => {
+    setBusyId(item.extensionId)
+    setBusyAction('all')
+    try {
+      const count = await installBrowserExtensionToAllProfiles(item.extensionId)
+      toast.success(`已把「${item.name || item.extensionId}」写入 ${count} 个实例。运行中的实例重启后加载最新版。`)
+    } catch (error: any) {
+      toast.error(error?.message || '安装到全部实例失败')
+    } finally {
+      setBusyId('')
+      setBusyAction('')
+    }
+  }
+
   const handleDefaultInstallToggle = async (item: BrowserExtension) => {
     const nextDefault = !item.defaultInstall
     setBusyId(item.extensionId)
@@ -554,6 +569,7 @@ export function ExtensionManagementPage() {
         busyAction={busyAction}
         updatingId={updatingId}
         onRestrictProfiles={setLimitExtension}
+        onInstallToAllProfiles={(target) => void handleInstallToAllProfiles(target)}
         onShowProfiles={setInstalledProfilesExtension}
         onDefaultInstallToggle={(target) => void handleDefaultInstallToggle(target)}
         onUpdate={(target) => void handleUpdateExtension(target)}

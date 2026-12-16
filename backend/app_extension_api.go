@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -296,6 +297,53 @@ func (a *App) BrowserExtensionSetEnabled(extensionID string, enabled bool) (Brow
 		return BrowserExtension{}, err
 	}
 	return a.browserMgr.ExtensionDAO.Get(extensionID)
+}
+
+func (a *App) BrowserExtensionInstallToAllProfiles(extensionID string) (int, error) {
+	a.maintenanceMu.Lock()
+	defer a.maintenanceMu.Unlock()
+
+	if a.browserMgr == nil || a.browserMgr.ExtensionDAO == nil || a.browserMgr.ProfileDAO == nil {
+		return 0, fmt.Errorf("插件管理器未初始化")
+	}
+	extensionID = strings.TrimSpace(extensionID)
+	if extensionID == "" {
+		return 0, fmt.Errorf("插件 ID 不能为空")
+	}
+	extension, err := a.browserMgr.ExtensionDAO.Get(extensionID)
+	if err != nil {
+		return 0, err
+	}
+	if !extension.Enabled {
+		return 0, fmt.Errorf("插件已停用，请先启用后再安装到实例")
+	}
+	if err := a.browserMgr.ExtensionDAO.AddExtensionToConfiguredProfiles(extensionID); err != nil {
+		return 0, err
+	}
+	profiles, err := a.browserMgr.ProfileDAO.List()
+	if err != nil {
+		return 0, err
+	}
+	count := 0
+	for _, profile := range profiles {
+		if profile == nil || profile.DeletedAt != "" {
+			continue
+		}
+		settings, settingsErr := a.browserMgr.ExtensionDAO.GetProfileSettings(profile.ProfileId)
+		if settingsErr != nil {
+			return count, settingsErr
+		}
+		if !settings.Configured {
+			if extension.DefaultInstall {
+				count++
+			}
+			continue
+		}
+		if slices.Contains(settings.ExtensionIDs, extensionID) {
+			count++
+		}
+	}
+	return count, nil
 }
 
 func (a *App) BrowserExtensionSetDefaultInstall(extensionID string, enabled bool) (BrowserExtension, error) {

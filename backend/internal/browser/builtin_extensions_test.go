@@ -172,6 +172,39 @@ func TestSyncBuiltinExtensionsKeepsUserSettings(t *testing.T) {
 	}
 }
 
+func TestSyncBuiltinVersionUpdateAddsToConfiguredProfiles(t *testing.T) {
+	m := newIsolationManager(t)
+	dao := m.ExtensionDAO
+	if err := m.SyncBuiltinExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	setup, err := dao.Get(ChatGPTEmailSetupExtensionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	outlook, err := dao.Get(OutlookLoginExtensionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := dao.SetProfileSettings("manual", []string{OutlookLoginExtensionID}, true); err != nil {
+		t.Fatal(err)
+	}
+	setup.Version = "0.0.1"
+	if err := dao.Upsert(setup); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SyncBuiltinExtensions(); err != nil {
+		t.Fatal(err)
+	}
+	got := m.ProfileExtensionLoadPaths(&Profile{ProfileId: "manual"})
+	want := []string{outlook.InstallDir, setup.InstallDir}
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Fatalf("manual loads %v, want %v", got, want)
+	}
+}
+
 func TestSyncBuiltinExtensionsUpdatesOpenAIAPIKeysDescription(t *testing.T) {
 	manager := newIsolationManager(t)
 	old := Extension{

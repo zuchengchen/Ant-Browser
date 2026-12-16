@@ -1,4 +1,4 @@
-import { AlertCircle, CheckCircle2, Download, ExternalLink, FolderOpen, History, MonitorSmartphone, Power, Puzzle, RefreshCw, RotateCw, Search, Settings, Trash2, Users } from 'lucide-react'
+import { AlertCircle, CheckCircle2, Download, ExternalLink, FolderOpen, History, Layers, MonitorSmartphone, Power, Puzzle, RefreshCw, RotateCw, Search, Settings, Trash2, Users } from 'lucide-react'
 import { Badge, Button, Card, Input } from '../../../shared/components'
 import type { BrowserExtension, BrowserExtensionLookupResult, BrowserProxy } from '../types'
 import { useProxySpeedFreshness } from '../proxySpeedFreshness'
@@ -235,9 +235,10 @@ export function ExtensionInstallCard({
 export interface InstalledExtensionsListProps {
   items: BrowserExtension[]
   busyId: string
-  busyAction: 'toggle' | 'delete' | 'default' | ''
+  busyAction: 'toggle' | 'delete' | 'default' | 'all' | ''
   updatingId: string
   onRestrictProfiles: (item: BrowserExtension) => void
+  onInstallToAllProfiles: (item: BrowserExtension) => void
   onShowProfiles: (item: BrowserExtension) => void
   onDefaultInstallToggle: (item: BrowserExtension) => void
   onUpdate: (item: BrowserExtension) => void
@@ -245,7 +246,7 @@ export interface InstalledExtensionsListProps {
   onDelete: (item: BrowserExtension) => void
 }
 
-export function InstalledExtensionsList({ items, busyId, busyAction, updatingId, onRestrictProfiles, onShowProfiles, onDefaultInstallToggle, onUpdate, onToggle, onDelete }: InstalledExtensionsListProps) {
+export function InstalledExtensionsList({ items, busyId, busyAction, updatingId, onRestrictProfiles, onInstallToAllProfiles, onShowProfiles, onDefaultInstallToggle, onUpdate, onToggle, onDelete }: InstalledExtensionsListProps) {
   return (
     <Card>
       <div className="mb-3 flex items-center justify-between">
@@ -260,6 +261,7 @@ export function InstalledExtensionsList({ items, busyId, busyAction, updatingId,
             busyAction={busyId === item.extensionId ? busyAction : ''}
             updating={updatingId === item.extensionId}
             onRestrictProfiles={onRestrictProfiles}
+            onInstallToAllProfiles={onInstallToAllProfiles}
             onShowProfiles={onShowProfiles}
             onDefaultInstallToggle={onDefaultInstallToggle}
             onUpdate={onUpdate}
@@ -281,9 +283,10 @@ export function InstalledExtensionsList({ items, busyId, busyAction, updatingId,
 export interface InstalledExtensionCardProps {
   item: BrowserExtension
   busy: boolean
-  busyAction: 'toggle' | 'delete' | 'default' | ''
+  busyAction: 'toggle' | 'delete' | 'default' | 'all' | ''
   updating: boolean
   onRestrictProfiles: (item: BrowserExtension) => void
+  onInstallToAllProfiles: (item: BrowserExtension) => void
   onShowProfiles: (item: BrowserExtension) => void
   onDefaultInstallToggle: (item: BrowserExtension) => void
   onUpdate: (item: BrowserExtension) => void
@@ -291,7 +294,7 @@ export interface InstalledExtensionCardProps {
   onDelete: (item: BrowserExtension) => void
 }
 
-export function InstalledExtensionCard({ item, busy, busyAction, updating, onRestrictProfiles, onShowProfiles, onDefaultInstallToggle, onUpdate, onToggle, onDelete }: InstalledExtensionCardProps) {
+export function InstalledExtensionCard({ item, busy, busyAction, updating, onRestrictProfiles, onInstallToAllProfiles, onShowProfiles, onDefaultInstallToggle, onUpdate, onToggle, onDelete }: InstalledExtensionCardProps) {
   const meta = getExtensionManifestMeta(item)
   const storeUrl = extensionStoreURL(item)
   const actionButtonClass = 'min-w-[72px] will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]'
@@ -352,6 +355,10 @@ export function InstalledExtensionCard({ item, busy, busyAction, updating, onRes
           <Button type="button" size="sm" variant="secondary" onClick={() => onRestrictProfiles(item)} className="min-w-[96px] will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]">
             <Users className="h-4 w-4" />
             设置实例
+          </Button>
+          <Button type="button" size="sm" variant="secondary" onClick={() => onInstallToAllProfiles(item)} disabled={busy || !item.enabled} className="min-w-[96px] will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]">
+            <Layers className={`h-4 w-4 ${busy && busyAction === 'all' ? 'animate-pulse' : ''}`} />
+            全部实例
           </Button>
           <Button type="button" size="sm" variant="secondary" onClick={() => onShowProfiles(item)} className="min-w-[96px] will-change-transform hover:-translate-y-0.5 active:translate-y-0 active:scale-[0.98]">
             <MonitorSmartphone className="h-4 w-4" />

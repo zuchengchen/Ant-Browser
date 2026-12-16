@@ -322,6 +322,10 @@ export function BrowserExtensionInstallManualDownloadFile(arg1) {
   return window['go']['main']['App']['BrowserExtensionInstallManualDownloadFile'](arg1);
 }
 
+export function BrowserExtensionInstallToAllProfiles(arg1) {
+  return window['go']['main']['App']['BrowserExtensionInstallToAllProfiles'](arg1);
+}
+
 export function BrowserExtensionInstallWithProxy(arg1) {
   return window['go']['main']['App']['BrowserExtensionInstallWithProxy'](arg1);
 }

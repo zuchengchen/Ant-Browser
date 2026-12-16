@@ -14,8 +14,8 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.45')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.45.js')
+  assert.equal(manifest.version, '1.0.46')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.46.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))

@@ -421,6 +421,13 @@ func (m *Manager) SyncBuiltinExtensions() error {
 		existing.UpdatedAt = now
 		if err := m.ExtensionDAO.Upsert(existing); err != nil {
 			log.Error("更新内置插件记录失败", logger.F("extension_id", spec.ID), logger.F("error", err))
+			continue
+		}
+		if spec.DefaultInstall && existing.Enabled && existing.DefaultInstall {
+			if err := m.ExtensionDAO.AddExtensionToConfiguredProfiles(spec.ID); err != nil {
+				log.Warn("把更新后的内置插件写入已设置实例失败",
+					logger.F("extension_id", spec.ID), logger.F("error", err.Error()))
+			}
 		}
 	}
 	return nil

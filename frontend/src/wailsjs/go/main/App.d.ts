@@ -171,6 +171,8 @@ export function BrowserExtensionInstallLocalFile():Promise<browser.Extension>;
 
 export function BrowserExtensionInstallManualDownloadFile(arg1:string):Promise<browser.Extension>;
 
+export function BrowserExtensionInstallToAllProfiles(arg1:string):Promise<number>;
+
 export function BrowserExtensionInstallWithProxy(arg1:backend.BrowserExtensionWebStoreRequest):Promise<browser.Extension>;
 
 export function BrowserExtensionList():Promise<Array<browser.Extension>>;
