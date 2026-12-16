@@ -311,6 +311,7 @@ const checkEditorVisibility = async shown => {
 check('停止输入后 500 毫秒内触发草稿写入，切页立即保存最后一次输入', async () => {
   await click('new-record')
   await checkEditorVisibility(true)
+  assert.equal(await id('field-智商情况').inputValue(), '未知')
   await click('toggle-editor-secrets')
   await checkEditorVisibility(false)
   await id('input-username').fill(draftName)
@@ -372,6 +373,7 @@ check('恢复草稿默认显示全部敏感字段，可单项或统一隐藏，�
   assert.equal(await id('input-password').inputValue(), secret)
   await transfer('desktop-to-web', id('save-record-top'), webRow())
   await visible(id('record-view'))
+  assert.equal(await id('view-field-智商情况').innerText(), '未知')
   await visible(row())
   await visible(id('ant-create-instance'))
   await visible(row().getByTestId('record-ant'))
@@ -385,6 +387,7 @@ check('网站修改同一账号，三秒内自动刷新桌面列表', async () =
   await web.bringToFront()
   await webRow().click()
   await visible(web.getByTestId('record-view'))
+  assert.equal(await web.getByTestId('view-field-智商情况').innerText(), '未知')
   await assertNoSecret(web)
   await shot('web', web)
   await web.getByTestId('edit-record').click()

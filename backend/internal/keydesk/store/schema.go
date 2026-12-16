@@ -446,6 +446,22 @@ WHERE key = 'business_config' AND json_extract(value, '$.field_roles.raw_info') 
 	desktopJournalMigration,
 	// 47: authenticated desktop sessions and exact replay receipts.
 	desktopReceiptMigration,
+	// 48: allow 未知 on the intelligence field. New databases bind roles after migrations.
+	`
+-- An interrupted desktop edit must not enqueue this schema change as a local edit.
+UPDATE desktop_context SET op='', actor=0, device='', quiet=0, kind='', uid='' WHERE id=1;
+
+UPDATE field_def SET options = json_insert(options, '$[#]', '未知')
+WHERE type = 'select' AND id = (
+    SELECT coalesce(json_extract(value, '$.field_roles.intelligence'),
+        CASE WHEN json_extract(value, '$.version') = 0 THEN (
+            SELECT id FROM field_def WHERE name = '智商情况' AND type = 'select' AND archived = 0
+            ORDER BY sort, id LIMIT 1
+        ) END)
+    FROM meta WHERE key = 'business_config'
+)
+AND NOT EXISTS (SELECT 1 FROM json_each(field_def.options) WHERE value = '未知');
+`,
 }
 
 const recordLoggedInMigration = `ALTER TABLE record ADD COLUMN logged_in INTEGER NOT NULL DEFAULT 0 CHECK (logged_in IN (0, 1));`

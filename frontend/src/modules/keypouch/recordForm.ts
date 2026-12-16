@@ -33,7 +33,7 @@ export function today(): string {
 
 function presets(me: string): Record<string, string> {
   return {
-    key_refreshed: "否", intelligence: "不降智", purchase_channel: "QQ", sale_channel: "QQ", [BUYER_ROLE]: me,
+    key_refreshed: "否", intelligence: "未知", purchase_channel: "QQ", sale_channel: "QQ", [BUYER_ROLE]: me,
     [SETTLED_ROLE]: "否", [API_PROFIT_ROLE]: "0", [API_SETTLED_ROLE]: "否",
     cost: "0", reset_cards: "0", points: "0", official_key: "0", quota: "100",
   };
