@@ -99,6 +99,6 @@ func (s *LaunchServer) handleChatGPTEmailSetupRecord(w http.ResponseWriter, r *h
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
-		"ok": true, "email": reply.Email, "rawInfo": reply.RawInfo, "site": reply.Site, "recordId": reply.RecordID,
+		"ok": true, "email": reply.Email, "rawInfo": reply.RawInfo, "site": reply.Site, "recordId": reply.RecordID, "totpSecret": reply.TOTPSecret,
 	})
 }

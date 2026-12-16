@@ -153,7 +153,7 @@ func (a *App) lookupChatGPTEmailSetupRecord(ctx context.Context, email string) (
 	_ = a.publishChatGPTEmailSetupLocked(ctx, item.profile, m.ProfileExtensionLoadPaths(item.profile), &item.credential)
 	return launchcode.ChatGPTEmailSetupRecordReply{
 		Email: item.credential.Email, RawInfo: item.credential.RawInfo,
-		Site: item.credential.Site, RecordID: item.credential.RecordID,
+		Site: item.credential.Site, RecordID: item.credential.RecordID, TOTPSecret: item.credential.TOTPSecret,
 	}, nil
 }
 

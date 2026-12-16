@@ -181,7 +181,7 @@ export function pageCall(action, arg, readerURL) {
       const text = document.body?.innerText || ''
       if (/check your (?:email|inbox)|enter the verification code we just sent|验证码[已就]?发送|请查收(?:邮件|邮箱)/i.test(text)
         || /\/email-verification\/?$/i.test(location.pathname)) return 'email-code'
-      if (/authenticator (?:app|code)|身份验证器/i.test(text)) return 'totp'
+      if (/\/mfa-challenge\//i.test(location.pathname) || /authenticator (?:app|code)|身份验证器/i.test(text)) return 'totp'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
       if ([...document.querySelectorAll('input[type="email"], input[name="email"], input[name="login_hint"], input[autocomplete="username"], input[autocomplete="email"]')].some(visible)) return 'email'
       if (/how do you want to log in/i.test(text) && /continue with email/i.test(text)) return 'chooser'

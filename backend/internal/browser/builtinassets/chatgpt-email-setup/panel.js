@@ -1,6 +1,6 @@
 import { normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
 import { fetchLocalChatGPTEmailSetup } from './sync.js'
-import { runChatGPTEmailSetup, steps } from './run.js'
+import { runChatGPTEmailSetup, steps, releaseChatGPTEmailSetupPanel, restoreChatGPTEmailSetupPanel } from './run.js'
 
 const versionLabel = document.getElementById('version')
 const accountLabel = document.getElementById('account')
@@ -151,8 +151,23 @@ async function begin(email, sourceTabId) {
 start.addEventListener('click', () => {
   if (displayedEmail) void begin(displayedEmail)
 })
+async function requestChatGPTFocus() {
+  releaseChatGPTEmailSetupPanel()
+  for (let attempt = 0; attempt < 3; attempt++) {
+    try {
+      await chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-focus' })
+      return
+    } catch {
+      await new Promise(resolve => setTimeout(resolve, 150))
+    }
+  }
+}
+
 showChatGPT.addEventListener('click', () => {
-  chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-focus' }).catch(() => {})
+  void requestChatGPTFocus()
+})
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') restoreChatGPTEmailSetupPanel()
 })
 
 async function consumeToolbarClick() {

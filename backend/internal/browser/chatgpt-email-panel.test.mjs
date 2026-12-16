@@ -54,12 +54,13 @@ async function panel({ previous, busy = false, run, failWrite = false } = {}) {
     normalizeSetupRecord: value => value?.email ? value : null,
     sameEmailAddress: (a, b) => a === b, readChatGPTEmailSetup: async () => record,
     stageChatGPTEmailSetup: async () => true, fetchLocalChatGPTEmailSetup: async () => null,
+    releaseChatGPTEmailSetupPanel() {}, restoreChatGPTEmailSetupPanel() {},
     runChatGPTEmailSetup: async ({ onStatus }) => {
       assert.ok(busy, 'panel must own an exclusive lock')
       runs++
       await run(onStatus)
     },
-    document: { getElementById: id => ui[id], createElement: element },
+    document: { getElementById: id => ui[id], createElement: element, addEventListener() {}, visibilityState: 'visible' },
     window: element(), location: { hash: '' }, navigator: { locks },
     chrome: {
       storage: { session }, tabs: { getCurrent: async () => ({ windowId: 1 }) },

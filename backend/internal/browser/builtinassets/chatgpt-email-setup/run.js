@@ -50,8 +50,18 @@ async function withTabEditRetry(run) {
   throw last
 }
 
+let holdProgressPanel = true
+
+export function releaseChatGPTEmailSetupPanel() {
+  holdProgressPanel = false
+}
+
+export function restoreChatGPTEmailSetupPanel() {
+  holdProgressPanel = true
+}
+
 async function stayOnPanel(windowId) {
-  if (!Number.isInteger(windowId) || windowId < 0) return
+  if (!holdProgressPanel || !Number.isInteger(windowId) || windowId < 0) return
   const panelURL = chrome.runtime.getURL('panel.html')
   const tabs = await chrome.tabs.query({ windowId }).catch(() => [])
   const panel = tabs.find(tab => (tab.url || tab.pendingUrl || '').startsWith(panelURL))
@@ -411,8 +421,18 @@ async function submitEmailCode(tabId, code, say) {
   return id
 }
 
-async function waitLoggedIn(windowId, tabId) {
+async function submitLoginTotp(tabId, record, say) {
+  const secret = typeof record?.totpSecret === 'string' ? record.totpSecret : ''
+  if (!secret) throw new Error('登录需要身份验证器，本机记录没有 2FA 种子。')
+  say('login', '邮箱已通过，正在填写身份验证器动态码。')
+  const code = await authenticatorCode(secret)
+  const filled = await exec(tabId, 'submitTOTP', code)
+  if (filled !== 'submitted') throw new Error('未能提交身份验证器动态码。')
+}
+
+async function waitLoggedIn(windowId, tabId, record, say) {
   const deadline = Date.now() + 45000
+  let totpTried = false
   while (Date.now() < deadline) {
     const tabs = await chrome.tabs.query({ windowId })
     const passwordForm = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
@@ -421,6 +441,19 @@ async function waitLoggedIn(windowId, tabId) {
       const state = await exec(tab.id, 'verificationState').catch(() => '')
       const crashed = await exec(tab.id, 'authError').catch(() => false)
       if (state === 'rejected' || crashed) throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    }
+    if (!totpTried) {
+      const challenge = tabs.find(tab => /mfa-challenge/i.test(tab.url || ''))
+        || tabs.find(tab => /auth\.openai\.com/.test(tab.url || ''))
+      if (challenge?.id) {
+        const state = await exec(challenge.id, 'loginState').catch(() => '')
+        if (state === 'totp') {
+          totpTried = true
+          await submitLoginTotp(challenge.id, record, say)
+          await sleep(800)
+          continue
+        }
+      }
     }
     const stillAuth = tabs.some(tab => /email-verification/i.test(tab.url || ''))
     if (!stillAuth) {
@@ -457,7 +490,7 @@ async function completeEmailCode(windowId, tabId, record, say, used = new Set())
     used.add(code)
     try {
       const submittedId = await submitEmailCode(tabId, code, say)
-      return await waitLoggedIn(windowId, submittedId)
+      return await waitLoggedIn(windowId, submittedId, record, say)
     } catch (error) {
       if (!/未被 OpenAI 接受/.test(error.message) || attempt === 4) throw error
     }

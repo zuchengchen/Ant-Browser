@@ -5,6 +5,7 @@ import { runInNewContext } from 'node:vm'
 import { pageCall } from './builtinassets/chatgpt-email-setup/pages.js'
 import { extractHotmailOTP, extractVerificationCode } from './builtinassets/chatgpt-email-setup/inbox.js'
 import { mailboxLine, normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTEmailSetup } from './builtinassets/chatgpt-email-setup/stage.js'
+import { focusChatGPTTab, isChatGPTWorkTab } from './builtinassets/chatgpt-email-setup/toolbar.js'
 import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
 import { hotmailURL, steps } from './builtinassets/chatgpt-email-setup/run.js'
 import { encodeChatGPTEmailSetupAppliedLink, fetchLocalChatGPTEmailSetup } from './builtinassets/chatgpt-email-setup/sync.js'
@@ -14,8 +15,8 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.46')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.46.js')
+  assert.equal(manifest.version, '1.0.47')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.47.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -25,6 +26,13 @@ test('manifest hosts ChatGPT and the Hotmail reader', () => {
 test('setup steps cover login, hotmail OTP, password, 2FA and KeyPouch', () => {
   assert.deepEqual(steps.map(([id]) => id), ['login', 'verify', 'password', 'totp', 'sync', 'sessions', 'apps'])
   assert.equal(hotmailURL, 'https://hotmail-auth2.vercel.app/')
+})
+
+test('login state treats MFA challenge as totp', () => {
+  const location = { pathname: '/mfa-challenge/abc', origin: 'https://auth.openai.com' }
+  assert.equal(runInNewContext(`(${pageCall})('loginState')`, {
+    location, document: { body: { innerText: '' }, querySelectorAll: () => [] },
+  }), 'totp')
 })
 
 test('the reader ignores a tab redirected to a different origin', () => {
@@ -40,6 +48,8 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   const toolbarSource = await readFile(new URL('toolbar.js', assets), 'utf8')
   assert.equal(/focused:\s*true/.test(runSource), false)
   assert.match(runSource, /stayOnPanel/)
+  assert.match(runSource, /releaseChatGPTEmailSetupPanel/)
+  assert.match(runSource, /holdProgressPanel/)
   assert.match(runSource, /showTabInPlace/)
   assert.match(runSource, /withTabEditRetry/)
   assert.match(toolbarSource, /active: true/)
@@ -60,6 +70,38 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(runnerSource, /tabs\.remove/)
   assert.match(panelSource, /runChatGPTEmailSetup/)
   assert.equal(panelSource.includes('runner.html'), false)
+})
+
+test('切到 ChatGPT 会打开 chatgpt、auth.openai 或新建标签页', async () => {
+  assert.equal(isChatGPTWorkTab('https://chatgpt.com/'), true)
+  assert.equal(isChatGPTWorkTab('https://auth.openai.com/log-in/password'), true)
+  assert.equal(isChatGPTWorkTab('https://help.openai.com/en/collections/3742473-chatgpt'), false)
+  const updates = []
+  const created = []
+  const api = {
+    tabs: {
+      async query() {
+        return [
+          { id: 1, url: 'chrome-extension://id/panel.html' },
+          { id: 2, url: 'https://auth.openai.com/authorize' },
+        ]
+      },
+      async update(id, change) { updates.push({ id, change }) },
+      async create(info) { created.push(info); return { id: 9, ...info } },
+    },
+  }
+  assert.equal(await focusChatGPTTab(api, 7), 2)
+  assert.deepEqual(updates, [{ id: 2, change: { active: true } }])
+  const empty = {
+    tabs: {
+      async query() { return [{ id: 1, url: 'https://help.openai.com/en' }] },
+      async update() { throw new Error('should create a ChatGPT tab') },
+      async create(info) { created.push(info); return { id: 11, ...info } },
+    },
+  }
+  assert.equal(await focusChatGPTTab(empty, 7), 11)
+  assert.equal(created.at(-1).url, 'https://chatgpt.com/')
+  assert.equal(created.at(-1).active, true)
 })
 
 test('mailbox line prefers the matching email|password|token|client_id row', () => {

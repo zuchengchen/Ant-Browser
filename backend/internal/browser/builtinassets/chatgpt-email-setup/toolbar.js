@@ -8,6 +8,34 @@ const claimClickType = 'chatgpt-email-setup-claim-click'
 const focusType = 'chatgpt-email-setup-focus'
 const requestStartType = 'chatgpt-email-setup-request-start'
 
+export function isChatGPTWorkTab(url) {
+  return /^https:\/\/(?:chatgpt\.com|auth\.openai\.com|chat\.openai\.com)(?:\/|$|\?)/i.test(url || '')
+}
+
+export async function focusChatGPTTab(api, windowId) {
+  const tabs = await api.tabs.query(Number.isInteger(windowId) ? { windowId } : {}).catch(() => [])
+  const ranked = [
+    tab => /^https:\/\/chatgpt\.com(?:\/|$|\?)/i.test(tab.url || tab.pendingUrl || ''),
+    tab => /^https:\/\/auth\.openai\.com(?:\/|$|\?)/i.test(tab.url || tab.pendingUrl || ''),
+    tab => /^https:\/\/chat\.openai\.com(?:\/|$|\?)/i.test(tab.url || tab.pendingUrl || ''),
+  ]
+  let chat
+  for (const test of ranked) {
+    chat = tabs.find(tab => tab?.id && test(tab))
+    if (chat) break
+  }
+  if (chat?.id) {
+    await api.tabs.update(chat.id, { active: true })
+    return chat.id
+  }
+  const created = await api.tabs.create({
+    ...(Number.isInteger(windowId) ? { windowId } : {}),
+    url: 'https://chatgpt.com/',
+    active: true,
+  })
+  return created?.id || 0
+}
+
 export async function waitForChatGPTEmailSetupWorker() {
   if (window !== window.top || location.href !== chrome.runtime.getURL('handoff.html')) return false
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -101,10 +129,7 @@ export function registerChatGPTEmailSetupWorker(api) {
     }
     if (message?.type === focusType) {
       if (sender.id !== api.runtime.id || senderPage(sender) !== panelURL) return
-      api.tabs.query({ windowId: sender.tab?.windowId }).then(tabs => {
-        const chat = tabs.find(item => /^https:\/\/chatgpt\.com\//.test(item.url || ''))
-        if (chat) return api.tabs.update(chat.id, { active: true })
-      }).finally(() => reply(true))
+      void focusChatGPTTab(api, sender.tab?.windowId).finally(() => reply(true))
       return true
     }
   })

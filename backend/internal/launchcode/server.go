@@ -103,10 +103,11 @@ type ChatGPTEmailSetupRecordRequest struct {
 
 // ChatGPTEmailSetupRecordReply is the local mailbox snapshot for GPT email login.
 type ChatGPTEmailSetupRecordReply struct {
-	Email    string
-	RawInfo  string
-	Site     string
-	RecordID int64
+	Email      string
+	RawInfo    string
+	Site       string
+	RecordID   int64
+	TOTPSecret string
 }
 
 // ChatGPTEmailSetupApplier is implemented by App to apply a finished email login setup.
