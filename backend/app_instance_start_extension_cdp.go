@@ -101,7 +101,7 @@ func (a *App) prepareProfileOutlookSessionLocked(ctx context.Context, p *Browser
 }
 
 func (a *App) prepareProfileGPTSessionLocked(ctx context.Context, p *BrowserProfile, paths []string, warning string, recovered bool) (string, error) {
-	credential, err := a.readLocalGPTCredential(p.ProfileId)
+	credential, err := a.localChatGPTEmailSetupCredential(p.ProfileId)
 	if err != nil {
 		return warning, err
 	}

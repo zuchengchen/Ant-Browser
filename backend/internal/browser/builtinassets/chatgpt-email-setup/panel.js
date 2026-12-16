@@ -1,4 +1,5 @@
-import { normalizeSetupRecord, readChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
+import { normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
+import { fetchLocalChatGPTEmailSetup } from './sync.js'
 import { runChatGPTEmailSetup, steps } from './run.js'
 
 const versionLabel = document.getElementById('version')
@@ -19,7 +20,7 @@ function pluginVersion() {
 function render(record, current = {}, busy = false) {
   displayedEmail = record?.email || ''
   if (versionLabel) versionLabel.textContent = pluginVersion()
-  accountLabel.textContent = record ? `登录邮箱 ${record.email}` : '未同步原始信息'
+  accountLabel.textContent = record ? `登录邮箱 ${record.email}` : '未找到本机原始信息'
   const items = current.step ? steps : []
   const currentIndex = current.step === 'done' ? items.length : items.findIndex(([id]) => id === current.step)
   stepsList.replaceChildren(...items.map(([, label], index) => {
@@ -29,7 +30,7 @@ function render(record, current = {}, busy = false) {
     return item
   }))
   if (!record) {
-    status.textContent = '请在 KeyPouch 对应记录中点击「Ant」，同步此实例的原始信息后再试。'
+    status.textContent = '本机账号列表或实例缓存中没有可用的邮箱|密码|令牌|客户端 ID。请先解锁账号列表，确认该实例已绑定对应记录。'
   } else {
     status.textContent = current.message || '请点击「开始登录并设密」，或使用工具栏中的「GPT 邮箱登录」图标。'
   }
@@ -66,7 +67,16 @@ async function loadRecordView(unsaved) {
     status.textContent = '暂时无法读取插件状态，请重新打开面板。'
     return
   }
-  const record = normalizeSetupRecord(stored[setupKey] || {})
+  let record = normalizeSetupRecord(stored[setupKey] || {})
+  if (!record) {
+    record = await readChatGPTEmailSetup()
+    if (!record) {
+      status.textContent = '正在从本机读取原始信息…'
+      record = await fetchLocalChatGPTEmailSetup()
+    }
+    if (record) await stageChatGPTEmailSetup(record)
+    if (number !== readNumber) return
+  }
   const previous = stored[setupStatusKey]
   const busy = held.some(lock => lock.name === setupKey && lock.mode === 'exclusive')
   if (busy) watchOwner()
@@ -82,7 +92,7 @@ async function loadRecordView(unsaved) {
     return
   }
   const current = sameRecord(record, previous) ? previous.status : null
-  if (!current || /未同步原始信息/.test(current.message || '')) {
+  if (!current || /未找到本机原始信息|未同步原始信息/.test(current.message || '')) {
     render(record, busy ? { message: '另一个面板正在运行。' } : {}, busy)
     return
   }

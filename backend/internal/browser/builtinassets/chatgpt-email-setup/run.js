@@ -8,7 +8,7 @@ export const steps = [
   ['verify', '到 Hotmail 接码页读取验证码'],
   ['password', '添加 ChatGPT 登录密码'],
   ['totp', '开启验证器并保存种子'],
-  ['sync', '把密码和 2FA 写回 KeyPouch'],
+  ['sync', '保存到本机并同步到 KeyPouch'],
   ['sessions', '退出其他登录会话'],
   ['apps', '清空 Sign in with ChatGPT'],
 ]

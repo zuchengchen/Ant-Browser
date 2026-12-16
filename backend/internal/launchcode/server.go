@@ -96,9 +96,23 @@ type ChatGPTEmailSetupApplyReply struct {
 	Pending    bool
 }
 
+// ChatGPTEmailSetupRecordRequest asks Ant for this instance's mailbox raw info.
+type ChatGPTEmailSetupRecordRequest struct {
+	Email string
+}
+
+// ChatGPTEmailSetupRecordReply is the local mailbox snapshot for GPT email login.
+type ChatGPTEmailSetupRecordReply struct {
+	Email    string
+	RawInfo  string
+	Site     string
+	RecordID int64
+}
+
 // ChatGPTEmailSetupApplier is implemented by App to apply a finished email login setup.
 type ChatGPTEmailSetupApplier interface {
 	ApplyChatGPTEmailSetupFromLaunch(req ChatGPTEmailSetupApplyRequest) (ChatGPTEmailSetupApplyReply, error)
+	LookupChatGPTEmailSetupFromLaunch(req ChatGPTEmailSetupRecordRequest) (ChatGPTEmailSetupRecordReply, error)
 }
 
 // BrowserStarterWithParams 可选接口：支持带参数启动实例

@@ -182,6 +182,9 @@ func (a *App) syncKeyPouchCredential(ctx context.Context, device *keypouch.Devic
 }
 
 func keepPendingLocalGPTSecrets(local *localGPTCredential, incoming localGPTCredential) localGPTCredential {
+	if local != nil && incoming.RawInfo == "" && local.RawInfo != "" {
+		incoming.RawInfo = local.RawInfo
+	}
 	if local == nil || !local.LoginSecretsPending {
 		return incoming
 	}
@@ -261,7 +264,7 @@ func (a *App) publishOpenedGPTCredential(ctx context.Context, id, site string, c
 	if p == nil || p.DeletedAt != "" || !p.Running || p.ProfileName != claim.Email {
 		return errGPTCredentialTarget
 	}
-	credential, err := a.readLocalGPTCredential(id)
+	credential, err := a.localChatGPTEmailSetupCredential(id)
 	if err != nil || credential == nil || credential.Site != site || credential.RecordID != claim.RecordID || credential.Email != claim.Email {
 		return errGPTCredentialTarget
 	}
@@ -269,6 +272,9 @@ func (a *App) publishOpenedGPTCredential(ctx context.Context, id, site string, c
 }
 
 func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile, paths []string, credential *localGPTCredential) error {
+	if setupErr := a.publishChatGPTEmailSetupLocked(ctx, p, paths, credential); setupErr != nil {
+		logger.New("KeyPouch").Warn("GPT 邮箱登录凭据未写入扩展", logger.F("error", setupErr.Error()))
+	}
 	dir, err := a.keyPouchGPTExtensionLocked(p, paths)
 	if err != nil {
 		return err
@@ -282,13 +288,7 @@ func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile,
 	issue := func(origin string) any {
 		return a.issueGPTLoginLocked(ctx, p.ProfileId, p.DebugPort, origin, *credential)
 	}
-	if err := installGPTSessionWithReport(ctx, p.DebugPort, profileDir, dir, credential, issue); err != nil {
-		return err
-	}
-	if setupErr := a.publishChatGPTEmailSetupLocked(ctx, p, paths, credential); setupErr != nil {
-		logger.New("KeyPouch").Warn("GPT 邮箱登录凭据未写入扩展", logger.F("error", setupErr.Error()))
-	}
-	return nil
+	return installGPTSessionWithReport(ctx, p.DebugPort, profileDir, dir, credential, issue)
 }
 
 func (a *App) keyPouchGPTExtensionLocked(p *BrowserProfile, paths []string) (string, error) {

@@ -3,7 +3,9 @@ export const setupStatusKey = 'antChatGPTEmailSetupStatus'
 const handoffPage = 'handoff.html'
 
 function canWrite() {
-  if (!globalThis.window || window !== window.top || !globalThis.chrome?.storage?.session || !chrome.runtime?.id) return false
+  if (!globalThis.chrome?.storage?.session || !chrome.runtime?.id) return false
+  if (!globalThis.window) return true
+  if (window !== window.top) return false
   const url = location.href.split(/[?#]/, 1)[0]
   return url === chrome.runtime.getURL(handoffPage) || url === chrome.runtime.getURL('panel.html')
 }
@@ -67,6 +69,7 @@ export async function stageChatGPTEmailSetup(input) {
   if (!record) return false
   try {
     await chrome.storage.session.set({ [setupKey]: record })
+    await chrome.storage.local?.set?.({ [setupKey]: record }).catch(() => {})
     return true
   } catch {
     return false
@@ -77,17 +80,21 @@ export async function clearChatGPTEmailSetup() {
   if (!canWrite()) return false
   try {
     await chrome.storage.session.remove([setupKey, setupStatusKey])
+    await chrome.storage.local?.remove?.([setupKey]).catch(() => {})
     return true
   } catch {
     return false
   }
 }
 
-export async function readChatGPTEmailSetup(storage = chrome.storage.session) {
-  try {
-    const stored = await storage.get([setupKey])
-    return normalizeSetupRecord(stored[setupKey] || {})
-  } catch {
-    return null
+export async function readChatGPTEmailSetup(storage) {
+  const areas = storage ? [storage] : [chrome.storage.session, chrome.storage.local]
+  for (const area of areas) {
+    try {
+      const stored = await area.get([setupKey])
+      const record = normalizeSetupRecord(stored[setupKey] || {})
+      if (record) return record
+    } catch { /* try the next area */ }
   }
+  return null
 }

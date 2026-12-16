@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-141` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-142` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 [KeyPouch 桌面客户端使用与恢复](docs/keypouch-desktop.md) · [功能核验清单](docs/keypouch-coverage.md)
 
@@ -262,7 +262,7 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 如果选中的账号已登录，Ant 会切换到该账号。如果两个名额都被其他账号占用，Ant 会在 ChatGPT 的 **Add account** 确认框中退出未激活的账号，再继续登录。若扩展无法核对账号列表，请在 ChatGPT 标签页选择一个账号退出。[OpenAI 账号切换说明](https://help.openai.com/en/articles/20001068-using-multiple-chatgpt-accounts-on-web-and-mobile)
 
 1. 在平常已登录 KeyPouch 的浏览器打开目标记录，点 **创建并打开 Ant 实例**。网页会分别显示窗口状态和 GPT 凭据的同步结果。
-2. 在该实例的地址栏旁点 **登录 GPT**。扩展打开 ChatGPT 首页，点击 **Log in**。若首页弹出 Welcome back / 选择账号，会点击与所选记录相同的邮箱；没有匹配项时再点 **Log in to another account**。随后依次逐字输入邮箱和密码。若 OpenAI 打开 Check your inbox 邮箱验证码页，扩展会改用密码登录。网站要求验证器动态码时，扩展会在本机生成当期验证码并逐位输入。字符之间的停顿长短会变化，每一步都会等待页面就绪。若已有 ChatGPT 会话，扩展会核对登录邮箱。邮箱验证码、人机验证或第三方登录按页面提示手动完成。若记录带有 `邮箱|密码|令牌|客户端 ID` 原始信息，也可点工具栏「GPT 邮箱登录」：插件会打开 ChatGPT、填入邮箱、到 Hotmail 接码页读取验证码，登录后提交新密码。对于本机账号列表中已绑定的实例，插件会立即把密码写入已解锁的本机记录并更新实例缓存。KeyPouch 确认后才继续设置 2FA。断网或暂停同步时，本机记录会保留修改，恢复同步后自动上传。
+2. 在该实例的地址栏旁点 **登录 GPT**。扩展打开 ChatGPT 首页，点击 **Log in**。若首页弹出 Welcome back / 选择账号，会点击与所选记录相同的邮箱；没有匹配项时再点 **Log in to another account**。随后依次逐字输入邮箱和密码。若 OpenAI 打开 Check your inbox 邮箱验证码页，扩展会改用密码登录。网站要求验证器动态码时，扩展会在本机生成当期验证码并逐位输入。字符之间的停顿长短会变化，每一步都会等待页面就绪。若已有 ChatGPT 会话，扩展会核对登录邮箱。邮箱验证码、人机验证或第三方登录按页面提示手动完成。若本机账号列表或实例缓存带有 `邮箱|密码|令牌|客户端 ID` 原始信息，也可点工具栏「GPT 邮箱登录」：插件从本机读取该行，打开 ChatGPT、填入邮箱、到 Hotmail 接码页读取验证码，登录后提交新密码。插件会立即把密码写入已解锁的本机记录并更新实例缓存，再由本机自动同步到 KeyPouch。KeyPouch 确认后才继续设置 2FA。断网或暂停同步时，本机记录会保留修改，恢复同步后自动上传。
 
 从工具栏点击 **登录 GPT**，确认 ChatGPT 账号后，插件会在同一窗口复用或后台打开 [ChatGPT 帮助中心](https://help.openai.com/en/collections/3742473-chatgpt)。如果已经登录，插件会保留当前会话。如果未登录，插件会点击 **Login**，按 OpenAI 提示填写邮箱、密码和验证器动态码，返回帮助页后再确认登录状态。遇到人机验证或需要手动处理的步骤时，在插件进度页点击 **查看帮助中心标签页** 继续。
 

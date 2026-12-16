@@ -1,4 +1,4 @@
-import { normalizeEmailAddress, normalizeRecordID, normalizeVaultSite } from './stage.js'
+import { normalizeEmailAddress, normalizeRecordID, normalizeSetupRecord, normalizeVaultSite } from './stage.js'
 
 const appliedPrefix = 'ant-browser://chatgpt-email-setup/applied/'
 
@@ -23,6 +23,28 @@ export function encodeChatGPTEmailSetupAppliedLink(applied = {}) {
   if (password) body.password = password
   if (totpSecret) body.totpSecret = totpSecret
   return appliedPrefix + bytesToBase64Url(new TextEncoder().encode(JSON.stringify(body)))
+}
+
+export async function fetchLocalChatGPTEmailSetup(email = '') {
+  const body = {}
+  if (email) body.email = email
+  for (const port of [19876, 19877]) {
+    try {
+      const response = await fetch('http://127.0.0.1:' + port + '/api/chatgpt-email-setup/record', {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+        cache: 'no-store',
+        body: JSON.stringify(body),
+      })
+      const result = await response.json().catch(() => null)
+      if (!result?.ok) continue
+      const record = normalizeSetupRecord({
+        email: result.email, rawInfo: result.rawInfo, site: result.site, recordId: result.recordId,
+      })
+      if (record) return record
+    } catch { /* try the next local port */ }
+  }
+  return null
 }
 
 export async function notifyAntEmailSetupApplied(applied) {

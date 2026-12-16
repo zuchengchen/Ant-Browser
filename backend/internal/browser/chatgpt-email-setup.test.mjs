@@ -4,18 +4,18 @@ import test from 'node:test'
 import { runInNewContext } from 'node:vm'
 import { pageCall } from './builtinassets/chatgpt-email-setup/pages.js'
 import { extractHotmailOTP, extractVerificationCode } from './builtinassets/chatgpt-email-setup/inbox.js'
-import { mailboxLine, normalizeSetupRecord } from './builtinassets/chatgpt-email-setup/stage.js'
+import { mailboxLine, normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTEmailSetup } from './builtinassets/chatgpt-email-setup/stage.js'
 import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
 import { hotmailURL, steps } from './builtinassets/chatgpt-email-setup/run.js'
-import { encodeChatGPTEmailSetupAppliedLink } from './builtinassets/chatgpt-email-setup/sync.js'
+import { encodeChatGPTEmailSetupAppliedLink, fetchLocalChatGPTEmailSetup } from './builtinassets/chatgpt-email-setup/sync.js'
 
 const assets = new URL('./builtinassets/chatgpt-email-setup/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.44')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.0.js')
+  assert.equal(manifest.version, '1.0.45')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.45.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -78,6 +78,50 @@ test('hotmail OTP prefers the latest OTP strip then OpenAI copy', () => {
   assert.equal(extractHotmailOTP('MÃ OTP MỚI NHẤT\n------\n654321'), '654321')
   assert.equal(extractHotmailOTP('MÃ OTP MỚI NHẤT\nOpenAI / ChatGPT\n349645\nCopy Code\nYour temporary ChatGPT login code\n056455'), '349645')
   assert.equal(extractVerificationCode('Your ChatGPT verification code is 111222'), '111222')
+})
+
+test('stage keeps a local copy after session storage is cleared', async () => {
+  const areas = { session: {}, local: {} }
+  const area = name => ({
+    async get(keys) {
+      return Object.fromEntries(keys.map(key => [key, areas[name][key]]))
+    },
+    async set(values) { Object.assign(areas[name], values) },
+    async remove(keys) { for (const key of keys) delete areas[name][key] },
+  })
+  globalThis.chrome = {
+    runtime: { id: 'test', getURL: path => 'chrome-extension://test/' + path },
+    storage: { session: area('session'), local: area('local') },
+  }
+  const input = { email: 'user@example.test', rawInfo: 'user@example.test|pass|token|client', site: 'https://key.example.test', recordId: 41 }
+  assert.equal(await stageChatGPTEmailSetup(input), true)
+  delete areas.session.antChatGPTEmailSetup
+  const stored = await readChatGPTEmailSetup()
+  assert.equal(stored.email, input.email)
+  assert.equal(stored.rawInfo, input.rawInfo)
+  assert.equal(stored.recordId, input.recordId)
+})
+
+test('plugin reads mailbox raw info from the local Ant API', async () => {
+  const previous = globalThis.fetch
+  globalThis.fetch = async (url, options) => {
+    assert.match(String(url), /\/api\/chatgpt-email-setup\/record$/)
+    assert.equal(options.method, 'POST')
+    return {
+      json: async () => ({
+        ok: true, email: 'user@example.test', rawInfo: 'user@example.test|pass|token|client',
+        site: 'https://key.example.test', recordId: 41,
+      }),
+    }
+  }
+  try {
+    const record = await fetchLocalChatGPTEmailSetup()
+    assert.equal(record.email, 'user@example.test')
+    assert.equal(record.recordId, 41)
+    assert.match(record.rawInfo, /\|token\|/)
+  } finally {
+    globalThis.fetch = previous
+  }
 })
 
 test('applied link encodes password-only then totp payloads', () => {

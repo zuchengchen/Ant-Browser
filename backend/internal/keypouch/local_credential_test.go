@@ -93,6 +93,26 @@ func TestLocalGPTCredentialEncryptedBoundAndRenewed(t *testing.T) {
 	}
 }
 
+func TestMailboxLinePrefersMatchingEmailRow(t *testing.T) {
+	email := "Owner@example.test"
+	line := "Owner@example.test|pass|token|client"
+	raw := "note\n" + line + "\nother@example.test|x|y|z"
+	if MailboxLine(raw, email) != line {
+		t.Fatal("matching mailbox line was not selected")
+	}
+	if MailboxLine("not-a-mailbox", email) != "" {
+		t.Fatal("invalid raw information was accepted")
+	}
+	fallback := "other@example.test|x|y|z"
+	if MailboxLine(fallback, email) != fallback {
+		t.Fatal("first complete row should be the fallback")
+	}
+	c := LocalGPTCredential{Site: "https://keys.example.test", RecordID: 1, Email: "one@example.test", RawInfo: line}
+	if !c.HasMailboxRawInfo() {
+		t.Fatal("complete mailbox line should be usable")
+	}
+}
+
 func TestLocalGPTCredentialConcurrentSnapshots(t *testing.T) {
 	root, _ := credentialTestInstallation(t)
 	old := LocalGPTCredential{Site: "https://keys.example.test", RecordID: 8, Email: "steps@example.test", Password: "first password", TOTPSecret: "first seed"}

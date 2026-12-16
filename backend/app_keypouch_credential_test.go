@@ -138,6 +138,38 @@ func TestKeyPouchCredentialRefreshKeepsPendingLocalSecrets(t *testing.T) {
 	}
 }
 
+func TestKeyPouchCredentialRefreshKeepsLocalRawInfo(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	app, _ := startPersistenceTestApp(t)
+	id := "target"
+	email := "owner@example.test"
+	p := app.browserMgr.Profiles[id]
+	p.ProfileName = email
+	claim := keyPouchOpenClaim{Action: "create-open", RecordID: 42, Email: email, CredentialSync: true}
+	const route = "/api/ant/device/instance-opens/test-ticket/"
+	localRaw := email + "|local|token|client"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(map[string]any{"record_id": 42, "email": email, "password": "remote-pass", "totp_secret": ""})
+	}))
+	defer server.Close()
+	device, err := keypouch.NewDevice(server.URL, make([]byte, ed25519.SeedSize))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := app.saveLocalGPTCredential(id, localGPTCredential{
+		Site: server.URL, RecordID: 42, Email: email, RawInfo: localRaw,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.syncKeyPouchCredential(context.Background(), device, route, server.URL, claim, id); err != nil {
+		t.Fatal(err)
+	}
+	got, err := app.readLocalGPTCredential(id)
+	if err != nil || got == nil || got.Password != "remote-pass" || got.RawInfo != localRaw {
+		t.Fatalf("local raw information was replaced: %+v err=%v", got, err)
+	}
+}
+
 func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
 	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"

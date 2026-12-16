@@ -53,6 +53,7 @@ async function panel({ previous, busy = false, run, failWrite = false } = {}) {
     steps, setupKey: lockName, setupStatusKey: 'progress',
     normalizeSetupRecord: value => value?.email ? value : null,
     sameEmailAddress: (a, b) => a === b, readChatGPTEmailSetup: async () => record,
+    stageChatGPTEmailSetup: async () => true, fetchLocalChatGPTEmailSetup: async () => null,
     runChatGPTEmailSetup: async ({ onStatus }) => {
       assert.ok(busy, 'panel must own an exclusive lock')
       runs++

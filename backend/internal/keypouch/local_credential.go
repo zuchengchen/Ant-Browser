@@ -60,6 +60,43 @@ func (c LocalGPTCredential) Validate() error {
 	return nil
 }
 
+// MailboxLine returns the first email|password|token|client_id row for email.
+func MailboxLine(rawInfo, email string) string {
+	want := strings.ToLower(strings.TrimSpace(email))
+	fallback := ""
+	for _, line := range strings.Split(strings.ReplaceAll(rawInfo, "\r\n", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		parts := strings.Split(line, "|")
+		if len(parts) < 4 {
+			continue
+		}
+		empty := false
+		for _, part := range parts {
+			if strings.TrimSpace(part) == "" {
+				empty = true
+				break
+			}
+		}
+		if empty {
+			continue
+		}
+		if strings.ToLower(strings.TrimSpace(parts[0])) == want {
+			return line
+		}
+		if fallback == "" {
+			fallback = line
+		}
+	}
+	return fallback
+}
+
+func (c LocalGPTCredential) HasMailboxRawInfo() bool {
+	return MailboxLine(c.RawInfo, c.Email) != ""
+}
+
 // Every installation gets its own vault outside the database and Chromium profiles.
 // Only this process publishes changes to the installation; the single-instance
 // lock already serializes desktop sessions. Reads can safely use an old or new file.

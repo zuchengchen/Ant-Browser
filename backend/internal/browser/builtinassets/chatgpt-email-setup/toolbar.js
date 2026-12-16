@@ -1,4 +1,5 @@
-import { readChatGPTEmailSetup } from './stage.js'
+import { readChatGPTEmailSetup, stageChatGPTEmailSetup } from './stage.js'
+import { fetchLocalChatGPTEmailSetup } from './sync.js'
 
 const panelPage = 'panel.html'
 const runnerPage = 'runner.html'
@@ -50,7 +51,11 @@ export function registerChatGPTEmailSetupWorker(api) {
   async function openPanel(tab) {
     const windowId = tab?.windowId
     if (!Number.isInteger(windowId) || windowId < 0) return
-    const record = await readChatGPTEmailSetup(api.storage.session)
+    let record = await readChatGPTEmailSetup()
+    if (!record) {
+      record = await fetchLocalChatGPTEmailSetup()
+      if (record) await stageChatGPTEmailSetup(record)
+    }
     let url = panelURL
     toolbarClicks.delete(windowId)
     if (record) {
