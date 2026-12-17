@@ -207,7 +207,7 @@ function loginPage(request) {
   }
   const unsafePath = path => !/^\/log-in-or-create-account\/?$/.test(path)
     && /sign[-_]?up|regist(?:er|ration)|create[-_]?account|reset|forgot|recovery|enroll|setup|(?:change|new|update)[-_]?password/i.test(path)
-  const logoutPage = chat && /^\/auth\/logout\/?$/.test(here.pathname) && request.confirmedSignOut
+  const logoutPage = chat && /^\/auth\/logout\/?$/.test(here.pathname)
   const humanPrompt = /verify (?:that )?you are human|请完成人机验证|請完成人機驗證/i
 
   if (/just a moment|security verification|verify (?:that )?you are human|人机验证|人機驗證/i.test(document.title)

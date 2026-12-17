@@ -634,6 +634,18 @@ test('returning home after logout reopens Add account once without repeating log
   }
 })
 
+test('an unexpected ChatGPT logout page recovers into a fresh password login', async t => {
+  const b = browser(t, {
+    url: 'https://chatgpt.com/auth/logout?logout_navigation=fixture',
+    returnFromSignOut: () => {
+      b.navigate({ kind: 'email', url: loginEntry, next: { kind: 'password', text: email, next: verified } })
+    },
+  })
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success', outcome.message)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['email', 'password'])
+})
+
 test('signup recovery can reopen Add account after a fresh login redirects to the signed-in homepage', async t => {
   const home = 'https://chatgpt.com/'
   const current = 'current@example.test'
