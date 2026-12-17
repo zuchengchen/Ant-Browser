@@ -634,6 +634,22 @@ test('returning home after logout reopens Add account once without repeating log
   }
 })
 
+test('an incorrect authenticator code after submit is a rejected TOTP seed', async t => {
+  const b = browser(t, {
+    kind: 'password',
+    text: email,
+    next: {
+      kind: 'totp',
+      url: auth + '/mfa-challenge/fixture',
+      text: 'Check your authenticator app\nIncorrect code. Please try again.',
+    },
+  })
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'failed', outcome.message)
+  assert.equal(outcome.verdict, 'totp_rejected')
+  assert.match(outcome.message, /2FA 已标记为失效/)
+})
+
 test('an unexpected ChatGPT logout page recovers into a fresh password login', async t => {
   const b = browser(t, {
     url: 'https://chatgpt.com/auth/logout?logout_navigation=fixture',

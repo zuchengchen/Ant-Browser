@@ -35,6 +35,7 @@
 .key-desktop textarea { min-height: 216px; resize: vertical; }
 .key-desktop label { display: block; color: var(--muted); font-size: 12px; margin: 10px 0 4px; }
 .key-desktop .err { color: var(--danger); margin: 8px 0; }
+.key-desktop .totp-invalid { color: var(--danger); margin: 0 0 0 8px; font-weight: 700; }
 .key-desktop .gain, .key-desktop .card .meta.gain { color: var(--gain); font-weight: 600; }
 .key-desktop .loss, .key-desktop .card .meta.loss { color: var(--loss); font-weight: 600; }
 .key-desktop .share { font-weight: 400; }

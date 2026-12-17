@@ -67,6 +67,7 @@ export interface RecordItem {
   schedulable_known: boolean;
   password?: string;
   totp_secret?: string;
+  totp_invalid?: boolean;
   fields: FieldValues;
   api_test?: APITestResult;
   version: number;

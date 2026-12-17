@@ -127,7 +127,7 @@ func (g *GPTLoginGrant) Finish(ctx context.Context, current keypouch.LocalGPTCre
 		return false, store.ErrConflict
 	}
 	g.attempt = [32]byte{}
-	if !strings.EqualFold(email, current.Email) || result != "success" && result != "rejected" {
+	if !strings.EqualFold(email, current.Email) || result != "success" && result != "rejected" && result != "totp_rejected" {
 		return false, store.ErrConflict
 	}
 	r, revision, err := g.record(ctx, current)
@@ -140,6 +140,18 @@ func (g *GPTLoginGrant) Finish(ctx context.Context, current keypouch.LocalGPTCre
 		return false, store.ErrConflict
 	}
 	v := c.v
+	if result == "totp_rejected" {
+		if err = v.st.SetTotpInvalid(ctx, r.ID, true); err != nil {
+			return false, err
+		}
+		c.change("record", "login_result", r.ID)
+		c.report()
+		c.signal()
+		return v.loginResultSync, nil
+	}
+	if err = v.st.SetTotpInvalid(ctx, r.ID, false); err != nil {
+		return false, err
+	}
 	if r.LoginStatus != result {
 		if err = v.beginLocalWrite(false); err != nil {
 			return false, err

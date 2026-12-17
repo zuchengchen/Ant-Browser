@@ -462,6 +462,8 @@ WHERE type = 'select' AND id = (
 )
 AND NOT EXISTS (SELECT 1 FROM json_each(field_def.options) WHERE value = '未知');
 `,
+	// 49: mark ChatGPT authenticator seeds that OpenAI rejected, locally only.
+	antTotpInvalidMigration,
 }
 
 const recordLoggedInMigration = `ALTER TABLE record ADD COLUMN logged_in INTEGER NOT NULL DEFAULT 0 CHECK (logged_in IN (0, 1));`

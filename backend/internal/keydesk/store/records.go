@@ -42,6 +42,7 @@ type Record struct {
 	DeletedAt           *string        `json:"deleted_at"`
 	OutlookMailboxUsed  bool           `json:"outlook_mailbox_used,omitempty"`
 	OutlookMailboxEmail string         `json:"outlook_mailbox_email,omitempty"`
+	TotpInvalid         bool           `json:"totp_invalid,omitempty"`
 }
 
 // RecordInput is the editable part of a record.
@@ -932,7 +933,11 @@ func (s *Store) GetRecord(ctx context.Context, id int64, full bool) (Record, err
 	if err != nil {
 		return Record{}, err
 	}
-	return s.view(r, full), nil
+	recs := []Record{s.view(r, full)}
+	if err := s.applyTotpInvalid(ctx, recs); err != nil {
+		return Record{}, err
+	}
+	return recs[0], nil
 }
 
 // ListQuery selects a page of records.
@@ -1355,6 +1360,9 @@ func (s *Store) loadOrdered(ctx context.Context, ids []int64) ([]Record, error) 
 		if rec, ok := byID[id]; ok {
 			items = append(items, rec)
 		}
+	}
+	if err := s.applyTotpInvalid(ctx, items); err != nil {
+		return nil, err
 	}
 	return items, nil
 }

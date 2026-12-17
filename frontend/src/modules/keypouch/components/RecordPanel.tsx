@@ -1195,7 +1195,7 @@ export function RecordPanel(props: {
               </dd>
               <dt>密码</dt>
               <dd><SecretValue value={rec.password ?? ""} what="密码" testid="view-password" /></dd>
-              <dt>2FA</dt>
+              <dt>2FA {rec.totp_invalid ? <span class="totp-invalid" data-testid="totp-invalid">失效</span> : null}</dt>
               <dd>
                 {rec.totp_secret ? (
                   <>
@@ -1388,6 +1388,7 @@ export function RecordPanel(props: {
               </div>
               <label>
                 2FA 密钥（Base32）{" "}
+                {rec?.totp_invalid && sameLoginCredentials(form, rec) ? <span class="totp-invalid" data-testid="edit-totp-invalid">失效</span> : null}{" "}
                 <button type="button" class="link" aria-label={showTotp ? "隐藏2FA种子" : "显示2FA种子"} aria-pressed={showTotp} aria-controls="record-totp" data-testid="toggle-totp-visibility" onClick={() => toggleField("showTotp")}>
                   {showTotp ? "隐藏" : "显示"}
                 </button>{" "}

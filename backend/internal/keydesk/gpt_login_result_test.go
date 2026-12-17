@@ -55,6 +55,37 @@ func TestGPTLoginResultBoundAndQueued(t *testing.T) {
 	}
 }
 
+func TestGPTLoginMarksTotpInvalid(t *testing.T) {
+	c, f, cred := loginFixture(t)
+	grant, err := c.GPTLoginGrant(c.ctx, "linked", cred)
+	if err != nil || grant == nil {
+		t.Fatal("missing grant", err)
+	}
+	token, err := grant.Begin(c.ctx, cred)
+	if err != nil || token == "" {
+		t.Fatal("missing attempt", err)
+	}
+	if _, err := grant.Finish(c.ctx, cred, token, cred.Email, "totp_rejected"); err != nil {
+		t.Fatal(err)
+	}
+	rec, err := c.v.st.GetRecord(c.ctx, cred.RecordID, true)
+	if err != nil || !rec.TotpInvalid {
+		t.Fatalf("totp invalid = %v err=%v", rec.TotpInvalid, err)
+	}
+	token, err = grant.Begin(c.ctx, cred)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grant.Finish(c.ctx, cred, token, cred.Email, "success"); err != nil {
+		t.Fatal(err)
+	}
+	rec, err = c.v.st.GetRecord(c.ctx, cred.RecordID, true)
+	if err != nil || rec.TotpInvalid {
+		t.Fatalf("totp invalid survived success err=%v flag=%v", err, rec.TotpInvalid)
+	}
+	f.check(`EXISTS(SELECT 1 FROM record WHERE id=1 AND login_status='success')`)
+}
+
 func TestGPTLoginResultRejectsStaleAttempt(t *testing.T) {
 	for _, tc := range []struct{ name, setup string }{
 		{"renamed", "UPDATE record SET username='changed@example.invalid' WHERE id=1"},

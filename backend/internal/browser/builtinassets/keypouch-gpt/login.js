@@ -20,6 +20,7 @@ const messages = {
   challenge: ['manual', '请在登录标签页中完成人机验证。'],
   emailCode: ['manual', '请在登录标签页中完成邮箱或短信验证。'],
   authenticator: ['manual', '请在登录标签页中填写身份验证器验证码，或在 KeyPouch 检查 2FA 密钥。'],
+  totpRejected: ['failed', 'OpenAI 未接受身份验证器动态码，本机 2FA 已标记为失效。'],
   passwordRequired: ['manual', '这条记录没有登录密码，请在登录标签页中继续。'],
   passwordIdentity: ['manual', '未能确认密码页的邮箱，请在登录标签页核对账号后继续。'],
   passwordSubmitted: ['submitted', '已在 OpenAI 授权页提交密码，请在该页继续。'],
@@ -520,6 +521,9 @@ function loginPage(request) {
     return captions.some(caption => passwordOptionLabel.test(caption))
   }) : []
   const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
+  if ((authenticator.test(text) || /\/mfa-challenge(?:\/|$)/i.test(here.pathname))
+    && /incorrect code|invalid code|wrong code|验证码不正确|驗證碼不正確|代码不正确|驗證碼錯誤|验证码错误/i.test(text)
+    && guard.submitted.has('totp') && request.stage !== 'totp') return 'totpRejected'
   if (stage) {
     if (button && !enabled(button)) return 'waiting'
   } else if (emailVerification && signupCopy) {
@@ -984,6 +988,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
     }
     if (usedSavedCredential) {
       if (reason === 'success' || reason === 'credentialRejected') outcome.verdict = reason === 'success' ? 'success' : 'rejected'
+      if (reason === 'totpRejected') outcome.verdict = 'totp_rejected'
       if (account.attempt && ['emailCode', 'challenge', 'authenticator'].includes(reason)) outcome.waitForIdentity = true
     }
     return outcome

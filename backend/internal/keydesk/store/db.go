@@ -23,6 +23,7 @@ type Store struct {
 	fields        *fieldCache
 	search        *searchCache
 	recordColumns string
+	totpInvalid   bool
 }
 
 // Options control Open.
@@ -65,6 +66,7 @@ func Open(path string, key []byte, opt Options) (*Store, error) {
 	case slices.Contains(migs, loginVerificationMigration):
 		s.recordColumns = rawCols + ",r.login_status,'',0,0,NULL"
 	}
+	s.totpInvalid = slices.Contains(migs, antTotpInvalidMigration)
 	if err := s.fields.load(context.Background(), db); err != nil {
 		db.Close()
 		return nil, err

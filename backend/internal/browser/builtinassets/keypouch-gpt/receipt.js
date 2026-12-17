@@ -32,8 +32,9 @@ export async function localLoginAttempt(entry, signal) {
 }
 
 export async function sendLoginResult(site, attempt, email, result, signal) {
-  if (!receiptToken(attempt) || !['success', 'rejected'].includes(result)) return
-  const reply = await post(site, '/api/gpt-plugin/login-result', { attempt, email, result }, signal)
+  const mapped = result === 'totp_rejected' ? 'rejected' : result
+  if (!receiptToken(attempt) || !['success', 'rejected'].includes(mapped)) return
+  const reply = await post(site, '/api/gpt-plugin/login-result', { attempt, email, result: mapped }, signal)
   return reply !== null
 }
 
@@ -51,7 +52,7 @@ export async function desktopLoginAttempt(binding, email, signal) {
 }
 
 export async function sendDesktopLoginResult(binding, attempt, email, result, signal) {
-  if (!receiptToken(attempt) || !['success', 'rejected'].includes(result)) return null
+  if (!receiptToken(attempt) || !['success', 'rejected', 'totp_rejected'].includes(result)) return null
   const reply = await desktopReceipt(binding, email, signal, { attempt, result })
   return reply?.localSaved === true ? reply : null
 }

@@ -148,6 +148,17 @@ func setManualLoginStatus(ctx context.Context, tx *sql.Tx, id int64, status *str
 	return err
 }
 
+const antTotpInvalidMigration = `
+CREATE TABLE ant_totp_invalid (
+    record_id INTEGER PRIMARY KEY REFERENCES record(id) ON DELETE CASCADE,
+    marked_at TEXT NOT NULL
+);
+CREATE TRIGGER ant_totp_invalid_cleared AFTER UPDATE OF totp_secret ON record
+WHEN OLD.totp_secret IS NOT NEW.totp_secret BEGIN
+    DELETE FROM ant_totp_invalid WHERE record_id=NEW.id;
+END;
+`
+
 const sub2APIFieldsMigration = "-- v29: default fields for GPT OAuth account information"
 
 var infoRoles = []string{"subscription", "quota", "expiry_date", "points", "reset_cards", "intelligence"}
