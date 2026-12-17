@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.37.js')
-  assert.equal(manifest.version, '1.0.37')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.38.js')
+  assert.equal(manifest.version, '1.0.38')
   assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
@@ -219,7 +219,7 @@ test('rebind checks login first, syncs KeyPouch after verification, then signs i
     ['login', '检查并登录 GPT 账号'],
     ['account', '修改 ChatGPT 账号邮箱'],
     ['verify', '到接码地址读取验证码'],
-    ['sync', '同步 KeyPouch 账号名和实例名'],
+    ['sync', '保存本机账号名和实例名'],
     ['relogin', '登录 GPT 账号'],
     ['billing', '修改收据邮箱和账单邮箱'],
     ['sessions', '退出其他登录会话'],
@@ -898,11 +898,14 @@ const rebindMailbox = {
   emailCodeURL: 'https://inbox.example.test/private-fixture',
   gptPassword: 'password-fixture', totpSecret: 'seed-fixture',
 }
+const recordUid = 'abcdef0123456789abcdef0123456789'
 const confirmedRename = {
-  ok: true, profileName: 'ops ' + rebindMailbox.outlookEmail, usernameUpdated: true, localSaved: true,
-  usernameSkipped: '', usernameError: '', conflict: false, pending: false, offline: false,
+  ok: true, profileName: 'ops ' + rebindMailbox.outlookEmail, localSaved: true,
+  localCommitted: true, recordUid, version: 8, conflict: false, pending: false,
 }
-const offlineRename = { ...confirmedRename, usernameUpdated: false, pending: true, offline: true }
+const pendingRename = { ...confirmedRename, pending: true }
+const preflightReply = { ok: true, localReady: true, recordUid, version: 7 }
+
 
 test('writeback needs the confirmed settings email, an explicit receipt and an unambiguous result', async t => {
   let reply, calls = 0
@@ -910,7 +913,7 @@ test('writeback needs the confirmed settings email, an explicit receipt and an u
     calls++
     return Response.json(reply)
   })
-  const save = account => syncMailboxToKeyPouch(rebindMailbox, () => {}, account)
+  const save = account => syncMailboxToKeyPouch(rebindMailbox, () => {}, account, preflightReply)
   const current = { matches: true, current: rebindMailbox.outlookEmail }
   for (const state of [null, { signedOut: true }, { matches: true, current: 'unrelated@example.test' }]) {
     await assert.rejects(save(state), /官网尚未确认/)
@@ -920,10 +923,13 @@ test('writeback needs the confirmed settings email, an explicit receipt and an u
     { ok: true, usernameError: 'local-protocol' },
     { ok: true, usernameUpdated: true, profileName: confirmedRename.profileName },
     { ...confirmedRename, usernameError: 'private-fixture' },
-    { ...confirmedRename, usernameSkipped: 'current' },
+    { ...confirmedRename, recordUid: 'other' },
+    { ...confirmedRename, version: undefined },
+    { ...confirmedRename, version: 6 },
+    { ...confirmedRename, version: 9 },
     { ...confirmedRename, conflict: true }, { ...confirmedRename, profileName: 'other@example.test' },
-    { ...offlineRename, localSaved: false }, { ...offlineRename, offline: false },
-    { ...offlineRename, usernameUpdated: true },
+    { ...pendingRename, localSaved: false }, { ...pendingRename, localCommitted: false },
+    { ...pendingRename, pending: undefined },
   ]) {
     await assert.rejects(save(current), error => {
       assert.equal(error.pauseRebind, true)
@@ -932,12 +938,12 @@ test('writeback needs the confirmed settings email, an explicit receipt and an u
       return true
     })
   }
-  reply = { ...confirmedRename, localSaved: false, usernameUpdated: false, usernameSkipped: 'current' }
-  assert.match((await save(current)).note, /实例缓存.*已确认/)
-  assert.equal(calls, 10)
+  reply = pendingRename
+  assert.match((await save(current)).note, /本机账号列表.*待同步/)
+  assert.equal(calls, 13)
 })
 
-function rebindRunFixture(t, replies, signedOut = false) {
+function rebindRunFixture(t, replies, signedOut = false, preflight = preflightReply) {
   let now = Date.now()
   t.mock.method(Date, 'now', () => now)
   const delay = globalThis.setTimeout
@@ -986,8 +992,10 @@ function rebindRunFixture(t, replies, signedOut = false) {
     } },
   }
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const request = JSON.parse(init.body)
+    requests.push(request)
+    if (request.preflight) return Response.json(preflight, { status: preflight.ok ? 200 : 409 })
     calls.push('writeback')
-    requests.push(JSON.parse(init.body))
     const next = replies.shift()
     return typeof next === 'number' ? Response.json({ ok: false }, { status: next }) : Response.json(next)
   })
@@ -998,44 +1006,43 @@ function rebindRunFixture(t, replies, signedOut = false) {
 }
 
 test('a sign-out alone never triggers a rename and progress never exposes the code', async t => {
-  const { calls, steps, run, requests } = rebindRunFixture(t, [confirmedRename], true)
+  const { calls, steps, run, requests } = rebindRunFixture(t, [confirmedRename, confirmedRename], true)
   assert.equal(await run(), true)
   assert.ok(calls.indexOf('signed-out') >= 0)
   assert.ok(calls.indexOf('verified') > calls.indexOf('signed-out'))
   assert.ok(calls.indexOf('writeback') > calls.indexOf('verified'))
   assert.ok(calls.indexOf('billingEmailState') > calls.indexOf('writeback'))
-  assert.deepEqual(requests, [{
-    from: rebindMailbox.gptEmail, to: rebindMailbox.outlookEmail, site: rebindMailbox.site,
-    profileId: rebindMailbox.profileId, recordId: rebindMailbox.recordId, checkOnly: false,
-  }])
+  assert.deepEqual(requests.map(({ preflight, checkOnly, recordUid, version }) => [preflight, checkOnly, recordUid, version]), [
+    [true, true, '', 0], [false, false, recordUid, 7], [false, true, recordUid, 8],
+  ])
   assert.equal(steps.at(-1).step, 'done')
-  assert.match(steps.at(-1).message, /账号列表.*已确认.*本次登录早于换绑保存，未回填登录状态。请重新验证。/)
+  assert.match(steps.at(-1).message, /账号列表.*本次登录早于换绑保存，未回填登录状态。请重新验证。/)
   assert.doesNotMatch(JSON.stringify(steps), /123456|private-fixture|password-fixture|seed-fixture/)
 })
 
-test('a confirmed offline save may finish all steps but reports pending synchronization', async t => {
-  const { calls, steps, run, requests } = rebindRunFixture(t, [offlineRename, offlineRename])
+test('a confirmed local save may finish all steps while website sync is pending', async t => {
+  const { calls, steps, run, requests } = rebindRunFixture(t, [pendingRename, { ...pendingRename, version: 9 }])
   assert.equal(await run(), true)
-  assert.deepEqual(requests.map(item => item.checkOnly), [false, true])
+  assert.deepEqual(requests.map(item => item.checkOnly), [true, false, true])
   assert.ok(calls.includes('billingEmailState') && calls.includes('logoutOtherSessions') && calls.includes('updateSignInApps'))
   assert.equal(steps.at(-1).step, 'done')
-  assert.match(steps.at(-1).message, /离线.*待同步/)
+  assert.match(steps.at(-1).message, /本机.*待同步/)
   assert.doesNotMatch(steps.at(-1).message, /本次登录早于换绑保存/)
 })
 
 test('a 409 never falls back to a protocol write or performs later actions', async t => {
   const { calls, steps, run, requests } = rebindRunFixture(t, [409])
   await assert.rejects(run(), /冲突.*保留/)
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
   assert.ok(calls.includes('verified') && calls.includes('writeback'))
   assert.ok(!calls.includes('billingEmailState') && !calls.includes('logoutOtherSessions'))
   assert.ok(!steps.some(item => ['sessions', 'apps', 'done'].includes(item.step)))
 })
 
 test('a conflict found after reconnecting during billing stops before session cleanup', async t => {
-  const { calls, steps, run, requests } = rebindRunFixture(t, [offlineRename, { ...offlineRename, conflict: true }])
+  const { calls, steps, run, requests } = rebindRunFixture(t, [pendingRename, { ...pendingRename, conflict: true }])
   await assert.rejects(run(), /冲突.*保留/)
-  assert.deepEqual(requests.map(item => item.checkOnly), [false, true])
+  assert.deepEqual(requests.map(item => item.checkOnly), [true, false, true])
   assert.ok(calls.includes('billingEmailState') && !calls.includes('logoutOtherSessions'))
   assert.ok(!steps.some(item => ['sessions', 'apps', 'done'].includes(item.step)))
 })
@@ -1043,8 +1050,23 @@ test('a conflict found after reconnecting during billing stops before session cl
 test('a failed local save stops before billing and retains sessions', async t => {
   const { calls, steps, run, requests } = rebindRunFixture(t, [500])
   await assert.rejects(run(), /本机保存失败.*保留/)
-  assert.equal(requests.length, 1)
+  assert.equal(requests.length, 2)
   assert.ok(calls.includes('verified') && calls.includes('writeback'))
   assert.ok(!calls.includes('billingEmailState') && !calls.includes('logoutOtherSessions'))
   assert.ok(!steps.some(item => ['sessions', 'apps', 'done'].includes(item.step)))
+})
+
+test('missing local binding stops before any change to the OpenAI account', async t => {
+  const fixture = rebindRunFixture(t, [], false, { ok: false, bindingRequired: true })
+  await assert.rejects(fixture.run(), /从 Ant 账号列表打开/)
+  assert.deepEqual(fixture.calls, [])
+  assert.equal(fixture.requests.length, 1)
+  assert.equal(fixture.requests[0].preflight, true)
+})
+
+test('an older Ant reply without a record version stops before changing the OpenAI account', async t => {
+  const fixture = rebindRunFixture(t, [], false, { ...preflightReply, version: undefined })
+  await assert.rejects(fixture.run(), /从 Ant 账号列表打开/)
+  assert.deepEqual(fixture.calls, [])
+  assert.equal(fixture.requests.length, 1)
 })

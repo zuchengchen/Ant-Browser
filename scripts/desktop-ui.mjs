@@ -383,6 +383,45 @@ check('恢复草稿默认显示全部敏感字段，可单项或统一隐藏，�
   await assertNoSecret()
   await click('panel-close')
 })
+check('本机分组和记录详情按需请求网站批量进度与配对设备', async () => {
+  const remembered = await page.evaluate(async () => {
+    const bridge = window.go.main.App
+    const {site} = await bridge.KeyDesktopStatus()
+    const session = await bridge.KeyDesktopRequest('GET', '/api/session', '')
+    const {user} = JSON.parse(session.body)
+    const key = `${site}:keymemo-ant-device-${user.id}`
+    const previous = localStorage.getItem(key)
+    localStorage.setItem(key, 'fixture-remembered-device')
+    return {key, previous}
+  })
+  try {
+    const start = report.calls.length
+    await id('group-item').first().click()
+    await visible(id('refresh-all-info'))
+    await visible(row())
+    await row().click()
+    await visible(id('record-view'))
+    await visible(id('ant-create-paired-instance'))
+    await frame()
+    const passive = report.calls.slice(start)
+    assert.ok(passive.some(c => c.verb === 'GET' && /^\/api\/records\/[0-9]+$/.test(c.path) && c.status === 200),
+      '本机记录详情未实际读取')
+    assert.deepEqual(passive.filter(c => c.path === '/api/records/refresh-info' || c.path?.endsWith('/ant-instance-opens') || c.path?.startsWith('/api/ant/')), [],
+      '本机浏览触发了网站批量进度或配对请求')
+    await click('refresh-all-progress')
+    await visible(page.getByText('尚无批量更新记录', {exact:true}))
+    assert.equal(report.calls.slice(start).filter(c => c.verb === 'GET' && c.path === '/api/records/refresh-info' && c.status === 200).length, 1,
+      '用户主动查看网站批量进度时没有发起一次成功请求')
+    await click('panel-close')
+    await click('group-all')
+    await visible(id('record-list'))
+  } finally {
+    await page.evaluate(({key, previous}) => {
+      if (previous === null) localStorage.removeItem(key)
+      else localStorage.setItem(key, previous)
+    }, remembered)
+  }
+})
 check('网站修改同一账号，三秒内自动刷新桌面列表', async () => {
   await web.bringToFront()
   await webRow().click()

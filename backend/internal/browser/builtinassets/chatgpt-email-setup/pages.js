@@ -1,6 +1,8 @@
 export function pageCall(action, arg, readerURL) {
   // A reused tab can navigate between opening the reader and filling it.
   if (action.startsWith('hotmail') && location.origin + '/' !== readerURL) return null
+  if (['securityState', 'passwordChangeConfirmed', 'submitNewPassword', 'submitTOTP'].includes(action) &&
+      !['https://chatgpt.com', 'https://auth.openai.com'].includes(location.origin)) return null
   const visible = e => {
     if (!e) return false
     const style = getComputedStyle(e)
@@ -328,6 +330,9 @@ export function pageCall(action, arg, readerURL) {
       sw.click()
       return true
     },
+    passwordChangeConfirmed: () => /^(?:password (?:has been )?(?:changed|reset|updated)(?: successfully)?|your password has been (?:changed|reset|updated)(?: successfully)?|密码(?:已|修改)成功|密码已(?:更改|重置|更新))[.!。]?$/im.test(
+      document.querySelector('main')?.innerText || document.body?.innerText || ''
+    ),
     submitNewPassword: async () => {
       const box = dialogs().at(-1) || document
       const passwords = [...box.querySelectorAll('input[type="password"]')].filter(visible)
@@ -376,9 +381,10 @@ export function pageCall(action, arg, readerURL) {
       return 'submitted'
     },
     accountEmail: () => {
+      if (location.origin !== 'https://chatgpt.com') return ''
       const change = buttons().find(el => /change email|更改邮箱|更换邮箱/i.test(labelOf(el)))
-      return /change email:\s*(\S+@\S+)/i.exec(change ? labelOf(change) : '')?.[1]
-        || (document.querySelector('main')?.innerText.match(/Email\nThe email address linked to your account\n(\S+@\S+)/i) || [])[1]
+      return /(?:change email|更改邮箱|更换邮箱)[:：]\s*(\S+@\S+)/i.exec(change ? labelOf(change) : '')?.[1]
+        || (document.querySelector('main')?.innerText.match(/(?:Email|邮箱)\s*\n(?:The email address linked to your account|与你的账号关联的电子邮件地址)\s*\n(\S+@\S+)/i) || [])[1]
         || ''
     },
     pageText: () => document.body?.innerText || '',

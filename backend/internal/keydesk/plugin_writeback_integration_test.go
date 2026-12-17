@@ -92,4 +92,38 @@ func desktopPluginWriteback(t *testing.T) {
 	}
 	need(t, applied == 2 && denied == 1, "实际记录写入 %d 次，冲突 %d 次", applied, denied)
 	t.Log("已核对本机换绑、登录状态、掉线重启、同邮箱记录隔离、联网回读和旧凭据冲突")
+
+	d.stopped()
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("APPDATA", t.TempDir())
+	oldCache := delivered
+	oldCache.Password = "legacy-" + fixtureID()
+	oldCache.LoginSecretsPending = true
+	check(t, keypouch.SaveLocalGPTCredential(d.installation, profile, oldCache))
+	review := d.items("conflicts", testRow{}).Items
+	need(t, len(review) == 1 && review[0].Local["password"] == oldCache.Password && review[0].Remote["password"] == password,
+		"旧凭据和较新正式版本未同时提供核对")
+	d.control("resolve", testRow{"id": review[0].ID, "choices": testRow{"password": "local"}})
+	beforeCount := len(s.web.history(t, record.ID))
+	need(t, d.Status().Pending == 1 && *s.web.read(t, record.ID).Password == password,
+		"核对结果未先提交本机或直接写入网站")
+	d.close()
+	d.open(nil)
+	d.waitRecord(record.ID, func(r store.Record) bool {
+		return r.Password != nil && *r.Password == oldCache.Password
+	})
+	var reviewed bool
+	for _, entry := range d.history("record", review[0].Entity) {
+		if entry.Action == "legacy_login" {
+			item := decodeTest[snapshot](t, d.control("snapshot", testRow{"id": entry.ID}))
+			reviewed = item.Before["password"] == password && item.Cached["password"] == oldCache.Password && item.After["password"] == oldCache.Password
+		}
+	}
+	need(t, reviewed, "重启后未保留旧凭据的加密处理历史")
+	d.link.connect()
+	d.synced()
+	needsPassword := s.web.read(t, record.ID).Password
+	need(t, needsPassword != nil && *needsPassword == oldCache.Password && len(s.web.history(t, record.ID)) == beforeCount+1,
+		"选定凭据未同步或历史出现重复")
+	t.Log("已核对旧凭据选择、离线重启、加密处理历史和联网后单次记录修改")
 }

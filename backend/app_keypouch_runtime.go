@@ -14,6 +14,7 @@ import (
 func (a *App) connectKeyPouchRuntime(device *keypouch.Device) {
 	a.keyPouchRuntimeMu.Lock()
 	a.keyPouchRuntimeDevice = device
+	a.keyPouchRuntimeProfiles = nil
 	if a.keyPouchRuntimeCancel != nil {
 		a.keyPouchRuntimeCancel()
 	}
@@ -68,14 +69,24 @@ func (a *App) notifyKeyPouchRuntime() {
 	}
 }
 
+func (a *App) notifyKeyPouchProfileRuntime(profileID string) {
+	a.keyPouchRuntimeMu.Lock()
+	paired := a.keyPouchRuntimeProfiles[profileID]
+	if paired {
+		a.notifyKeyPouchRuntime()
+	}
+	a.keyPouchRuntimeMu.Unlock()
+}
+
 func (a *App) runKeyPouchRuntime(ctx context.Context, post func(context.Context, string, any, any) error) {
 	reporter := keypouch.Reporter{
-		Post: func(ctx context.Context, path string, body, response any) error {
-			err := post(ctx, path, body, response)
-			if err == nil && path == "/api/ant/device/instance-runtime/bindings" {
-				a.schedulePendingKeyPouchLoginSecretsFlush()
+		Post: post,
+		Bindings: func(profiles map[string]bool) {
+			a.keyPouchRuntimeMu.Lock()
+			defer a.keyPouchRuntimeMu.Unlock()
+			if ctx.Err() == nil {
+				a.keyPouchRuntimeProfiles = profiles
 			}
-			return err
 		},
 		Snapshot: func(ctx context.Context, ids []string) (map[string]bool, error) {
 			return a.keyPouchRuntimeSnapshot(ctx, ids, keyPouchRunningDirs)

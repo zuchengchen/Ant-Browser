@@ -53,6 +53,9 @@ type LaunchRequest struct {
 
 // ChatGPTRebindApplyRequest is the local HTTP payload from the rebind extension.
 type ChatGPTRebindApplyRequest struct {
+	Preflight bool
+	RecordUID string
+	Version   int64
 	CheckOnly bool
 	ProfileID string
 	From      string
@@ -61,8 +64,13 @@ type ChatGPTRebindApplyRequest struct {
 	RecordID  int64
 }
 
-// ChatGPTRebindApplyReply reports local rename and KeyPouch username sync.
+// ChatGPTRebindApplyReply reports a local binding check or completed local save.
 type ChatGPTRebindApplyReply struct {
+	LocalReady      bool
+	LocalCommitted  bool
+	BindingRequired bool
+	RecordUID       string
+	Version         int64
 	LocalSaved      bool
 	Pending         bool
 	Offline         bool
@@ -80,6 +88,9 @@ type ChatGPTRebindApplier interface {
 
 // ChatGPTEmailSetupApplyRequest is the local HTTP payload from the email-login extension.
 type ChatGPTEmailSetupApplyRequest struct {
+	CheckOnly  bool
+	RecordUID  string
+	Version    int64
 	Email      string
 	Site       string
 	RecordID   int64
@@ -87,13 +98,18 @@ type ChatGPTEmailSetupApplyRequest struct {
 	TOTPSecret string
 }
 
-// ChatGPTEmailSetupApplyReply reports KeyPouch password/TOTP write-back.
+// ChatGPTEmailSetupApplyReply reports a local binding check or completed local save.
 type ChatGPTEmailSetupApplyReply struct {
-	LocalSaved bool
-	Updated    bool
-	Skipped    string
-	Error      string
-	Pending    bool
+	LocalReady      bool
+	LocalCommitted  bool
+	BindingRequired bool
+	RecordUID       string
+	Version         int64
+	LocalSaved      bool
+	Updated         bool
+	Skipped         string
+	Error           string
+	Pending         bool
 }
 
 // ChatGPTEmailSetupRecordRequest asks Ant for this instance's mailbox raw info.

@@ -67,6 +67,7 @@ func TestBoundLoginRequiresCurrentIdentityAndAtomicQueue(t *testing.T) {
 		{"recovery", "INSERT INTO desk_kv VALUES('recovery','needed')"},
 		{"unresolved conflict", `INSERT INTO desk_pending(op,kind,id,uid) VALUES('pending','record','1','uid');
 			INSERT INTO desk_conflict(op) VALUES('pending')`},
+		{"queue trigger missing", "DROP TRIGGER desk_queue_UPDATE"},
 		{"queue failure", "CREATE TRIGGER reject_login BEFORE INSERT ON desk_pending BEGIN SELECT RAISE(ABORT,'fixture'); END"},
 		{"history failure", "CREATE TRIGGER reject_login BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT,'fixture'); END"},
 	} {

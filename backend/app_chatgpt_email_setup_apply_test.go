@@ -2,7 +2,6 @@ package backend
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -92,46 +91,41 @@ func TestLookupChatGPTEmailSetupRecordUsesLocalVault(t *testing.T) {
 	}
 }
 
-func TestChatGPTEmailSetupSavesLocalBeforeKeyPouch(t *testing.T) {
+func TestChatGPTEmailSetupLegacyPairedRequiresDesktopBinding(t *testing.T) {
 	isolateKeyPouchUser(t)
 	app, _ := startPersistenceTestApp(t)
-	const email, site = "user@example.test", "https://keys.example.test"
-	seed := localGPTCredential{Site: site, RecordID: 41, Email: email, RawInfo: email + "|mail|token|client"}
+	defer app.closeKeyDesktop()
+	const email = "user@example.test"
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer server.Close()
+	t.Setenv("ANT_KEYPOUCH_URL", server.URL)
+	if _, err := app.keyPouchDevice(server.URL, true); err != nil {
+		t.Fatal(err)
+	}
+	seed := localGPTCredential{Site: server.URL, RecordID: 41, Email: email,
+		Password: "previous-fixture", LoginSecretsPending: true}
 	if err := app.saveLocalGPTCredential("target", seed); err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
-	passwordResult, err := app.handleChatGPTEmailSetupApplied(ctx, chatGPTEmailSetupApplied{
-		Email: email, Site: site, RecordID: 41, Password: "ChatGPT-pass-12",
+	checked, err := app.handleChatGPTEmailSetupApplied(context.Background(), chatGPTEmailSetupApplied{
+		Email: email, Site: server.URL, RecordID: seed.RecordID, CheckOnly: true,
 	})
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !checked.BindingRequired || checked.LocalReady {
+		t.Fatal("preflight allowed a legacy paired-only record")
 	}
-	if !passwordResult.Pending || passwordResult.Error == "" {
-		t.Fatalf("password apply = %+v", passwordResult)
+	result, err := app.handleChatGPTEmailSetupApplied(context.Background(), chatGPTEmailSetupApplied{
+		Email: email, Site: server.URL, RecordID: seed.RecordID, Password: "newer-fixture",
+	})
+	if err == nil || !result.BindingRequired || result.LocalSaved || result.LocalCommitted {
+		t.Fatal("legacy paired-only record did not require desktop binding")
 	}
 	stored, err := app.readLocalGPTCredential("target")
-	if err != nil || stored == nil || stored.Password != "ChatGPT-pass-12" || stored.TOTPSecret != "" ||
-		!stored.LoginSecretsPending || stored.RawInfo != seed.RawInfo {
-		t.Fatalf("password local = %+v err=%v", stored, err)
-	}
-	totpResult, err := app.handleChatGPTEmailSetupApplied(ctx, chatGPTEmailSetupApplied{
-		Email: email, Site: site, RecordID: 41, TOTPSecret: "JBSWY3DPEHPK3PXP",
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !totpResult.Pending {
-		t.Fatalf("totp apply = %+v", totpResult)
-	}
-	stored, err = app.readLocalGPTCredential("target")
-	if err != nil || stored == nil || stored.Password != "ChatGPT-pass-12" || stored.TOTPSecret != "JBSWY3DPEHPK3PXP" || !stored.LoginSecretsPending {
-		t.Fatalf("merged local = %+v err=%v", stored, err)
-	}
-	app.flushPendingKeyPouchLoginSecrets(ctx)
-	still, err := app.readLocalGPTCredential("target")
-	if err != nil || still == nil || !still.LoginSecretsPending {
-		t.Fatalf("pending after failed flush = %+v err=%v", still, err)
+	if err != nil || stored == nil || *stored != seed || requests.Load() != 0 {
+		t.Fatal("rejected write changed old pending content or contacted Key")
 	}
 }
 
@@ -179,112 +173,6 @@ func TestChatGPTEmailSetupRejectsMismatchedOrInvalidWrite(t *testing.T) {
 	for _, id := range []string{"target", "untouched"} {
 		if got, err := app.readLocalGPTCredential(id); err != nil || got == nil || *got != stored {
 			t.Fatal("ambiguous write changed a local credential")
-		}
-	}
-}
-
-func TestChatGPTEmailSetupRequiresExplicitSyncConfirmation(t *testing.T) {
-	isolateKeyPouchUser(t)
-	app, _ := startPersistenceTestApp(t)
-	const email = "Owner@example.test"
-	samples := []string{
-		`{"skipped":"unavailable"}`,
-		`{"skipped":"unavailable","updated":true}`,
-		`{"pending":true,"updated":true}`,
-		`{"error":"rejected","updated":true}`,
-		`{"ok":false,"updated":true}`,
-		`{}`,
-		`{"updated":true}`,
-	}
-	replies := make(chan string, len(samples))
-	for _, sample := range samples {
-		replies <- sample
-	}
-	close(replies)
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var in struct {
-			Email string `json:"email"`
-		}
-		if r.URL.Path != "/api/ant/device/records/login-secrets" || json.NewDecoder(r.Body).Decode(&in) != nil || in.Email != email {
-			t.Error("sync did not use the stored identity")
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		response, ok := <-replies
-		if !ok {
-			t.Error("unexpected extra sync")
-			http.Error(w, "invalid request", http.StatusBadRequest)
-			return
-		}
-		_, _ = w.Write([]byte(response))
-	}))
-	defer server.Close()
-	if _, err := app.keyPouchDevice(server.URL, true); err != nil {
-		t.Fatal(err)
-	}
-	before := localGPTCredential{
-		Site: server.URL, RecordID: 23, Email: email,
-		TOTPSecret: "JBSWY3DPEHPK3PXP", RawInfo: "test snapshot",
-	}
-	if err := app.saveLocalGPTCredential("target", before); err != nil {
-		t.Fatal(err)
-	}
-	applied := chatGPTEmailSetupApplied{
-		Site: before.Site, RecordID: before.RecordID, Email: strings.ToLower(email), Password: "example-after",
-	}
-	ctx := context.Background()
-	reply, err := app.handleChatGPTEmailSetupApplied(ctx, applied)
-	if err != nil || reply.Updated || !reply.Pending || reply.Skipped != "unavailable" {
-		t.Fatalf("skip reported incorrectly: %+v %v", reply, err)
-	}
-	expect := before
-	expect.Password = applied.Password
-	for remaining := len(samples) - 1; remaining >= 0; remaining-- {
-		if remaining < len(samples)-1 {
-			app.flushPendingKeyPouchLoginSecrets(ctx)
-		}
-		expect.LoginSecretsPending = remaining > 0
-		got, err := app.readLocalGPTCredential("target")
-		if err != nil || got == nil || *got != expect || len(replies) != remaining {
-			t.Fatalf("unexpected local snapshot with %d replies left", remaining)
-		}
-	}
-	app.flushPendingKeyPouchLoginSecrets(ctx)
-}
-
-func TestChatGPTEmailSetupLateRetryCannotAcknowledgeNewerWrite(t *testing.T) {
-	isolateKeyPouchUser(t)
-	app, _ := startPersistenceTestApp(t)
-	const email = "owner@example.test"
-	var calls atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if calls.Add(1) == 1 {
-			// Stage a newer local value while the old write is still in flight.
-			reply, err := app.handleChatGPTEmailSetupApplied(r.Context(), chatGPTEmailSetupApplied{
-				Site: "http://" + r.Host, RecordID: 23, Email: email, Password: "second-example",
-			})
-			if err != nil || !reply.Pending || reply.Updated {
-				t.Errorf("overlapping write reported incorrectly: %+v %v", reply, err)
-			}
-		}
-		_, _ = w.Write([]byte(`{"updated":true}`))
-	}))
-	defer server.Close()
-	if _, err := app.keyPouchDevice(server.URL, true); err != nil {
-		t.Fatal(err)
-	}
-	first := localGPTCredential{
-		Site: server.URL, RecordID: 23, Email: email,
-		Password: "first-example", LoginSecretsPending: true,
-	}
-	if err := app.saveLocalGPTCredential("target", first); err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []int32{1, 2} {
-		app.flushPendingKeyPouchLoginSecrets(context.Background())
-		got, err := app.readLocalGPTCredential("target")
-		if err != nil || got == nil || got.Password != "second-example" || got.LoginSecretsPending != (want == 1) || calls.Load() != want {
-			t.Fatalf("newer snapshot did not retain the expected sync state after retry %d", want)
 		}
 	}
 }

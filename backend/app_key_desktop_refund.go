@@ -117,6 +117,5 @@ func (a *App) openDesktopRefund(ctx context.Context, store desktopProfileStore, 
 	if reason := a.focusKeyPouchWindowInWorkspace(ctx, req.profileID, focus, workspace); reason != "" {
 		return desktopProfileFailure(reason)
 	}
-	a.notifyKeyPouchRuntime()
 	return a.startKeyPouchGPTLogin(ctx, req.profileID, recheck)
 }

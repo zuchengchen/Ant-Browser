@@ -175,9 +175,6 @@ func (a *App) syncKeyPouchCredential(ctx context.Context, device *keypouch.Devic
 	if err := a.saveLocalGPTCredential(id, credential); err != nil {
 		return err
 	}
-	if credential.LoginSecretsPending {
-		a.schedulePendingKeyPouchLoginSecretsFlush()
-	}
 	return nil
 }
 

@@ -6,12 +6,10 @@ import (
 	"encoding/json"
 	"errors"
 	"net/mail"
-	"os"
 	"strings"
 	"time"
 
 	"ant-chrome/backend/internal/browser"
-	"ant-chrome/backend/internal/keydesk"
 	"ant-chrome/backend/internal/keydesk/store"
 	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/launchcode"
@@ -21,6 +19,9 @@ import (
 const chatGPTRebindAppliedPrefix = "ant-browser://chatgpt-rebind/applied/"
 
 type chatGPTRebindApplied struct {
+	Preflight bool   `json:"-"`
+	RecordUID string `json:"-"`
+	Version   int64  `json:"-"`
 	CheckOnly bool   `json:"-"`
 	ProfileID string `json:"profileId,omitempty"`
 	From      string `json:"from,omitempty"`
@@ -30,6 +31,11 @@ type chatGPTRebindApplied struct {
 }
 
 type chatGPTRebindApplyResult struct {
+	LocalReady      bool
+	LocalCommitted  bool
+	BindingRequired bool
+	RecordUID       string
+	Version         int64
 	LocalSaved      bool   `json:"localSaved"`
 	Pending         bool   `json:"pending"`
 	Offline         bool   `json:"offline"`
@@ -76,6 +82,9 @@ func ParseChatGPTRebindLink(raw string) (chatGPTRebindApplied, bool) {
 }
 
 func (applied chatGPTRebindApplied) validate() error {
+	if applied.Version < 0 || applied.Version > 0 && applied.RecordUID == "" {
+		return errors.New("换绑结果的绑定版本无效")
+	}
 	if !validRebindAccountEmail(applied.To) {
 		return errors.New("换绑结果缺少有效的 Outlook 邮箱")
 	}
@@ -121,7 +130,7 @@ func HandleChatGPTRebindLink(a *App, raw string) {
 }
 
 func (a *App) ApplyChatGPTRebindFromLaunch(req launchcode.ChatGPTRebindApplyRequest) (launchcode.ChatGPTRebindApplyReply, error) {
-	applied := chatGPTRebindApplied{CheckOnly: req.CheckOnly, ProfileID: req.ProfileID, From: req.From, To: req.To, Site: req.Site, RecordID: req.RecordID}
+	applied := chatGPTRebindApplied{Preflight: req.Preflight, RecordUID: req.RecordUID, Version: req.Version, CheckOnly: req.CheckOnly, ProfileID: req.ProfileID, From: req.From, To: req.To, Site: req.Site, RecordID: req.RecordID}
 	if err := applied.validate(); err != nil {
 		return launchcode.ChatGPTRebindApplyReply{}, err
 	}
@@ -129,6 +138,7 @@ func (a *App) ApplyChatGPTRebindFromLaunch(req launchcode.ChatGPTRebindApplyRequ
 	defer cancel()
 	result, err := a.handleChatGPTRebindApplied(ctx, applied)
 	return launchcode.ChatGPTRebindApplyReply{
+		LocalReady: result.LocalReady, LocalCommitted: result.LocalCommitted, BindingRequired: result.BindingRequired, RecordUID: result.RecordUID, Version: result.Version,
 		LocalSaved: result.LocalSaved, Pending: result.Pending, Offline: result.Offline, Conflict: result.Conflict,
 		ProfileName: result.ProfileName, UsernameUpdated: result.UsernameUpdated,
 		UsernameSkipped: result.UsernameSkipped, UsernameError: result.UsernameError,
@@ -183,8 +193,6 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 		result.Conflict = true
 		return result, errors.New("换绑站点或记录不匹配，请重新核对绑定")
 	}
-	var profileID string
-	var receipt *keydesk.RebindReceipt
 	err := func() error {
 		m := a.browserMgr
 		m.Mutex.Lock()
@@ -194,7 +202,6 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 			result.Conflict = true
 			return errors.New("无法核对换绑实例，请检查绑定")
 		}
-		profileID = p.ProfileId
 		nextName := renamedProfileName(p.ProfileName, applied.From, applied.To)
 		if nextName == "" {
 			return errors.New("换绑后的实例名无效")
@@ -224,22 +231,51 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 			result.Conflict = true
 			return errors.New("实例名与换绑记录不一致，请核对后重试")
 		}
-		if applied.CheckOnly {
-			// The site may have rejected an offline change while the plugin
-			// was checking billing. Never replay the rename to answer a poll.
-			if oldOutlook == nil ||
-				nextName != previousName || !strings.EqualFold(oldOutlook.RecordEmail, applied.To) ||
+		if oldOutlook == nil {
+			result.Conflict = true
+			return errors.New("无法核对源邮箱与目标 Outlook 邮箱，请重新同步实例")
+		}
+		from := applied.From
+		version := applied.Version
+		if applied.Preflight || applied.CheckOnly {
+			version = 0
+		}
+		if applied.CheckOnly && !applied.Preflight {
+			// Billing can take a while. Verify the current local record and caches before
+			// closing other sessions. This request never repeats the write.
+			if nextName != previousName || !strings.EqualFold(oldOutlook.RecordEmail, applied.To) ||
 				oldGPT != nil && !strings.EqualFold(oldGPT.Email, applied.To) {
 				result.Conflict = true
 				return errors.New("实例绑定已变化，请核对后重试")
 			}
-			receipt, err = a.keyDesktop().SaveBoundRebind(ctx, applied.Site, applied.RecordID, profileID, applied.To, applied.To)
-			if err != nil || receipt == nil {
-				result.Conflict = true
-				return errors.New("未能确认本机账号状态")
-			}
+			from = applied.To
+		}
+		local, err := a.keyDesktop().CheckBoundRebind(ctx, applied.Site, applied.RecordID, p.ProfileId, from, applied.To, applied.RecordUID, version)
+		if err != nil {
+			result.Conflict = errors.Is(err, store.ErrConflict)
+			return err
+		}
+		if local == nil {
+			result.BindingRequired = true
+			return errors.New("请从 Ant 账号列表打开对应实例后重试")
+		}
+		result.RecordUID = local.UID
+		result.Version = local.Version
+		result.ProfileName = p.ProfileName
+		result.Pending = local.Pending
+		if applied.Preflight {
+			result.LocalReady = true
+			return nil
+		}
+		if applied.CheckOnly {
 			result.LocalSaved = true
-			result.ProfileName = p.ProfileName
+			// The relogin following the save can itself advance the account revision.
+			// A matching identity and target email are required at this final check.
+			if applied.Version > local.Version {
+				result.Conflict = true
+				return store.ErrConflict
+			}
+			result.LocalCommitted = applied.Version > 0
 			return nil
 		}
 		rollback := func() {
@@ -258,11 +294,6 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 				result.Conflict = errors.Is(err, browser.ErrBoundProfileConflict)
 				return err
 			}
-		}
-		if oldOutlook == nil {
-			rollback()
-			result.Conflict = true
-			return errors.New("无法核对源邮箱与目标 Outlook 邮箱，请重新同步实例")
 		}
 		if oldGPT != nil && !strings.EqualFold(oldGPT.Email, applied.To) {
 			next := *oldGPT
@@ -289,7 +320,7 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 				return err
 			}
 		}
-		receipt, err = a.keyDesktop().SaveBoundRebind(ctx, applied.Site, applied.RecordID, profileID, applied.From, applied.To)
+		receipt, err := a.keyDesktop().SaveBoundRebindAt(ctx, applied.Site, applied.RecordID, p.ProfileId, applied.From, applied.To, local.UID, local.Version)
 		if err != nil {
 			rollback()
 			if errors.Is(err, store.ErrConflict) {
@@ -298,7 +329,13 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 			}
 			return errors.New("本机账号列表保存失败，请检查解锁和同步状态后重试")
 		}
-		result.LocalSaved = receipt != nil
+		if receipt == nil {
+			rollback()
+			result.BindingRequired = true
+			return errors.New("请从 Ant 账号列表打开对应实例后重试")
+		}
+		result.LocalSaved, result.Pending = true, receipt.Pending
+		result.Version = receipt.Version
 		updated = copyBrowserProfileSnapshot(p)
 		result.ProfileName = p.ProfileName
 		if p.Running && p.DebugPort > 0 {
@@ -320,73 +357,11 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 				}
 			}
 		}
+		result.LocalCommitted = applied.Version > 0 && result.UsernameError == ""
 		return nil
 	}()
 	a.emitBrowserInstanceUpdated(updated)
-	if err != nil {
-		return result, err
-	}
-	// Release the browser manager lock before waiting for a desktop push
-	// and a matching server readback. Never also send the paired POST.
-	if receipt != nil {
-		wait, cancel := context.WithTimeout(ctx, 8*time.Second)
-		defer cancel()
-		switch receipt.State(wait) {
-		case keydesk.RebindConfirmed:
-			result.UsernameUpdated = true
-		case keydesk.RebindOffline:
-			result.Pending, result.Offline = true, true
-		case keydesk.RebindConflict:
-			result.Conflict = true
-			result.UsernameError = "本机记录或同步状态冲突，请先核对同步中心"
-		default:
-			result.Pending = true
-		}
-		return result, nil
-	}
-	if profileID != "" {
-		skipped, syncErr := a.syncKeyPouchRebindUsername(ctx, applied.Site, applied.RecordID, profileID, applied.From, applied.To)
-		if syncErr != nil {
-			result.Conflict = syncErr.Error() == "KeyPouch 返回 HTTP 409"
-			result.UsernameError = "KeyPouch 未确认账号名，请核对配对和绑定后重试"
-		} else if skipped != "" {
-			result.UsernameSkipped = skipped
-		} else {
-			result.UsernameUpdated = true
-		}
-	}
-	return result, nil
-}
-
-func (a *App) syncKeyPouchRebindUsername(ctx context.Context, site string, recordID int64, profileID, from, to string) (string, error) {
-	d, err := a.keyPouchDevice(site, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", errors.New("本机未配对该 KeyPouch 站点")
-	}
-	if err != nil {
-		return "", err
-	}
-	var out struct {
-		Username string `json:"username"`
-		Updated  bool   `json:"updated"`
-		Skipped  string `json:"skipped"`
-	}
-	err = d.Post(ctx, "/api/ant/device/records/username", map[string]any{
-		"record_id": recordID, "profile_id": profileID, "username": to, "from": from,
-	}, &out)
-	if err != nil {
-		return "", err
-	}
-	if !strings.EqualFold(out.Username, to) || (out.Skipped != "" && (out.Updated || out.Skipped != "current")) {
-		return "", errors.New("KeyPouch 未确认目标邮箱")
-	}
-	if out.Skipped != "" {
-		return out.Skipped, nil
-	}
-	if !out.Updated {
-		return "", errors.New("KeyPouch 账号名尚未变为 Outlook 邮箱")
-	}
-	return "", nil
+	return result, err
 }
 
 func (a *App) renameChatGPTRebindProfileLocked(p *BrowserProfile, from, to string) error {

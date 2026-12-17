@@ -280,7 +280,7 @@ func mofaSchedulingNotice(state string) string {
 	case "confirmed":
 		return "调度状态已写入本机账号列表，并由 KeyPouch 核实。"
 	case "local":
-		return "调度状态已保存到本机账号列表，KeyPouch 尚未确认，请稍后更新信息。"
+		return "调度状态已保存到本机账号列表，等待 KeyPouch 后台核实。"
 	case "conflict":
 		return "调度状态或账号记录已变化，请核对后更新信息。"
 	default:

@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 
 	"ant-chrome/backend/internal/keydesk/api"
@@ -70,7 +71,7 @@ CREATE TABLE IF NOT EXISTS desk_dirty(kind TEXT,id TEXT,PRIMARY KEY(kind,id));
 CREATE TABLE IF NOT EXISTS desk_log(seq INTEGER PRIMARY KEY, at TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS desk_links(id INTEGER PRIMARY KEY,uid TEXT,profile TEXT);
 UPDATE desktop_context SET op='',actor=0,device='',quiet=0,kind='',uid='';
-`
+` + initMofaQueue
 const resetContext = "UPDATE desktop_context SET op='',actor=0,device='',quiet=0,kind='',uid=''"
 
 func openVault(k *keypouch.DesktopKeys, device string, notify func(string, string, int64)) (*vault, error) {
@@ -92,6 +93,9 @@ func (v *vault) init() error {
 	}
 	defer tx.Rollback()
 	if _, err = tx.Exec(initReplica); err != nil {
+		return err
+	}
+	if _, err = tx.Exec(initLegacyLogin); err != nil {
 		return err
 	}
 	var initialized bool
@@ -149,19 +153,33 @@ func (v *vault) beginLocalWrite(allowDuplicate bool) error {
 	return err
 }
 
-func (v *vault) local(method, path, body string) Reply {
-	if method != "GET" {
+type localReply struct {
+	Reply
+	queued bool
+}
+
+func (v *vault) local(method, path, body string) localReply {
+	requestPath, _, _ := strings.Cut(path, "?")
+	write := method != "GET" && (method != "POST" || requestPath != "/api/records/check-email")
+	if write {
 		var opt struct {
 			Allow bool `json:"allow_duplicate_email"`
 		}
 		_ = json.Unmarshal([]byte(body), &opt)
 		if err := v.beginLocalWrite(opt.Allow); err != nil {
-			return saveError
+			return localReply{Reply: saveError}
 		}
 		defer v.db.Exec(resetContext)
 	}
 	status, data := v.api.Request(method, path, body)
-	return Reply{status, data}
+	result := localReply{Reply: Reply{status, data}}
+	if write {
+		// Read the committed journal, since a local POST can be read-only or a no-op.
+		// If this check fails, periodic sync still finds any durable writes.
+		_ = v.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM desk_pending
+			WHERE op=(SELECT op FROM desktop_context WHERE id=1))`).Scan(&result.queued)
+	}
+	return result
 }
 func (v *vault) writeRemote(ctx context.Context, tx *sql.Tx, kind, id, uid, data string) error {
 	row, err := store.DecodeRow([]byte(data))
@@ -201,6 +219,9 @@ func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
 		case "grp", "field_def", "meta":
 			all = true
 		case "record":
+			if err = v.applyMofaProjection(ctx, tx, id); err != nil {
+				return err
+			}
 			if data == "null" {
 				all = true
 				if _, err = tx.ExecContext(ctx, "INSERT INTO record_fts(record_fts) VALUES('delete-all'); DELETE FROM record_search;"); err != nil {

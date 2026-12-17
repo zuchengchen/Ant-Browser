@@ -21,6 +21,7 @@ type observation struct {
 type Reporter struct {
 	Post     func(ctx context.Context, path string, body, response any) error
 	Snapshot func(ctx context.Context, profiles []string) (map[string]bool, error)
+	Bindings func(profiles map[string]bool)
 }
 
 // Run sends a fresh snapshot at startup, on an instance transition, and every ten
@@ -51,9 +52,6 @@ func (r Reporter) Sample(ctx context.Context) error {
 	if err := r.Post(ctx, namespace+"bindings", struct{}{}, &bindings); err != nil {
 		return err
 	}
-	if len(bindings.Items) == 0 {
-		return nil
-	}
 	profiles := make([]string, 0, len(bindings.Items))
 	seen := make(map[string]bool)
 	for _, b := range bindings.Items {
@@ -61,6 +59,12 @@ func (r Reporter) Sample(ctx context.Context) error {
 			profiles = append(profiles, b.ProfileID)
 			seen[b.ProfileID] = true
 		}
+	}
+	if r.Bindings != nil {
+		r.Bindings(seen)
+	}
+	if len(profiles) == 0 {
+		return nil
 	}
 	states, inspectionErr := r.Snapshot(ctx, profiles)
 	for start := 0; start < len(bindings.Items); start += 24 {

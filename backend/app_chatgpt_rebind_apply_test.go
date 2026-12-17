@@ -64,7 +64,7 @@ func TestChatGPTRebindLinkRoundTrip(t *testing.T) {
 	}
 }
 
-func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
+func TestApplyChatGPTRebindMissingBindingLeavesAccountAndCredentials(t *testing.T) {
 	isolateKeyPouchUser(t)
 	t.Setenv("ANT_KEYPOUCH_URL", "https://keys.example.test")
 	app, _ := startPersistenceTestApp(t)
@@ -107,32 +107,23 @@ func TestApplyChatGPTRebindRenamesAccountAndCredentials(t *testing.T) {
 		t.Fatal(err)
 	}
 	result, err := app.applyChatGPTRebindApplied(context.Background(), applied)
-	if err != nil {
-		t.Fatal(err)
+	if err == nil || !result.BindingRequired || result.LocalSaved || result.LocalCommitted {
+		t.Fatal("a legacy instance without a desktop binding was allowed to write")
 	}
-	if result.UsernameError == "" {
-		t.Fatal("unpaired site must report a KeyPouch username error")
-	}
-	if p.ProfileName != "ops "+to {
-		t.Fatalf("profile name = %q", p.ProfileName)
+	if p.ProfileName != "ops "+from {
+		t.Fatal("rejected write renamed the profile")
 	}
 	storedGPT, err := app.readLocalGPTCredential(p.ProfileId)
-	if err != nil || storedGPT == nil || storedGPT.Email != to || storedGPT.Password != gpt.Password || storedGPT.RecordID != gpt.RecordID {
-		t.Fatal("unexpected GPT credentials", err)
+	if err != nil || storedGPT == nil || *storedGPT != gpt {
+		t.Fatal("rejected write changed the GPT credential")
 	}
 	storedOutlook, err := keypouch.ReadLocalOutlookCredential(app.appRoot, p.ProfileId)
-	if err != nil || storedOutlook == nil || storedOutlook.RecordEmail != to || storedOutlook.Email != to || storedOutlook.Password != outlook.Password {
-		t.Fatal("unexpected Outlook credentials", err)
-	}
-	if _, err := app.applyChatGPTRebindApplied(context.Background(), applied); err != nil {
-		t.Fatal(err)
-	}
-	if p.ProfileName != "ops "+to {
-		t.Fatal("second apply changed the already-renamed instance")
+	if err != nil || storedOutlook == nil || *storedOutlook != outlook {
+		t.Fatal("rejected write changed the Outlook credential")
 	}
 }
 
-func TestApplyChatGPTRebindRejectsNameConflict(t *testing.T) {
+func TestChatGPTRebindRenameRejectsNameConflict(t *testing.T) {
 	isolateKeyPouchUser(t)
 	t.Setenv("ANT_KEYPOUCH_URL", "https://keys.example.test")
 	app, _ := startPersistenceTestApp(t)
@@ -152,9 +143,7 @@ func TestApplyChatGPTRebindRejectsNameConflict(t *testing.T) {
 	if err := app.saveLocalGPTCredential(p.ProfileId, gpt); err != nil {
 		t.Fatal(err)
 	}
-	_, err := app.applyChatGPTRebindApplied(context.Background(), chatGPTRebindApplied{
-		From: from, To: to, Site: gpt.Site, RecordID: gpt.RecordID,
-	})
+	err := app.renameChatGPTRebindProfileLocked(p, from, to)
 	if !errors.Is(err, browser.ErrBoundProfileConflict) {
 		t.Fatalf("conflict = %v", err)
 	}

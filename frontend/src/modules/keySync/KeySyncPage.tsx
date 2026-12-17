@@ -55,6 +55,16 @@ function Queue({ revision }: {revision: number}) {
   return <>
     <h3 className="ks-strip">待上传的修改</h3>
     <Items items={data.pending} empty="没有待上传的本地修改。" />
+    {!!data.scheduling?.length && <>
+      <h3 className="ks-strip">MOFA 调度核实</h3>
+      <table><tbody>{data.scheduling.map(item => <tr key={item.id}><td>账号记录 #{item.id}</td>
+        <td>{{
+          pending: '本机已保存，网站待核实',
+          retry: '网站暂未确认，等待重试',
+          unavailable: '网站暂不支持调度核实',
+          conflict: '账号或调度状态已变化，请核对后重新读取',
+        }[item.state]}</td></tr>)}</tbody></table>
+    </>}
     <h3 className="ks-strip">同步日志</h3>
     {data.logs?.length
       ? <table><tbody>{data.logs.map((event, index) =>
@@ -92,7 +102,7 @@ function Center({ status, refresh }: {status: DesktopStatus; refresh: () => Prom
   const executing = useRef(false)
   useEffect(() => {
     if (section === 'queue' || section === 'conflicts') setQueueVersion(prev => prev + 1)
-  }, [status.pending, status.conflicts, status.downloads, status.last, status.initializing])
+  }, [status.pending, status.conflicts, status.scheduling, status.schedulingNeedsReview, status.downloads, status.last, status.initializing])
   const run: Operations['run'] = async (action, payload, message) => {
     if (executing.current) return false
     executing.current = true
@@ -154,6 +164,7 @@ function Center({ status, refresh }: {status: DesktopStatus; refresh: () => Prom
           ? <span data-testid="sync-imported">本地数据初始化 · 已同步 <b>{status.imported}</b> 条变更</span>
           : !!status.downloads && <span>本批变更 <b>{status.downloads}</b></span>}
         <span>冲突 <b>{status.conflicts}</b></span>
+        {!!status.scheduling && <span>待核实调度 <b>{status.scheduling}</b></span>}
       </div>
       <nav className="ks-tabs" aria-label="同步管理">
         {available.map(key =>

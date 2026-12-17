@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/mail"
-	"os"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -21,6 +20,9 @@ import (
 const chatGPTEmailSetupAppliedPrefix = "ant-browser://chatgpt-email-setup/applied/"
 
 type chatGPTEmailSetupApplied struct {
+	CheckOnly  bool   `json:"-"`
+	RecordUID  string `json:"-"`
+	Version    int64  `json:"-"`
 	Email      string `json:"email"`
 	Site       string `json:"site"`
 	RecordID   int64  `json:"recordId"`
@@ -29,12 +31,16 @@ type chatGPTEmailSetupApplied struct {
 }
 
 type chatGPTEmailSetupApplyResult struct {
-	Updated    bool   `json:"updated,omitempty"`
-	Skipped    string `json:"skipped,omitempty"`
-	Error      string `json:"error,omitempty"`
-	Pending    bool   `json:"pending,omitempty"`
-	LocalSaved bool   `json:"localSaved,omitempty"`
-	receipt    *keydesk.LoginReceipt
+	Updated         bool   `json:"updated,omitempty"`
+	Skipped         string `json:"skipped,omitempty"`
+	Error           string `json:"error,omitempty"`
+	Pending         bool   `json:"pending,omitempty"`
+	LocalSaved      bool   `json:"localSaved,omitempty"`
+	LocalReady      bool
+	LocalCommitted  bool
+	BindingRequired bool
+	RecordUID       string
+	Version         int64
 }
 
 func IsChatGPTEmailSetupLink(raw string) bool {
@@ -82,7 +88,7 @@ func (applied chatGPTEmailSetupApplied) validate() error {
 		return errors.New("邮箱登录结果的 KeyPouch 记录无效")
 	}
 	password, totp := applied.Password, strings.TrimSpace(applied.TOTPSecret)
-	if password == "" && totp == "" {
+	if !applied.CheckOnly && password == "" && totp == "" {
 		return errors.New("邮箱登录结果缺少密码或 2FA 种子")
 	}
 	if password != "" && (strings.TrimSpace(password) == "" || !utf8.ValidString(password) ||
@@ -120,33 +126,18 @@ func HandleChatGPTEmailSetupLink(a *App, raw string) {
 
 func (a *App) ApplyChatGPTEmailSetupFromLaunch(req launchcode.ChatGPTEmailSetupApplyRequest) (launchcode.ChatGPTEmailSetupApplyReply, error) {
 	applied := chatGPTEmailSetupApplied{
-		Email: req.Email, Site: req.Site, RecordID: req.RecordID, Password: req.Password, TOTPSecret: req.TOTPSecret,
+		CheckOnly: req.CheckOnly, RecordUID: req.RecordUID, Version: req.Version, Email: req.Email, Site: req.Site, RecordID: req.RecordID, Password: req.Password, TOTPSecret: req.TOTPSecret,
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
 	result, err := a.handleChatGPTEmailSetupApplied(ctx, applied)
-	if err != nil {
-		return launchcode.ChatGPTEmailSetupApplyReply{}, err
-	}
-	return launchcode.ChatGPTEmailSetupApplyReply{Updated: result.Updated, Skipped: result.Skipped, Error: result.Error, Pending: result.Pending, LocalSaved: result.LocalSaved}, nil
+	return launchcode.ChatGPTEmailSetupApplyReply{
+		Updated: result.Updated, Skipped: result.Skipped, Error: result.Error, Pending: result.Pending, LocalSaved: result.LocalSaved,
+		LocalReady: result.LocalReady, LocalCommitted: result.LocalCommitted, BindingRequired: result.BindingRequired, RecordUID: result.RecordUID, Version: result.Version,
+	}, err
 }
 
 func (a *App) handleChatGPTEmailSetupApplied(ctx context.Context, applied chatGPTEmailSetupApplied) (chatGPTEmailSetupApplyResult, error) {
-	result, err := a.saveChatGPTEmailSetup(ctx, applied)
-	if err != nil || result.receipt == nil {
-		return result, err
-	}
-	// The local transaction and the instance update are complete. Do not hold
-	// the browser manager lock while the desktop sync loop contacts KeyPouch.
-	wait, cancel := context.WithTimeout(ctx, 8*time.Second)
-	defer cancel()
-	result.Updated = result.receipt.Confirmed(wait)
-	result.Pending = !result.Updated
-	result.receipt = nil
-	return result, nil
-}
-
-func (a *App) saveChatGPTEmailSetup(ctx context.Context, applied chatGPTEmailSetupApplied) (chatGPTEmailSetupApplyResult, error) {
 	var result chatGPTEmailSetupApplyResult
 	if err := applied.validate(); err != nil {
 		return result, err
@@ -176,150 +167,47 @@ func (a *App) saveChatGPTEmailSetup(ctx context.Context, applied chatGPTEmailSet
 		match = p
 		next = *gpt
 	}
-	if match == nil {
-		return result, errors.New("未找到对应实例")
+	if match == nil || next.Site != a.keyPouchSite() {
+		result.BindingRequired = true
+		return result, errors.New("请从 Ant 账号列表打开对应实例后重试")
 	}
-	if next.Site == a.keyPouchSite() {
-		receipt, err := a.keyDesktop().SaveBoundLogin(ctx, match.ProfileId, next, applied.Password, applied.TOTPSecret)
-		if err != nil {
-			return result, errors.New("本机账号记录保存失败，请核对实例绑定、记录版本和同步状态")
+	client := a.keyDesktop()
+	var receipt *keydesk.LoginReceipt
+	var err error
+	if applied.CheckOnly {
+		receipt, err = client.CheckBoundLogin(ctx, match.ProfileId, next, applied.Password, applied.TOTPSecret)
+	} else {
+		receipt, err = client.SaveBoundLoginAt(ctx, match.ProfileId, next, applied.Password, applied.TOTPSecret, applied.RecordUID, applied.Version)
+	}
+	if err != nil {
+		return result, errors.New("本机账号记录或凭据已变化，请核对绑定和同步中心")
+	}
+	if receipt == nil {
+		result.BindingRequired = true
+		return result, errors.New("请从 Ant 账号列表打开对应实例后重试")
+	}
+	result.Pending, result.RecordUID, result.Version = receipt.Pending, receipt.UID, receipt.Version
+	if applied.CheckOnly {
+		if applied.RecordUID != "" && applied.RecordUID != receipt.UID {
+			return result, errors.New("本机账号绑定已变化，请重新打开实例后重试")
 		}
-		result.receipt = receipt
-		result.LocalSaved = receipt != nil
-	}
-	if applied.Password != "" {
-		next.Password = applied.Password
-	}
-	if totp := strings.TrimSpace(applied.TOTPSecret); totp != "" {
-		next.TOTPSecret = totp
-	}
-	// A bound record has exactly one uploader, the durable desktop queue.
-	// Do not let the old paired-device retry overwrite a later manual edit.
-	next.LoginSecretsPending = !result.LocalSaved
-	if err := a.saveLocalGPTCredential(match.ProfileId, next); err != nil {
-		if result.LocalSaved {
-			return chatGPTEmailSetupApplyResult{LocalSaved: true, Pending: true, Error: "本机记录已保存，实例缓存更新失败"}, nil
-		}
-		return result, err
-	}
-	paths := m.ProfileExtensionLoadPaths(match)
-	if err := a.publishGPTCredentialLocked(ctx, match, paths, &next); err != nil {
-		logger.New("KeyPouch").Warn("邮箱登录后未能刷新登录 GPT 凭据", logger.F("error", err.Error()))
-	}
-	if result.LocalSaved {
+		result.LocalReady = true
 		return result, nil
 	}
-	// A retry may still be writing the previous snapshot. Keep this update
-	// pending so a late response cannot supersede a newer confirmed write.
-	if !a.keyPouchLoginSecretsFlushMu.TryLock() {
-		result.Pending = true
-		return result, nil
-	}
-	defer a.keyPouchLoginSecretsFlushMu.Unlock()
-	skipped, syncErr := a.syncKeyPouchLoginSecrets(ctx, next.Site, next.RecordID, match.ProfileId, next.Email, next.Password, next.TOTPSecret)
-	if skipped != "" {
-		result.Skipped = skipped
-		result.Pending = true
-		return result, nil
-	}
-	if syncErr != nil {
-		result.Error = syncErr.Error()
-		result.Pending = true
-		return result, nil
-	}
+	result.LocalSaved = true
+	next.Password, next.TOTPSecret = receipt.LocalCredentials()
 	next.LoginSecretsPending = false
 	if err := a.saveLocalGPTCredential(match.ProfileId, next); err != nil {
-		logger.New("KeyPouch").Warn("邮箱登录后未能清除待同步标记", logger.F("error", err.Error()))
-		result.Pending = true
-		result.Error = "KeyPouch 已写入，但本机未能清除待同步标记"
+		result.Error = "本机记录已保存，实例缓存更新失败"
 		return result, nil
 	}
-	result.Updated = true
+	if match.Running && match.DebugPort > 0 {
+		paths := m.ProfileExtensionLoadPaths(match)
+		if err := a.publishGPTCredentialLocked(ctx, match, paths, &next); err != nil {
+			result.Error = "本机记录已保存，运行中的实例凭据刷新失败"
+			return result, nil
+		}
+	}
+	result.LocalCommitted = true
 	return result, nil
-}
-
-func (a *App) syncKeyPouchLoginSecrets(ctx context.Context, site string, recordID int64, profileID, email, password, totp string) (string, error) {
-	d, err := a.keyPouchDevice(site, false)
-	if errors.Is(err, os.ErrNotExist) {
-		return "", errors.New("本机未配对该 KeyPouch 站点")
-	}
-	if err != nil {
-		return "", err
-	}
-	var out struct {
-		OK      *bool  `json:"ok"`
-		Updated bool   `json:"updated"`
-		Skipped string `json:"skipped"`
-		Pending bool   `json:"pending"`
-		Error   string `json:"error"`
-	}
-	err = d.Post(ctx, "/api/ant/device/records/login-secrets", map[string]any{
-		"record_id": recordID, "profile_id": profileID, "email": email, "password": password, "totp_secret": totp,
-	}, &out)
-	if err != nil {
-		return "", err
-	}
-	if out.Skipped != "" {
-		return out.Skipped, nil
-	}
-	if !out.Updated || out.Pending || out.Error != "" || (out.OK != nil && !*out.OK) {
-		return "", errors.New("KeyPouch 尚未写入新的登录凭据")
-	}
-	return "", nil
-}
-
-func (a *App) schedulePendingKeyPouchLoginSecretsFlush() {
-	if a == nil {
-		return
-	}
-	_ = a.startBackgroundTask(a.flushPendingKeyPouchLoginSecrets)
-}
-
-func (a *App) flushPendingKeyPouchLoginSecrets(ctx context.Context) {
-	if a == nil || a.browserMgr == nil || !a.keyPouchLoginSecretsFlushMu.TryLock() {
-		return
-	}
-	defer a.keyPouchLoginSecretsFlushMu.Unlock()
-	m := a.browserMgr
-	m.Mutex.Lock()
-	ids := make([]string, 0, len(m.Profiles))
-	for id := range m.Profiles {
-		ids = append(ids, id)
-	}
-	m.Mutex.Unlock()
-	for _, id := range ids {
-		if ctx.Err() != nil {
-			return
-		}
-		// Read just before sending. Other records can change during a slow retry.
-		m.Mutex.Lock()
-		p := m.Profiles[id]
-		if p == nil || p.DeletedAt != "" {
-			m.Mutex.Unlock()
-			continue
-		}
-		item, err := a.readLocalGPTCredential(id)
-		m.Mutex.Unlock()
-		if err != nil || item == nil || !item.LoginSecretsPending || item.Password == "" && strings.TrimSpace(item.TOTPSecret) == "" {
-			continue
-		}
-		skipped, err := a.syncKeyPouchLoginSecrets(ctx, item.Site, item.RecordID, id, item.Email, item.Password, item.TOTPSecret)
-		if err != nil {
-			logger.New("KeyPouch").Warn("待同步的登录凭据尚未写回 KeyPouch", logger.F("error", err.Error()), logger.F("profileId", id))
-			continue
-		}
-		if skipped != "" {
-			continue
-		}
-		m.Mutex.Lock()
-		gpt, readErr := a.readLocalGPTCredential(id)
-		if readErr == nil && gpt != nil && gpt.LoginSecretsPending && gpt.Site == item.Site && gpt.RecordID == item.RecordID &&
-			gpt.Email == item.Email && gpt.Password == item.Password && gpt.TOTPSecret == item.TOTPSecret {
-			gpt.LoginSecretsPending = false
-			if saveErr := a.saveLocalGPTCredential(id, *gpt); saveErr != nil {
-				logger.New("KeyPouch").Warn("写回 KeyPouch 后未能清除待同步标记", logger.F("error", saveErr.Error()))
-			}
-		}
-		m.Mutex.Unlock()
-	}
 }

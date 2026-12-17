@@ -39,6 +39,7 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
   const [runtime, setRuntime] = useState<{ ticket: string; state: "open" | "closed" } | null>(null);
   const [dialog, setDialog] = useState<Dialog>({ step: "closed" });
   const mode = dialog.step;
+  const activeTicket = dialog.step === "ticket" ? dialog.ticket : undefined;
   const [error, setError] = useState("");
   const [offline, setOffline] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -156,14 +157,13 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
   };
   useEffect(() => {
     active.current = true;
-    const saved = pairKey && sessionStorage.getItem(pairKey);
-    if (saved) void run(async () => { await resumePair(saved); });
+    if (pairKey && sessionStorage.getItem(pairKey)?.startsWith("login-gpt:")) sessionStorage.removeItem(pairKey);
     return () => {
       active.current = false;
     };
-  }, [recordId, userId]);
+  }, [pairKey]);
   useEffect(() => {
-    if (!device || recordId === undefined) return;
+    if (!device || recordId === undefined || !activeTicket) return;
     let alive = true;
     let timer: number | undefined;
     let expiry: number | undefined;
@@ -188,16 +188,15 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
       const timeout = window.setTimeout(() => req.abort(), 6000);
       const ver = revision.current;
       const started = performance.now();
-      let delay = 1800;
+      let delay: number | undefined = 1800;
       try {
         const { instance } = await api.antInstanceOpen(recordId, device, req.signal);
         if (!alive || current !== req || revision.current !== ver) return;
         setOffline(false);
-        if (instance?.gpt_login) {
+        if (!instance || instance.gpt_login || instance.ticket !== activeTicket) {
           setTicket(null);
           clearRuntime();
-          setDialog((shown) => shown.step === "ticket" ? { step: "closed" } : shown);
-          delay = 30000;
+          delay = undefined;
           return;
         }
         setTicket(instance);
@@ -218,9 +217,9 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
               shown.step === "ticket" && shown.ticket === instance.ticket ? { step: "closed" } : shown,
             );
           }
-          delay = 3000;
-        } else if (instance?.status !== "pending" && instance?.status !== "claimed") {
-          delay = 30000;
+          delay = instance.credential_status === "failed" ? undefined : 3000;
+        } else if (instance.status !== "pending" && instance.status !== "claimed") {
+          delay = undefined;
         }
       } catch {
         if (alive && current === req && revision.current === ver) {
@@ -231,7 +230,7 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
         window.clearTimeout(timeout);
         if (alive && current === req) {
           current = undefined;
-          timer = window.setTimeout(poll, delay);
+          if (delay !== undefined) timer = window.setTimeout(poll, delay);
         }
       }
     };
@@ -255,7 +254,7 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
       window.removeEventListener("offline", resume);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [device, recordId, ticket?.ticket]);
+  }, [device, recordId, activeTicket]);
   useEffect(() => {
     if (mode !== "pair" || !pair || pair.fingerprint) return;
     let alive = true;
@@ -285,10 +284,12 @@ export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords 
     };
   }, [mode, pair?.pair_id, pair?.fingerprint]);
   const chosenDevice = devices.find((d) => d.device_id === choice);
-  const liveState = status?.status === "opened" && runtime?.ticket === status.ticket && !offline ? runtime.state : undefined;
+  const liveState = mode === "ticket" && status?.status === "opened" && runtime?.ticket === status.ticket && !offline ? runtime.state : undefined;
+  const statusLabel = liveState === "open" ? "Ant 实例已打开" : liveState === "closed" ? "Ant 实例已关闭" :
+    mode === "closed" && status?.status === "opened" ? "上次通过配对设备打开成功" : status && states[status.status];
   const instanceStatus = status && (
     <p role="status" data-testid="ant-instance-status">
-      {liveState === "open" ? "Ant 实例已打开" : liveState === "closed" ? "Ant 实例已关闭" : states[status.status]}
+      {statusLabel}
       {status.reason && ` · ${antFailureReason(status.reason)}`}
     </p>
   );

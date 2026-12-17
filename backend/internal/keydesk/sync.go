@@ -173,6 +173,9 @@ func (c *Client) synchronize() {
 		if previous != "online" || pending > 0 || from != v.cursor.Seq {
 			v.log(fmt.Sprintf("已核对变更位置 %d → %d", from, v.cursor.Seq))
 		}
+		if err := c.verifyMofa(); err != nil && c.v == v {
+			v.log("调度核实状态暂时无法保存，将继续重试")
+		}
 	} else if errors.Is(err, errOffline) {
 		c.status.State = "offline"
 		c.status.Error = errOffline.Error()

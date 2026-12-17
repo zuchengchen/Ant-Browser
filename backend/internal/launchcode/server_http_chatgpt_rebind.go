@@ -29,6 +29,9 @@ func (s *LaunchServer) handleChatGPTRebindApplied(w http.ResponseWriter, r *http
 		return
 	}
 	var in struct {
+		Preflight bool   `json:"preflight"`
+		RecordUID string `json:"recordUid"`
+		Version   int64  `json:"version"`
 		CheckOnly bool   `json:"checkOnly"`
 		ProfileID string `json:"profileId"`
 		From      string `json:"from"`
@@ -41,10 +44,12 @@ func (s *LaunchServer) handleChatGPTRebindApplied(w http.ResponseWriter, r *http
 		return
 	}
 	reply, err := applier.ApplyChatGPTRebindFromLaunch(ChatGPTRebindApplyRequest{
-		CheckOnly: in.CheckOnly, ProfileID: in.ProfileID, From: in.From, To: in.To, Site: strings.TrimSpace(in.Site), RecordID: in.RecordID,
+		Preflight: in.Preflight, RecordUID: in.RecordUID, Version: in.Version, CheckOnly: in.CheckOnly, ProfileID: in.ProfileID, From: in.From, To: in.To, Site: strings.TrimSpace(in.Site), RecordID: in.RecordID,
 	})
 	if err != nil {
-		if reply.Conflict {
+		if reply.BindingRequired {
+			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "bindingRequired": true, "error": "请从 Ant 账号列表打开对应实例后重试"})
+		} else if reply.Conflict {
 			writeJSON(w, http.StatusConflict, map[string]interface{}{"ok": false, "conflict": true, "error": "本机绑定或账号记录冲突，请核对后重试"})
 		} else {
 			writeJSON(w, http.StatusInternalServerError, map[string]interface{}{"ok": false, "error": "本机记录保存失败，请检查解锁和同步状态后重试"})
@@ -53,7 +58,7 @@ func (s *LaunchServer) handleChatGPTRebindApplied(w http.ResponseWriter, r *http
 	}
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"ok": true, "profileName": reply.ProfileName, "usernameUpdated": reply.UsernameUpdated,
-		"localSaved": reply.LocalSaved, "pending": reply.Pending, "offline": reply.Offline, "conflict": reply.Conflict,
+		"localSaved": reply.LocalSaved, "localReady": reply.LocalReady, "localCommitted": reply.LocalCommitted, "recordUid": reply.RecordUID, "version": reply.Version, "pending": reply.Pending, "offline": reply.Offline, "conflict": reply.Conflict,
 		"usernameSkipped": reply.UsernameSkipped, "usernameError": reply.UsernameError,
 	})
 }

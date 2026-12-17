@@ -5,6 +5,8 @@ export interface DesktopStatus {
   initializing: boolean;
   imported: number;
   conflicts: number;
+  scheduling?: number;
+  schedulingNeedsReview?: number;
   last: string;
   error: string;
   site: string;

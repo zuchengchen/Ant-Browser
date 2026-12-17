@@ -22,18 +22,20 @@ import (
 )
 
 type Status struct {
-	State        string `json:"state"`
-	Pending      int    `json:"pending"`
-	Conflicts    int    `json:"conflicts"`
-	Downloads    int    `json:"downloads"`
-	Initializing bool   `json:"initializing"`
-	Imported     int64  `json:"imported"`
-	Last         string `json:"last"`
-	Error        string `json:"error"`
-	Username     string `json:"username"`
-	Site         string `json:"site"`
-	PasswordSet  bool   `json:"passwordSet"`
-	Minutes      int    `json:"minutes"`
+	State                 string `json:"state"`
+	Pending               int    `json:"pending"`
+	Conflicts             int    `json:"conflicts"`
+	Scheduling            int    `json:"scheduling"`
+	SchedulingNeedsReview int    `json:"schedulingNeedsReview"`
+	Downloads             int    `json:"downloads"`
+	Initializing          bool   `json:"initializing"`
+	Imported              int64  `json:"imported"`
+	Last                  string `json:"last"`
+	Error                 string `json:"error"`
+	Username              string `json:"username"`
+	Site                  string `json:"site"`
+	PasswordSet           bool   `json:"passwordSet"`
+	Minutes               int    `json:"minutes"`
 }
 type Reply struct {
 	Status int    `json:"status"`
@@ -223,6 +225,8 @@ func (c *Client) Status() Status { c.mu.Lock(); defer c.mu.Unlock(); return c.st
 func (c *Client) counts() {
 	if c.v != nil {
 		_ = c.v.db.QueryRow("SELECT count(DISTINCT op),(SELECT count(*) FROM desk_conflict) FROM desk_pending").Scan(&c.status.Pending, &c.status.Conflicts)
+		_ = c.v.db.QueryRow(`SELECT count(*),count(CASE WHEN state<>'pending' THEN 1 END) FROM desk_mofa_scheduling`).
+			Scan(&c.status.Scheduling, &c.status.SchedulingNeedsReview)
 	}
 }
 func (c *Client) report() { c.counts(); c.emit("key:status", c.status) }
@@ -459,9 +463,9 @@ func (c *Client) Request(method, route, body string) Reply {
 		return offline
 	}
 	r := c.v.local(method, route, body)
-	if method != "GET" {
+	if r.queued {
 		c.report()
 		c.signal()
 	}
-	return r
+	return r.Reply
 }

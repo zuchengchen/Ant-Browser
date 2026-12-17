@@ -51,33 +51,35 @@ export async function fetchLocalChatGPTEmailSetup(email = '') {
 export async function notifyAntEmailSetupApplied(applied) {
   const body = {
     email: applied?.email || '',
+    recordUid: applied?.recordUid || '',
+    version: Number.isSafeInteger(applied?.version) ? applied.version : 0,
+    checkOnly: applied?.checkOnly === true,
     site: applied?.site || '',
     recordId: Number.isSafeInteger(applied?.recordId) ? applied.recordId : 0,
     password: applied?.password || '',
     totpSecret: applied?.totpSecret || '',
   }
   for (const port of [19876, 19877]) {
+    const url = 'http://127.0.0.1:' + port + '/api/chatgpt-email-setup/applied'
     try {
-      const response = await fetch('http://127.0.0.1:' + port + '/api/chatgpt-email-setup/applied', {
+      const response = await fetch(url, {
         method: 'POST',
         headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
-        cache: 'no-store',
+        cache: 'no-store', credentials: 'omit', redirect: 'error',
+        signal: AbortSignal.timeout(25000),
         body: JSON.stringify(body),
       })
-      if (!response.ok) continue
+      if (response.status === 404) continue
       const result = await response.json().catch(() => null)
-      if (result?.ok) return result
-    } catch { /* try the next local port */ }
+      if (!response.ok || response.redirected) {
+        return { ok: false, bindingRequired: result?.bindingRequired === true }
+      }
+      return result
+    } catch (error) {
+      if (error?.name === 'TimeoutError') return { ok: false }
+    }
   }
-  const url = encodeChatGPTEmailSetupAppliedLink(applied)
-  if (!url) return { ok: false }
-  try {
-    const tab = await chrome.tabs.create({ url, active: false })
-    setTimeout(() => { if (tab?.id) chrome.tabs.remove(tab.id).catch(() => {}) }, 4000)
-  } catch {
-    window.open(url, '_blank', 'noopener')
-  }
-  return { ok: true, secretsError: 'local-protocol' }
+  return { ok: false }
 }
 
 export { sleep }

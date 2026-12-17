@@ -130,7 +130,6 @@ func (a *App) applyDesktopProfileContext(batch context.Context, store desktopPro
 	if reason := a.focusKeyPouchWindowInWorkspace(launch.ctx, launch.profileID, keypouch.DesktopFocus, workspace); reason != "" {
 		return desktopProfileFailure(reason)
 	}
-	a.notifyKeyPouchRuntime()
 	return nil
 }
 

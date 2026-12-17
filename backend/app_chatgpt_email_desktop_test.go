@@ -2,7 +2,6 @@ package backend
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -83,14 +82,41 @@ func TestChatGPTEmailSetupWritesDesktopBeforeSync(t *testing.T) {
 	}
 	before := c.Status().Pending
 	const password = "new-local-fixture"
-	body, _ := json.Marshal(chatGPTEmailSetupApplied{Site: p.Site, RecordID: p.ID, Email: p.Email, Password: password})
-	req := httptest.NewRequest(http.MethodPost, "/api/chatgpt-email-setup/applied", bytes.NewReader(body))
-	out := httptest.NewRecorder()
-	launchcode.NewTestHandler(launchcode.NewLaunchServer(nil, app, nil, 0)).ServeHTTP(out, req)
-	var result struct{ OK, LocalSaved, Pending, Updated bool }
-	if out.Code != 200 || json.Unmarshal(out.Body.Bytes(), &result) != nil || !result.OK || !result.LocalSaved ||
-		!result.Pending || result.Updated || strings.Contains(out.Body.String(), password) {
-		t.Fatalf("unexpected local receipt: HTTP %d, flags %+v", out.Code, result)
+	bridge := launchcode.NewTestHandler(launchcode.NewLaunchServer(nil, app, nil, 0))
+	type applyReply struct {
+		OK, LocalReady, LocalSaved, LocalCommitted, Pending, Updated bool
+		RecordUID                                                    string
+		Version                                                      int64
+	}
+	post := func(checkOnly bool, uid string, version int64, password, totp string, want int) applyReply {
+		t.Helper()
+		body, _ := json.Marshal(map[string]any{"site": p.Site, "email": p.Email, "recordId": p.ID,
+			"checkOnly": checkOnly, "recordUid": uid, "version": version, "password": password, "totpSecret": totp})
+		req := httptest.NewRequest(http.MethodPost, "/api/chatgpt-email-setup/applied", bytes.NewReader(body))
+		out := httptest.NewRecorder()
+		bridge.ServeHTTP(out, req)
+		var result applyReply
+		if out.Code != want || json.Unmarshal(out.Body.Bytes(), &result) != nil ||
+			password != "" && strings.Contains(out.Body.String(), password) {
+			t.Fatalf("unexpected apply HTTP status %d, expected %d", out.Code, want)
+		}
+		return result
+	}
+	ready := post(true, "", 0, "", "", 200)
+	if !ready.OK || !ready.LocalReady || ready.LocalSaved || ready.RecordUID != p.UID ||
+		ready.Version != rec.Version || c.Status().Pending != before {
+		t.Fatal("binding preflight changed data or failed to confirm identity")
+	}
+	result := post(false, ready.RecordUID, ready.Version, password, "", 200)
+	if !result.OK || !result.LocalSaved || !result.LocalCommitted || !result.Pending || result.Updated {
+		t.Fatalf("unexpected local receipt: %+v", result)
+	}
+	stale := post(false, ready.RecordUID, ready.Version, "stale-fixture", "", 409)
+	if stale.LocalSaved || stale.OK || stale.LocalCommitted {
+		t.Fatal("stale result overwrote newer credentials")
+	}
+	if check := post(true, ready.RecordUID, 0, password, "", 200); !check.LocalReady || !check.Pending {
+		t.Fatal("cannot recheck the committed pending credential without syncing")
 	}
 	if got, err := c.Profile(rec.ID); err != nil || got.Password != password || c.Status().Pending != before+1 {
 		t.Fatal("password not immediately available in the desktop record and queue")
@@ -98,5 +124,4 @@ func TestChatGPTEmailSetupWritesDesktopBeforeSync(t *testing.T) {
 	if got, err := app.readLocalGPTCredential("target"); err != nil || got == nil || got.Password != password || got.LoginSecretsPending {
 		t.Fatal("instance did not update or scheduled a duplicate upload")
 	}
-	app.flushPendingKeyPouchLoginSecrets(context.Background())
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -34,6 +35,9 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 			var submitted atomic.Int32
 			var remote atomic.Pointer[json.RawMessage]
 			var paired atomic.Int32
+			deliver := make(chan struct{})
+			var once sync.Once
+			release := func() { once.Do(func() { close(deliver) }) }
 			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				switch r.URL.Path {
 				case "/api/login":
@@ -76,6 +80,13 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 							continue
 						}
 						submitted.Add(1)
+						if mode != "offline-restart" {
+							select {
+							case <-deliver:
+							case <-r.Context().Done():
+								return
+							}
+						}
 						if edit.UID != recordUID || edit.Base["username"] != from || edit.Next["username"] != to || edit.Next["password"] != password || edit.Next["login_status"] != "unverified" || edit.Next["schedulable"] != nil {
 							t.Error("wrong queued identity or fields")
 							w.WriteHeader(400)
@@ -110,6 +121,7 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 			})
 			server := httptest.NewServer(handler)
 			defer server.Close()
+			defer release()
 			t.Setenv("ANT_KEYPOUCH_URL", server.URL)
 			c := app.keyDesktop()
 			defer app.closeKeyDesktop()
@@ -145,9 +157,10 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 				t.Fatal(err)
 			}
 			bridge := launchcode.NewTestHandler(launchcode.NewLaunchServer(nil, app, nil, 0))
-			post := func(profileID string, checkOnly bool, status int) chatGPTRebindApplyResult {
+			var version int64
+			post := func(profileID string, checkOnly, preflight bool, status int) chatGPTRebindApplyResult {
 				t.Helper()
-				payload, _ := json.Marshal(map[string]any{"site": server.URL, "recordId": recID, "profileId": profileID, "from": from, "to": to, "checkOnly": checkOnly})
+				payload, _ := json.Marshal(map[string]any{"site": server.URL, "recordId": recID, "profileId": profileID, "from": from, "to": to, "checkOnly": checkOnly, "preflight": preflight, "recordUid": recordUID, "version": version})
 				req := httptest.NewRequest(http.MethodPost, "/api/chatgpt-rebind/applied", bytes.NewReader(payload))
 				req.Header.Set("Origin", "chrome-extension://"+browser.ChatGPTRebindExtensionID)
 				reply := httptest.NewRecorder()
@@ -158,16 +171,23 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 				}
 				return result
 			}
-			post("untouched", false, 409)
-			post("target", true, 409)
+			post("untouched", false, false, 409)
+			post("target", true, false, 409)
+			ready := post("target", true, true, 200)
+			if !ready.LocalReady || ready.RecordUID != recordUID || ready.LocalSaved || ready.Version <= 0 {
+				t.Fatal("missing local preflight result")
+			}
+			version = ready.Version + 1
+			post("target", false, false, 409)
+			version = ready.Version
 			if s := c.Status(); s.Pending != 0 || profile.ProfileName != from {
 				t.Fatal("write happened before an eligible request")
 			}
 			if mode == "offline-restart" {
 				server.Close()
 			}
-			result := post("target", false, 200)
-			if !result.LocalSaved || result.UsernameUpdated || result.ProfileName != to || paired.Load() != 0 {
+			result := post("target", false, false, 200)
+			if !result.LocalSaved || !result.LocalCommitted || !result.Pending || result.UsernameUpdated || result.ProfileName != to || paired.Load() != 0 || result.Version != version+1 {
 				t.Fatal("missing local receipt or duplicate uploader")
 			}
 			verify := func() {
@@ -190,27 +210,54 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 				}
 			}
 			verify()
+			if err := app.saveLocalGPTCredential("target", cached); err != nil {
+				t.Fatal(err)
+			}
+			post("target", true, false, 409)
+			if replay := post("target", false, false, 200); !replay.LocalCommitted || replay.Version != result.Version {
+				t.Fatal("replay did not repair the cache without advancing the record")
+			}
+			verify()
+			version = 0
+			for _, checkOnly := range []bool{false, true} {
+				if legacy := post("target", checkOnly, false, 200); legacy.LocalCommitted || legacy.UsernameUpdated || legacy.UsernameSkipped != "" || legacy.Offline {
+					t.Fatal("legacy request authorized cleanup")
+				}
+			}
+			version = result.Version
+			if mode != "offline-restart" {
+				// A normal save and local recheck both finished without the withheld
+				// website response. That response cannot retroactively undo the receipt.
+				if local := post("target", true, false, 200); !local.LocalCommitted || !local.Pending {
+					t.Fatal("local recheck waited or missed the pending write")
+				}
+				release()
+				deadline := time.Now().Add(5 * time.Second)
+				for time.Now().Before(deadline) && (submitted.Load() == 0 || mode == "409" && c.Status().Conflicts == 0) {
+					time.Sleep(10 * time.Millisecond)
+				}
+			}
 			switch mode {
 			case "409":
-				if !result.Conflict || result.Offline || result.UsernameError == "" || submitted.Load() != 1 || c.Status().Conflicts != 1 {
-					t.Fatal("conflict was not surfaced")
+				if submitted.Load() != 1 || c.Status().Conflicts != 1 {
+					t.Fatal("background conflict was not surfaced")
 				}
-				post("target", false, 409)
+				post("target", true, false, 409)
 				if submitted.Load() != 1 {
 					t.Fatal("conflict was retried as another mutation")
 				}
 			case "server-error":
-				if !result.Pending || result.Offline || result.Conflict || submitted.Load() == 0 {
-					t.Fatal("server error treated as safe offline")
+				if !result.Pending || result.Conflict || submitted.Load() == 0 {
+					t.Fatal("pending local receipt was not followed by background delivery")
 				}
 			case "offline-restart":
-				if !result.Offline || !result.Pending || result.Conflict || c.Status().Pending != 1 {
+				if !result.Pending || result.Conflict || c.Status().Pending != 1 {
 					t.Fatal("offline queue not acknowledged")
 				}
 				app.closeKeyDesktop()
 				c = app.keyDesktop()
 				verify()
-				if c.Status().Pending != 1 || !post("target", true, 200).Offline {
+				if c.Status().Pending != 1 || !post("target", true, false, 200).LocalCommitted {
 					t.Fatal("offline queue lost on restart")
 				}
 				listener, err := net.Listen("tcp", server.Listener.Addr().String())
@@ -226,8 +273,8 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 					t.Fatal(err)
 				}
 				wait()
-				confirmed := post("target", false, 200)
-				if !confirmed.LocalSaved || !confirmed.UsernameUpdated || confirmed.Offline || confirmed.Conflict || confirmed.Pending || submitted.Load() != 1 || remote.Load() == nil || paired.Load() != 0 {
+				confirmed := post("target", false, false, 200)
+				if !confirmed.LocalSaved || !confirmed.LocalCommitted || confirmed.UsernameUpdated || confirmed.Offline || confirmed.Conflict || confirmed.Pending || submitted.Load() != 1 || remote.Load() == nil || paired.Load() != 0 {
 					t.Fatal("server readback or idempotence failure")
 				}
 				app.closeKeyDesktop()
@@ -239,25 +286,14 @@ func TestChatGPTRebindDesktop(t *testing.T) {
 	}
 }
 
-func TestRebindLegacyPairedRequiresMatchingReadback(t *testing.T) {
+func TestRebindLegacyPairedRequiresDesktopBinding(t *testing.T) {
 	isolateKeyPouchUser(t)
 	app, _ := startPersistenceTestApp(t)
 	const from, to = "old@example.test", "new@example.test"
-	replies := []string{
-		`{"username":"other@example.test","updated":true}`,
-		`{"username":"new@example.test","skipped":"not-supported"}`,
-		`{"username":"new@example.test","updated":true}`,
-		`{"username":"new@example.test","skipped":"current"}`,
-	}
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		i := int(calls.Add(1)) - 1
-		if r.URL.Path != "/api/ant/device/records/username" || r.Header.Get("X-Ant-Signature") == "" || i >= len(replies) {
-			t.Error("unexpected paired request")
-			w.WriteHeader(400)
-			return
-		}
-		io.WriteString(w, replies[i])
+		calls.Add(1)
+		w.WriteHeader(400)
 	}))
 	defer server.Close()
 	t.Setenv("ANT_KEYPOUCH_URL", server.URL)
@@ -274,14 +310,15 @@ func TestRebindLegacyPairedRequiresMatchingReadback(t *testing.T) {
 	if err := keypouch.SaveLocalOutlookCredential(app.appRoot, "target", outlook); err != nil {
 		t.Fatal(err)
 	}
-	for i := range replies {
-		result, err := app.ApplyChatGPTRebindFromLaunch(launchcode.ChatGPTRebindApplyRequest{Site: server.URL, RecordID: 9, ProfileID: "target", From: from, To: to})
-		if err != nil || result.LocalSaved || result.Pending || result.Offline || result.Conflict || result.ProfileName != to ||
-			(result.UsernameError != "") != (i < 2) || result.UsernameUpdated != (i == 2) || (result.UsernameSkipped == "current") != (i == 3) {
-			t.Fatalf("invalid receipt at step %d, err = %v", i, err)
+	for _, preflight := range []bool{true, false} {
+		result, err := app.ApplyChatGPTRebindFromLaunch(launchcode.ChatGPTRebindApplyRequest{
+			Site: server.URL, RecordID: 9, ProfileID: "target", From: from, To: to, Preflight: preflight,
+		})
+		if err == nil || !result.BindingRequired || result.LocalReady || result.LocalSaved || result.LocalCommitted {
+			t.Fatal("unsafe paired readback was accepted")
 		}
 	}
-	if calls.Load() != int32(len(replies)) {
-		t.Fatal("unexpected paired write count")
+	if calls.Load() != 0 || profile.ProfileName != from {
+		t.Fatal("legacy instance made a website request or mutated the local profile")
 	}
 }

@@ -8,15 +8,15 @@ import { mailboxLine, normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTE
 import { focusChatGPTTab, isChatGPTWorkTab } from './builtinassets/chatgpt-email-setup/toolbar.js'
 import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
 import { hotmailURL, steps } from './builtinassets/chatgpt-email-setup/run.js'
-import { encodeChatGPTEmailSetupAppliedLink, fetchLocalChatGPTEmailSetup } from './builtinassets/chatgpt-email-setup/sync.js'
+import { encodeChatGPTEmailSetupAppliedLink, fetchLocalChatGPTEmailSetup, notifyAntEmailSetupApplied } from './builtinassets/chatgpt-email-setup/sync.js'
 
 const assets = new URL('./builtinassets/chatgpt-email-setup/', import.meta.url)
 const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.53')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.53.js')
+  assert.equal(manifest.version, '1.0.54')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.54.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -57,6 +57,21 @@ test('the reader ignores a tab redirected to a different origin', () => {
     const location = { origin: 'https://hotmail-auth2.vercel.app.example.test' }
     assert.equal(runInNewContext(`(${pageCall})(action, null, hotmailURL)`, { action, location, hotmailURL }), null)
   }
+})
+
+test('only an official page can report a changed password or receive credential submissions', () => {
+  const document = {
+    body: { innerText: 'Password has been changed successfully.' },
+    querySelector: () => null,
+  }
+  const evaluate = (action, origin) => runInNewContext(`(${pageCall})(action)`, {
+    action, location: { origin }, document,
+  })
+  assert.equal(evaluate('passwordChangeConfirmed', 'https://auth.openai.com'), true)
+  for (const action of ['passwordChangeConfirmed', 'securityState', 'submitNewPassword', 'submitTOTP']) {
+    assert.equal(evaluate(action, 'https://chatgpt.com.example.test'), null)
+  }
+  assert.equal(evaluate('accountEmail', 'https://chatgpt.com.example.test'), '')
 })
 
 test('automation keeps ChatGPT tabs in the background', async () => {
@@ -221,4 +236,15 @@ test('authenticator secret comes from otpauth or grouped Base32', () => {
   assert.equal(password.length, 16)
   assert.match(password, /[A-Za-z]/)
   assert.match(password, /[0-9!@#$%^&*]/)
+})
+
+test('explicit local write rejection does not try another port or a protocol link', async t => {
+  const urls = []
+  t.mock.method(globalThis, 'fetch', async url => {
+    urls.push(url)
+    return Response.json({ ok: false, bindingRequired: true }, { status: 409 })
+  })
+  const result = await notifyAntEmailSetupApplied({ email: 'user@example.test', recordId: 5, password: 'fixture' })
+  assert.deepEqual(result, { ok: false, bindingRequired: true })
+  assert.deepEqual(urls, ['http://127.0.0.1:19876/api/chatgpt-email-setup/applied'])
 })

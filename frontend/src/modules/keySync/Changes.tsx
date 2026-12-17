@@ -36,6 +36,7 @@ function Restore({ snapshot, ops, back }: {snapshot: Snapshot; ops: Operations; 
   const [confirm, setConfirm] = useState(false)
   const [purge, setPurge] = useState(false)
   const draft = snapshot.kind === 'record_draft'
+  const legacy = snapshot.action === 'legacy_login'
   const tombstone = draft && (snapshot.after?.deleted === 1 || snapshot.after?.deleted === true)
   const clear = async () => {
     setPurge(false)
@@ -56,7 +57,7 @@ function Restore({ snapshot, ops, back }: {snapshot: Snapshot; ops: Operations; 
       <div><strong>{titleOf(snapshot)}</strong> <span className="ks-muted">{actionOf(snapshot)} · {timeOf(snapshot.at)}</span></div>
       <span className="ks-muted">{snapshot.user} {snapshot.device}</span>
     </div>
-    {restorable.has(snapshot.kind) && <div className="ks-strip">
+    {!legacy && restorable.has(snapshot.kind) && <div className="ks-strip">
       <label>恢复版本
         <select value={side} onChange={e => { setSide(e.target.value === 'before' ? 'before' : 'after'); setField('') }}>
           <option value="before" disabled={!snapshot.before}>修改前</option>
@@ -72,7 +73,9 @@ function Restore({ snapshot, ops, back }: {snapshot: Snapshot; ops: Operations; 
       <button type="button" className="ks-primary" disabled={disabled} onClick={() => setConfirm(true)}>{label}</button>
       <span className="ks-muted">蓝色行表示有变动的字段。</span>
     </div>}
-    <Compare columns={[['修改前', snapshot.before], ['修改后', snapshot.after]]} />
+    <Compare columns={legacy
+      ? [['原账号库', snapshot.before], ['旧版待传值', snapshot.cached], ['处理结果', snapshot.after]]
+      : [['修改前', snapshot.before], ['修改后', snapshot.after]]} />
     {tombstone && <div className="ks-strip">
       <button className="ks-danger" type="button" disabled={ops.busy || ops.reviewing} onClick={() => setPurge(true)}>
         永久清理此草稿的历史
@@ -131,12 +134,15 @@ function ConflictEditor({ item, ops, back }: {item: Conflict; ops: Operations; b
   const fields = item.fields ?? []
   const picked = fields.filter(key => choices[key]).length
   const full = fields.length === 1 && fields[0] === '$'
+  const legacy = item.source === 'legacyLogin'
+  const local = legacy ? '旧版待传值' : '本地'
+  const remote = legacy ? '当前账号库' : '网站'
   const disabled = ops.busy || ops.reviewing || picked === 0 || fields.length !== picked
   const choose = (key: string) => <div className="ks-choices">
     {(['local','remote'] as const).map(side =>
       <label key={side}><input type="radio" name={key} checked={choices[key] === side}
         onChange={() => setChoices({...choices, [key]: side})} />
-        {side === 'local' ? '本地' : '网站'}
+        {side === 'local' ? local : remote}
       </label>
     )}
   </div>
@@ -154,10 +160,11 @@ function ConflictEditor({ item, ops, back }: {item: Conflict; ops: Operations; b
       {full ? <><span>保留整条</span>{choose('$')}</> : <span>已选择 {picked} / {fields.length} 个冲突字段</span>}
       <button type="button" className="ks-primary" onClick={() => setConfirm(true)} disabled={disabled}>保存处理结果</button>
     </div>
-    <Compare columns={[['共同版本', item.base], ['本地', item.local], ['网站', item.remote]]}
+    <Compare columns={legacy ? [[local, item.local], [remote, item.remote]]
+      : [['共同版本', item.base], [local, item.local], [remote, item.remote]]}
       fields={full ? undefined : fields} control={full ? undefined : choose} />
     {confirm && <Confirm title="保存冲突处理结果" label="确认保存" cancel={() => setConfirm(false)} confirm={apply}
-      text={'将按所选版本更新' + titleOf(item) + '，保留双方原有内容及处理历史。'} />}
+      text={'将按所选版本保存' + titleOf(item) + '，保留双方原有内容及处理历史。'} />}
   </>
 }
 

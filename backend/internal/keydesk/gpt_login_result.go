@@ -155,7 +155,6 @@ func (g *GPTLoginGrant) Finish(ctx context.Context, current keypouch.LocalGPTCre
 		}
 		c.change("record", "login_result", r.ID)
 		c.report()
-		c.signal()
 		return v.loginResultSync, nil
 	}
 	clearTotp := result == "totp_verified" && r.TotpInvalid
@@ -180,6 +179,8 @@ func (g *GPTLoginGrant) Finish(ctx context.Context, current keypouch.LocalGPTCre
 		c.change("record", "login_result", r.ID)
 		c.report()
 	}
-	c.signal()
+	if statusChanged {
+		c.signal()
+	}
 	return v.loginResultSync, nil
 }

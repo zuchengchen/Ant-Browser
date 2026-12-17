@@ -309,11 +309,42 @@ func SaveLocalGPTCredential(installation, profileID string, c LocalGPTCredential
 			return nil
 		}
 	}
-	plain, err := json.Marshal(c)
+	return writeLocalCredential(path, profileID, c, old != nil)
+}
+
+// ReconcileLocalGPTCredential holds the snapshot steady while the account
+// transaction accepts it. A failed cache refresh leaves the original intact.
+func ReconcileLocalGPTCredential(installation, profileID string, expected, next LocalGPTCredential, commit func() error) error {
+	if err := next.Validate(); err != nil {
+		return err
+	}
+	path, err := credentialPath(installation, profileID)
 	if err != nil {
 		return err
 	}
-	return WriteProtectedCredential(path, localCredentialAAD+profileID, plain, old != nil)
+	localCredentialMu.Lock()
+	defer localCredentialMu.Unlock()
+	old, err := readLocalCredential(path, profileID)
+	if err != nil {
+		return err
+	}
+	if old == nil || *old != expected || !old.LoginSecretsPending || next.Site != old.Site || next.RecordID != old.RecordID ||
+		!strings.EqualFold(next.Email, old.Email) || next.LoginSecretsPending {
+		return errors.New("本机实例凭据已变化，请重新核对")
+	}
+	if err := commit(); err != nil {
+		return err
+	}
+	return writeLocalCredential(path, profileID, next, true)
+}
+
+func writeLocalCredential(path, profileID string, credential LocalGPTCredential, replace bool) error {
+	plain, err := json.Marshal(credential)
+	if err != nil {
+		return err
+	}
+	defer clear(plain)
+	return WriteProtectedCredential(path, localCredentialAAD+profileID, plain, replace)
 }
 
 func RemoveLocalGPTCredential(installation, profileID string) error {

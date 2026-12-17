@@ -20,6 +20,7 @@ func TestKeyPouchRuntimeFollowsNativeTransitionsAndRecoversDetachedProfiles(t *t
 	root := t.TempDir()
 	app := NewApp(root)
 	app.browserMgr = browser.NewManager(config.DefaultConfig(), root)
+	app.keyPouchRuntimeProfiles = map[string]bool{"tracked": true}
 	profile := &BrowserProfile{ProfileId: "tracked", UserDataDir: filepath.Join(root, "profile")}
 	app.browserMgr.Profiles[profile.ProfileId] = profile
 	var pageOpen atomic.Bool
@@ -91,4 +92,21 @@ func TestKeyPouchRuntimeFollowsNativeTransitionsAndRecoversDetachedProfiles(t *t
 		t.Fatal("native stop did not wake reporter")
 	}
 	check(map[string]bool{"tracked": false})
+}
+
+func TestKeyPouchRuntimeIgnoresUnpairedProfileTransitions(t *testing.T) {
+	app := NewApp(t.TempDir())
+	app.keyPouchRuntimeProfiles = map[string]bool{"paired": true}
+	app.notifyKeyPouchProfileRuntime("local")
+	select {
+	case <-app.keyPouchRuntimeChanged:
+		t.Fatal("a local-only transition woke the paired device reporter")
+	default:
+	}
+	app.notifyKeyPouchProfileRuntime("paired")
+	select {
+	case <-app.keyPouchRuntimeChanged:
+	default:
+		t.Fatal("a paired transition did not wake the paired device reporter")
+	}
 }

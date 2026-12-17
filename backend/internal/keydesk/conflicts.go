@@ -12,7 +12,7 @@ import (
 
 var errMailbox = errors.New("关联对象已变更，请保留网站分配。双方内容将留在历史中，可在核对后重新操作")
 
-func (v *vault) conflicts() (any, error) {
+func (v *vault) conflicts() ([]map[string]any, error) {
 	rows, err := v.db.Query("SELECT op,body,at FROM desk_conflict ORDER BY at")
 	if err != nil {
 		return nil, err
@@ -30,7 +30,7 @@ func (v *vault) conflicts() (any, error) {
 		}
 		items = append(items, map[string]any{"id": op, "entity": e.ID, "kind": e.Kind, "at": at, "action": "conflict", "user": v.user.Username, "device": v.device, "base": e.Base, "local": e.Next, "remote": e.Remote, "fields": e.Fields, "reason": e.Reason})
 	}
-	return map[string]any{"items": items}, rows.Err()
+	return items, rows.Err()
 }
 func (v *vault) resolve(ctx context.Context, p params) error {
 	tx, err := v.db.BeginTx(ctx, nil)

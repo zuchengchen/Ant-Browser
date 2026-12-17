@@ -57,6 +57,7 @@ func TestGPTLoginResultBoundAndQueued(t *testing.T) {
 
 func TestGPTLoginMarksTotpInvalid(t *testing.T) {
 	c, f, cred := loginFixture(t)
+	c.wake = make(chan struct{}, 1)
 	grant, err := c.GPTLoginGrant(c.ctx, "linked", cred)
 	if err != nil || grant == nil {
 		t.Fatal("missing grant", err)
@@ -64,15 +65,16 @@ func TestGPTLoginMarksTotpInvalid(t *testing.T) {
 	for _, step := range []struct {
 		verdict, status string
 		invalid         bool
+		wake            bool
 		results         string
 	}{
-		{"totp_rejected", "unverified", true, "0"},
-		{"rejected", "rejected", true, "1"},
-		{"success", "success", true, "2"},
-		{"totp_verified", "success", false, "2"},
-		{"totp_rejected", "success", true, "2"},
-		{"rejected", "rejected", true, "3"},
-		{"totp_verified", "success", false, "4"},
+		{"totp_rejected", "unverified", true, false, "0"},
+		{"rejected", "rejected", true, true, "1"},
+		{"success", "success", true, true, "2"},
+		{"totp_verified", "success", false, false, "2"},
+		{"totp_rejected", "success", true, false, "2"},
+		{"rejected", "rejected", true, true, "3"},
+		{"totp_verified", "success", false, true, "4"},
 	} {
 		token, err := grant.Begin(c.ctx, cred)
 		if err != nil || token == "" {
@@ -86,6 +88,16 @@ func TestGPTLoginMarksTotpInvalid(t *testing.T) {
 			t.Fatalf("%s: invalid=%v status=%q error=%v; want invalid=%v status=%q", step.verdict, rec.TotpInvalid, rec.LoginStatus, err, step.invalid, step.status)
 		}
 		f.check("(SELECT count(*) FROM desk_pending JOIN desk_login_results USING(op))=" + step.results)
+		select {
+		case <-c.wake:
+			if !step.wake {
+				t.Fatalf("%s: woke sync without a new queued result", step.verdict)
+			}
+		default:
+			if step.wake {
+				t.Fatalf("%s: did not wake sync for a queued result", step.verdict)
+			}
+		}
 	}
 }
 

@@ -8,7 +8,7 @@ export const steps = [
   ['verify', '到 Hotmail 接码页读取验证码'],
   ['password', '添加 ChatGPT 登录密码'],
   ['totp', '开启验证器并保存种子'],
-  ['sync', '保存到本机并同步到 KeyPouch'],
+  ['sync', '保存到本机并后台同步'],
   ['sessions', '退出其他登录会话'],
   ['apps', '清空 Sign in with ChatGPT'],
 ]
@@ -17,6 +17,7 @@ export const hotmailURL = 'https://hotmail-auth2.vercel.app/'
 const chatURL = 'https://chatgpt.com/'
 const loginURL = 'https://chatgpt.com/auth/login'
 const securityURL = 'https://chatgpt.com/settings/security'
+const accountURL = 'https://chatgpt.com/settings/account'
 
 function sleep(ms) {
   const deadline = Date.now() + ms
@@ -678,23 +679,28 @@ async function ensureSecurityPage(tabId, record, say, ready) {
   throw new Error('未能打开 ChatGPT 安全设置。')
 }
 
-// Opening a protocol URL is not a receipt. The desktop cache and the KeyPouch
-// record can also differ while a write is pending. Keep recovery sessions intact.
 function requireConfirmedSave(reply, field) {
   const stopped = '已停止，未退出其他会话或撤销应用授权。请保留当前登录。'
-  if (reply?.ok !== true || reply.secretsError) {
-    throw new Error(`Ant 未确认${field}是否已保存。${stopped}`)
+  if (reply?.bindingRequired === true) throw new Error('请从 Ant 账号列表打开对应实例。' + stopped)
+  if (reply?.ok !== true || reply.localSaved !== true || reply.localCommitted !== true ||
+      reply.error || typeof reply.pending !== 'boolean') {
+    const saved = reply?.localSaved === true ? '账号列表已保存，实例凭据尚未确认。' : ''
+    throw new Error(`Ant 未确认${field}已完整保存。${saved}${stopped}`)
   }
-  if (reply.pending === true) {
-    const conflict = reply.error === 'KeyPouch 返回 HTTP 409' ? '网站拒绝写入（HTTP 409），请核对记录和实例的关联。' : ''
-    const saved = reply.localSaved === true ? '已保存到本机账号列表' : '已写入 Ant 实例缓存'
-    throw new Error(`${field}${saved}，KeyPouch 记录仍待同步。${conflict}${stopped}`)
+}
+
+async function checkLocalWrite(record, expected = {}) {
+  const result = await notifyAntEmailSetupApplied({
+    email: record.email, site: record.site, recordId: record.recordId,
+    recordUid: record.recordUid, ...expected, checkOnly: true,
+  })
+  if (result?.ok !== true || result.localReady !== true || !result.recordUid ||
+      record.recordUid && result.recordUid !== record.recordUid ||
+      !Number.isSafeInteger(result.version) || result.version <= 0) {
+    throw new Error('本机账号或凭据无法核对。请从 Ant 账号列表打开对应实例，检查同步中心，并保留当前登录。')
   }
-  const written = reply.updated === true && !reply.skipped
-  const current = reply.skipped === 'current' && !reply.updated
-  if (reply.error || reply.pending || !(written || current)) {
-    throw new Error(`KeyPouch 未确认${field}已写入记录。${stopped}`)
-  }
+  record.recordUid = result.recordUid
+  return result.version
 }
 
 async function localHasPassword(record) {
@@ -774,24 +780,29 @@ async function addPassword(tabId, password, record, say) {
   await showTabInPlace(passwordTab)
   await waitLoaded(passwordTab)
   const formReady = await waitFor(passwordTab, 'securityState', undefined, 20000, value => value?.newPasswordForm || value?.hasPassword)
-  if (formReady?.newPasswordForm) {
-    const submitted = await exec(passwordTab, 'submitNewPassword', password)
-    if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。')
-    say('password', '正在把密码保存到本机并同步 KeyPouch。')
-    const passwordApplied = await notifyAntEmailSetupApplied({
-      email: record.email, site: record.site, recordId: record.recordId, password,
-    })
-    requireConfirmedSave(passwordApplied, '密码')
-    say('password', 'KeyPouch 已确认密码记录。')
-    await sleep(1500)
-  } else {
+  if (!formReady?.newPasswordForm) {
     throw new Error('未确认密码已提交，已停止。请保留当前登录并核对账号安全设置。')
   }
-  opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword)
-  if (!opened.state.hasPassword && !opened.state.canChangePassword) {
-    return { tabId, passwordSaved: true }
+  if (await exec(passwordTab, 'passwordChangeConfirmed')) {
+    throw new Error('官网页面已有旧的密码确认结果。请保留当前登录并核对账号安全设置。')
   }
-  return { tabId: opened.tabId, passwordSaved: true }
+  const version = await checkLocalWrite(record)
+  const submitted = await exec(passwordTab, 'submitNewPassword', password)
+  if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。请保留当前登录。')
+  const confirmed = await waitFor(passwordTab, 'passwordChangeConfirmed', undefined, 8000, value => value === true)
+  if (!confirmed) {
+    // The password row proves success only when we observed the Add option first.
+    if (!opened.state.canAddPassword) throw new Error('官网未确认新密码，已停止。请保留当前登录。')
+    opened = await ensureSecurityPage(tabId, record, say, state => state.hasPassword && !state.newPasswordForm)
+  }
+  say('password', '正在把已确认的密码保存到 Ant。')
+  const passwordApplied = await notifyAntEmailSetupApplied({
+    email: record.email, site: record.site, recordId: record.recordId, recordUid: record.recordUid, version, password,
+  })
+  requireConfirmedSave(passwordApplied, '密码')
+  record.hasPassword = true
+  say('password', passwordApplied.pending ? '密码已保存到 Ant，仍待同步。' : '密码已保存到 Ant。')
+  return { tabId: opened.tabId, passwordSaved: true, password }
 }
 
 async function totpSetupTab(windowId, tabId) {
@@ -828,7 +839,7 @@ async function addAuthenticator(tabId, record, say) {
     tabId = opened.tabId
     if (opened.state.has2FA) {
       say('totp', '账号已开启 2FA，不修改。')
-      return ''
+      return null
     }
     await showTabInPlace(tabId)
     await exec(tabId, 'clickMFASwitch')
@@ -855,12 +866,14 @@ async function addAuthenticator(tabId, record, say) {
       const otp = await authenticatorCode(secret)
       if (!otp?.value) throw new Error('2FA 种子无法生成动态码。')
       say('totp', '已读取 2FA 种子，正在提交动态码。')
+      const version = await checkLocalWrite(record)
       const submitted = await exec(tabId, 'submitTOTP', otp.value)
       if (submitted !== 'submitted') throw new Error('未能提交验证器动态码。')
       await sleep(1200)
       await exec(tabId, 'clickDialogContinue').catch(() => {})
       await exec(tabId, 'clickNotNow').catch(() => {})
-      return secret
+      const confirmed = await ensureSecurityPage(tabId, record, say, state => state.has2FA)
+      return { tabId: confirmed.tabId, secret, version }
     }
   }
   throw new Error('未能读取 ChatGPT 显示的 2FA 种子。')
@@ -974,11 +987,21 @@ async function logoutOtherSessionsAndApps(tabId, record, say) {
   return tabId
 }
 
+async function verifyOfficialEmail(tabId, email) {
+  await updateTab(tabId, { url: accountURL })
+  await waitLoaded(tabId)
+  const current = await waitFor(tabId, 'accountEmail', undefined, 12000, value => typeof value === 'string' && !!value)
+  if (typeof current !== 'string' || current.trim().toLowerCase() !== email.trim().toLowerCase()) {
+    throw new Error('官网账号与 Ant 本机记录不匹配。已保留当前登录。')
+  }
+}
+
 export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId, onStatus }) {
   const say = (step, message) => {
     void stayOnPanel(windowId)
     return onStatus?.({ step, message })
   }
+  await checkLocalWrite(record)
   await resolveTotpSecret(record)
   say('login', '正在检查 ChatGPT 是否已经登录。')
   let tabId = await chatTab(windowId, sourceTabId)
@@ -997,22 +1020,23 @@ export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId,
       say('login', '当前标签页已登录 ChatGPT。')
     }
   }
+  await verifyOfficialEmail(tabId, record.email)
   const added = await addPassword(tabId, generatePassword(), record, say)
   tabId = added.tabId
-  const totpSecret = await addAuthenticator(tabId, record, say)
-  if (totpSecret) {
-    say('sync', '正在把 2FA 保存到本机并同步 KeyPouch。')
+  const authenticator = await addAuthenticator(tabId, record, say)
+  if (authenticator) {
+    say('sync', '正在把已确认的 2FA 保存到 Ant。')
     const applied = await notifyAntEmailSetupApplied({
-      email: record.email, site: record.site, recordId: record.recordId, totpSecret,
+      email: record.email, site: record.site, recordId: record.recordId, recordUid: record.recordUid,
+      version: authenticator.version, totpSecret: authenticator.secret,
     })
     requireConfirmedSave(applied, '2FA')
-  } else if (added.passwordSaved) {
-    say('sync', '密码已确认，账号已有 2FA。')
-  } else {
-    say('sync', '密码和 2FA 均已就绪，没有新的写入。')
+    tabId = authenticator.tabId
+  } else if (!added.passwordSaved) {
+    say('done', '密码和 2FA 均已就绪，没有新的写入。已保留当前会话和授权。')
+    return
   }
+  await checkLocalWrite(record, { password: added.password, totpSecret: authenticator?.secret })
   await logoutOtherSessionsAndApps(tabId, record, say)
-  say('done', totpSecret || added.passwordSaved
-    ? 'KeyPouch 已确认本次写入。其他会话已退出，Sign in with ChatGPT 已清空。'
-    : '密码和 2FA 已就绪。其他会话已退出，Sign in with ChatGPT 已清空。')
+  say('done', '本次修改已保存到 Ant。其他会话已退出，Sign in with ChatGPT 已清空。')
 }

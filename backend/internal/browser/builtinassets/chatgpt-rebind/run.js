@@ -7,7 +7,7 @@ export const steps = [
   ['login', '检查并登录 GPT 账号'],
   ['account', '修改 ChatGPT 账号邮箱'],
   ['verify', '到接码地址读取验证码'],
-  ['sync', '同步 KeyPouch 账号名和实例名'],
+  ['sync', '保存本机账号名和实例名'],
   ['relogin', '登录 GPT 账号'],
   ['billing', '修改收据邮箱和账单邮箱'],
   ['sessions', '退出其他登录会话'],
@@ -284,15 +284,18 @@ async function waitLoaded(tabId, timeout = 20000) {
 
 export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourceTabId }) {
   const say = (step, message) => onStatus?.({ step, message })
-  if (!mailbox?.outlookEmail) throw new Error('实例尚未同步 Outlook 邮箱，请先从 KeyPouch 创建并打开。')
+  if (!mailbox?.outlookEmail) throw new Error('实例尚未同步 Outlook 邮箱，请从 Ant 账号列表打开对应实例。')
 
   const from = mailbox.gptEmail || extractEmailAddress(mailbox.accountName)
   if (!from || !mailbox.site || !Number.isSafeInteger(mailbox.recordId) || mailbox.recordId <= 0) {
     throw pauseRebind('实例缺少原邮箱或绑定记录，请重新同步。')
   }
+  let binding = await prepareRebind(mailbox, from)
   await closeAuthTabs()
   await closeSignupAndLoginTabs(windowId)
-  let chatTab = await ensureChatGPTLogin(windowId, mailbox, say, sourceTabId)
+  const login = await ensureChatGPTLogin(windowId, mailbox, say, sourceTabId)
+  let chatTab = login.tabId
+  if (login.signedIn) binding = await prepareRebind(mailbox, from, binding.recordUid)
 
   let account = await waitFor(chatTab, 'accountEmailState', mailbox.outlookEmail, 8000, value => value?.current)
   if (!account?.matches) {
@@ -377,7 +380,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourc
 
   // A sign-out following verification does not establish the new identity.
   // In that case wait for the settings page of the new session before saving.
-  let saved = account?.matches ? await syncMailboxToKeyPouch(mailbox, say, account) : null
+  let saved = account?.matches ? await syncMailboxToKeyPouch(mailbox, say, account, binding) : null
 
   await closeLeftoverLoginTabs(windowId)
   say('relogin', `正在用 ${mailbox.outlookEmail} 登录 GPT。`)
@@ -395,7 +398,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourc
     throw pauseRebind('登录后未能确认官网账号已使用新邮箱。')
   }
   const loginNote = saved ? '' : '本次登录早于换绑保存，未回填登录状态。请重新验证。'
-  if (!saved) saved = await syncMailboxToKeyPouch(mailbox, say, account)
+  if (!saved) saved = await syncMailboxToKeyPouch(mailbox, say, account, binding)
 
   say('billing', '正在检查收据邮箱和账单邮箱。')
   await chrome.tabs.update(chatTab, { url: billingURL })
@@ -432,7 +435,7 @@ export async function runChatGPTRebind({ api, windowId, mailbox, onStatus, sourc
     if (!billing?.matches) throw new Error('保存后账单邮箱尚未变为 Outlook 邮箱。')
   }
 
-  if (saved.offline) saved = await syncMailboxToKeyPouch(mailbox, say, account, true)
+  saved = await syncMailboxToKeyPouch(mailbox, say, account, saved, true)
   say('sessions', '正在退出其他登录会话。')
   await chrome.tabs.update(chatTab, { url: `${securityURL}?view=sessions` })
   await waitLoaded(chatTab)
@@ -468,8 +471,9 @@ async function ensureChatGPTLogin(windowId, mailbox, say, sourceTabId) {
   let chatTab = await openOrReuse(windowId, accountURL, undefined, sourceTabId)
   say('login', '已打开账号设置标签页，正在等待页面就绪。')
   await waitLoaded(chatTab)
-  if (await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true
-    || await waitFor(chatTab, 'accountPageReady', undefined, 8000, value => value === true) !== true) {
+  const signedIn = await waitFor(chatTab, 'loginRequired', undefined, 4000, value => value === true) === true
+    || await waitFor(chatTab, 'accountPageReady', undefined, 8000, value => value === true) !== true
+  if (signedIn) {
     say('login', '尚未登录，正在通过「登录 GPT」登录。')
     const emails = loginEmailsForRebind(mailbox)
     let lastError
@@ -496,7 +500,7 @@ async function ensureChatGPTLogin(windowId, mailbox, say, sourceTabId) {
   const ready = await waitFor(chatTab, 'accountPageReady', undefined, 20000, value => value === true)
   if (ready !== true) throw new Error('账号设置页未就绪。')
   say('login', '已登录 ChatGPT。')
-  return chatTab
+  return { tabId: chatTab, signedIn }
 }
 
 function pauseRebind(message) {
@@ -505,41 +509,46 @@ function pauseRebind(message) {
   return error
 }
 
-export async function syncMailboxToKeyPouch(mailbox, say, account, checkOnly = false) {
+function requireRebindReply(reply) {
+  if (reply?.bindingRequired === true) throw pauseRebind('请从 Ant 账号列表打开对应实例。')
+  if (reply?.conflict === true) throw pauseRebind('账号绑定或同步冲突，请检查同步中心。')
+  if (reply?.saveFailed === true) throw pauseRebind('本机保存失败，请检查账号库是否解锁、磁盘和同步状态。')
+  if (reply?.ok !== true) throw pauseRebind('Ant 未确认本机状态，请检查版本和账号列表。')
+}
+
+async function prepareRebind(mailbox, from, recordUid) {
+  const binding = await notifyAntRebindApplied({
+    from, to: mailbox.outlookEmail, site: mailbox.site, recordId: mailbox.recordId,
+    profileId: mailbox.profileId, recordUid, preflight: true, checkOnly: true,
+  })
+  requireRebindReply(binding)
+  if (binding.localReady !== true || !binding.recordUid || recordUid && binding.recordUid !== recordUid ||
+      !Number.isSafeInteger(binding.version) || binding.version <= 0) {
+    throw pauseRebind('请从 Ant 账号列表打开对应实例。')
+  }
+  return binding
+}
+
+export async function syncMailboxToKeyPouch(mailbox, say, account, { recordUid, version }, checkOnly = false) {
   if (!account?.matches || !sameEmailAddress(account.current, mailbox.outlookEmail)) {
     throw pauseRebind('官网尚未确认新邮箱。')
   }
-  say('sync', checkOnly ? '正在复核离线保存的账号。' : '正在保存本机账号并核对 KeyPouch。')
-  const applied = {
+  say('sync', checkOnly ? '正在核对本机保存结果。' : '正在保存本机账号。')
+  const ant = await notifyAntRebindApplied({
     from: mailbox.gptEmail || extractEmailAddress(mailbox.accountName),
-    to: mailbox.outlookEmail,
-    site: mailbox.site,
-    recordId: mailbox.recordId,
-    profileId: mailbox.profileId,
-    checkOnly,
+    to: mailbox.outlookEmail, site: mailbox.site, recordId: mailbox.recordId,
+    profileId: mailbox.profileId, recordUid, version, checkOnly,
+  })
+  requireRebindReply(ant)
+  if (ant.localCommitted !== true || ant.localSaved !== true || ant.usernameError ||
+      ant.recordUid !== recordUid || !Number.isSafeInteger(ant.version) || ant.version < version ||
+      !checkOnly && ant.version > version + 1 || typeof ant.pending !== 'boolean' ||
+      !sameEmailAddress(extractEmailAddress(ant.profileName), mailbox.outlookEmail)) {
+    throw pauseRebind('Ant 未确认本机账号和实例凭据均已保存，请检查账号列表后重试。')
   }
-  const ant = await notifyAntRebindApplied(applied).catch(() => null)
-  if (ant?.conflict) throw pauseRebind('账号绑定或同步冲突，请检查同步中心。')
-  if (ant?.saveFailed) throw pauseRebind('本机保存失败，请检查账号库是否解锁、磁盘和同步状态。')
-  if (ant?.ok !== true || typeof ant.localSaved !== 'boolean' || (checkOnly && !ant.localSaved)
-      || !sameEmailAddress(extractEmailAddress(ant.profileName), mailbox.outlookEmail)) {
-    throw pauseRebind('Ant 未确认本机保存状态，请检查版本和账号列表。')
-  }
-  const where = ant.localSaved ? '已保存到本机账号列表' : '已更新实例缓存'
-  if (ant.usernameError) throw pauseRebind(where + '，实例刷新或 KeyPouch 写入未确认。')
-  const changed = ant.usernameUpdated === true && !ant.usernameSkipped
-  const current = ant.usernameUpdated === false && ant.usernameSkipped === 'current'
-  let note
-  if (ant.pending === false && ant.offline === false && (changed || current)) {
-    note = where + '，KeyPouch 已确认新邮箱。'
-  } else if (ant.localSaved && ant.pending === true && ant.offline === true
-      && ant.usernameUpdated === false && !ant.usernameSkipped) {
-    note = where + '，KeyPouch 离线，仍待同步。'
-  } else {
-    throw pauseRebind(where + (ant.pending ? '，仍待同步，请检查同步中心。' : '，KeyPouch 未确认新邮箱。'))
-  }
+  const note = ant.pending ? '已保存到本机账号列表，仍待同步。' : '已保存到本机账号列表。'
   say('sync', note)
-  return { note, offline: ant.offline }
+  return { note, recordUid, version: ant.version }
 }
 
 async function pageText(tabId) {

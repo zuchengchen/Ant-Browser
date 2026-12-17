@@ -29,11 +29,29 @@ type RebindReceipt struct {
 	epoch                   uint64
 	round                   <-chan struct{}
 	id, uid, profile, email string
+	Pending                 bool
+	UID                     string
+	Version                 int64
 }
 
 // SaveBoundRebind commits the new username and the desktop operation together.
-// A nil receipt and nil error mean this device has only the legacy paired path.
+// A nil receipt and nil error mean this device has no desktop binding.
 func (c *Client) SaveBoundRebind(ctx context.Context, site string, recordID int64, profile, from, to string) (*RebindReceipt, error) {
+	return c.SaveBoundRebindAt(ctx, site, recordID, profile, from, to, "", 0)
+}
+
+// SaveBoundRebindAt validates the record revision seen before the website change.
+func (c *Client) SaveBoundRebindAt(ctx context.Context, site string, recordID int64, profile, from, to, uid string, version int64) (*RebindReceipt, error) {
+	return c.boundRebind(ctx, site, recordID, profile, from, to, uid, version, true)
+}
+
+// CheckBoundRebind validates an existing local binding without editing or
+// waking sync. Pass the required current email as both from and to to recheck a save.
+func (c *Client) CheckBoundRebind(ctx context.Context, site string, recordID int64, profile, from, to, uid string, version int64) (*RebindReceipt, error) {
+	return c.boundRebind(ctx, site, recordID, profile, from, to, uid, version, false)
+}
+
+func (c *Client) boundRebind(ctx context.Context, site string, recordID int64, profile, from, to, expectedUID string, version int64, save bool) (*RebindReceipt, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	v := c.v
@@ -58,10 +76,10 @@ func (c *Client) SaveBoundRebind(ctx context.Context, site string, recordID int6
 	if err != nil {
 		return nil, err
 	}
-	if bound != profile || profile == "" || uid == "" || from == "" || to == "" {
+	if bound != profile || profile == "" || uid == "" || expectedUID != "" && uid != expectedUID || from == "" || to == "" {
 		return nil, store.ErrConflict
 	}
-	receipt := &RebindReceipt{client: c, epoch: c.epoch, id: id, uid: uid, profile: profile, email: to}
+	receipt := &RebindReceipt{client: c, epoch: c.epoch, id: id, uid: uid, profile: profile, email: to, UID: uid}
 	if !receipt.bound(ctx, v) {
 		return nil, store.ErrConflict
 	}
@@ -76,10 +94,22 @@ func (c *Client) SaveBoundRebind(ctx context.Context, site string, recordID int6
 	if r.DeletedAt != nil || mailbox != "" && !strings.EqualFold(mailbox, to) {
 		return nil, store.ErrConflict
 	}
-	if !strings.EqualFold(r.Username, to) {
-		if !strings.EqualFold(r.Username, from) {
-			return nil, store.ErrConflict
-		}
+	if !strings.EqualFold(r.Username, from) && !strings.EqualFold(r.Username, to) {
+		return nil, store.ErrConflict
+	}
+	changed := !strings.EqualFold(r.Username, to)
+	if version < 0 || version > 0 && (expectedUID == "" || version != r.Version && (changed || version != r.Version-1)) {
+		return nil, store.ErrConflict
+	}
+	receipt.Version = r.Version
+	if err := v.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM desk_pending
+		WHERE kind='record' AND id=? AND uid=?)`, id, uid).Scan(&receipt.Pending); err != nil {
+		return nil, err
+	}
+	if !save {
+		return receipt, nil
+	}
+	if changed {
 		// As with the paired endpoint, a different record may own the same
 		// address. Only the verified UID above is ever eligible for editing.
 		if err = v.beginLocalWrite(true); err != nil {
@@ -89,14 +119,18 @@ func (c *Client) SaveBoundRebind(ctx context.Context, site string, recordID int6
 		if err = v.st.UpdateDesktopRebind(ctx, v.user.ID, recordID, r.Version, uid, from, to); err != nil {
 			return nil, err
 		}
+		receipt.Pending = true
+		receipt.Version++
 		c.change("record", "ant_sync", recordID)
 		c.report()
 	}
-	if c.status.State != "paused" {
+	if receipt.Pending && c.status.State != "paused" {
 		if c.loginSync == nil {
 			c.loginSync = make(chan struct{})
 		}
 		receipt.round = c.loginSync
+	}
+	if changed {
 		c.signal()
 	}
 	return receipt, nil

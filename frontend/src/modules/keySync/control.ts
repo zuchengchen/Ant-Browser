@@ -15,9 +15,11 @@ export interface Item {
 }
 export interface Snapshot extends Item {
   before?: Row | null
+  cached?: Row | null
   after?: Row | null
 }
 export interface Conflict extends Item {
+  source?: 'legacyLogin'
   base: Row | null
   local: Row | null
   remote: Row | null
@@ -36,7 +38,8 @@ export interface Actions {
   unlock: [{password: string},{}] // local password, may follow successful online auth
   password: [{current: string,next: string,minutes: number},{}] // blank next removes, minutes=0 disables idle lock
   purgeDraft: [{id: string,entity: string},{}]
-  queue: [{},{pending: Item[],logs: {at:string,message:string}[]}] // redacted
+  queue: [{},{pending: Item[],logs: {at:string,message:string}[],
+    scheduling?: {id: number, state: 'pending'|'retry'|'unavailable'|'conflict'}[]}] // redacted
   history: [{kind: Kind|'',entity: string,offset: number,limit: number},{items: Item[],total: number}] // '' unfiltered
   snapshot: [{id: string},Snapshot]
   restore: [{id: string,field: string,side: 'before'|'after'},{}] // field='' whole version, supports fields.x
@@ -96,6 +99,7 @@ export function actionOf(item: Item) {
     insert: '新增', create: '新增', update: '修改', delete: '删除', remove: '删除', restore: '恢复',
     pending: '待上传', conflict: '冲突', resolution: '解决冲突', recovered: '补回历史', binding: '实例关联', purge: '清理草稿',
     resolve: '处理冲突', resolved: '已解决', import: '导入', move: '移动', assign: '领用', upsert: '保存',
+    legacy_login: '核对旧版待传凭据',
   }
   return actions[item.action?.toLowerCase()] ?? item.action
 }

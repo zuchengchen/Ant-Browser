@@ -95,7 +95,14 @@ func (c *Client) Control(action, payload string) (string, error) {
 	case "snapshot":
 		out, _, err = v.snapshot(ctx, p.ID)
 	case "conflicts":
-		out, err = v.conflicts()
+		var items []map[string]any
+		items, err = v.conflicts()
+		if err == nil && !review {
+			var legacy []map[string]any
+			legacy, err = c.legacyLoginConflicts(ctx)
+			items = append(items, legacy...)
+		}
+		out = map[string]any{"items": items}
 	case "recovery":
 		out, err = v.recoveryPreview()
 	case "recover":
@@ -137,6 +144,11 @@ func (c *Client) Control(action, payload string) (string, error) {
 				c.status.State = "syncing"
 				c.status.Error = ""
 			}
+			if action == "sync" && !review {
+				if err := v.retryMofa(); err != nil {
+					return "", errors.New("无法重试待核实的调度状态")
+				}
+			}
 			c.signal()
 		}
 	default:
@@ -145,6 +157,17 @@ func (c *Client) Control(action, payload string) (string, error) {
 		}
 		switch action {
 		case "resolve":
+			if strings.HasPrefix(p.ID, "legacy:") {
+				err = c.resolveLegacyLogin(ctx, p)
+				c.report()
+				if errors.Is(err, errLegacyLogin) || errors.Is(err, errLegacyCache) {
+					return "", err
+				}
+				if err != nil {
+					return "", errors.New("未能保存旧版凭据处理结果，请重新核对")
+				}
+				return "{}", nil
+			}
 			err = v.resolve(ctx, p)
 		case "restore":
 			err = v.restore(ctx, p)
@@ -188,6 +211,7 @@ type item struct {
 type snapshot struct {
 	item
 	Before store.DesktopRow `json:"before"`
+	Cached store.DesktopRow `json:"cached,omitempty"`
 	After  store.DesktopRow `json:"after"`
 }
 
@@ -227,7 +251,14 @@ func (v *vault) queue(status Status) (any, error) {
 		}
 		logs = append(logs, map[string]string{"at": at, "message": msg})
 	}
-	return map[string]any{"pending": pending, "logs": logs}, events.Err()
+	if err := events.Err(); err != nil {
+		return nil, err
+	}
+	if err := events.Close(); err != nil {
+		return nil, err
+	}
+	scheduling, err := v.mofaQueue()
+	return map[string]any{"pending": pending, "logs": logs, "scheduling": scheduling}, err
 }
 
 // Show the authoritative timeline, plus local versions not yet represented by
@@ -237,6 +268,8 @@ const timeline = `WITH versions AS (
  UNION ALL
  SELECT 'l:'||token,kind,id,uid,at,actor,device,op,seq,data FROM desktop_journal j
  WHERE length(op)=32 AND NOT EXISTS(SELECT 1 FROM desk_archive a WHERE a.uid=j.uid AND a.op=j.op)
+ UNION ALL
+ SELECT 'g:'||token,'record',CAST(record_id AS TEXT),'',at,actor,device,'',0,body FROM desk_legacy_login
 ) `
 
 func (v *vault) history(p params) (any, error) {
@@ -250,7 +283,7 @@ func (v *vault) history(p params) (any, error) {
 		return nil, err
 	}
 	rows, err := v.db.Query(timeline+`SELECT ref,kind,id,at,coalesce((SELECT username FROM users WHERE id=j.actor),''),device,
- CASE WHEN kind='desktop_event' THEN json_extract(json_extract(data,'$.body'),'$.type') WHEN data='null' OR json_extract(data,'$.deleted')=1 OR json_extract(data,'$.deleted_at') IS NOT NULL THEN 'delete' ELSE 'update' END`+filter+" ORDER BY at DESC,seq DESC LIMIT ? OFFSET ?", append(args, p.Limit, max(p.Offset, 0))...)
+ CASE WHEN substr(ref,1,2)='g:' THEN 'legacy_login' WHEN kind='desktop_event' THEN json_extract(json_extract(data,'$.body'),'$.type') WHEN data='null' OR json_extract(data,'$.deleted')=1 OR json_extract(data,'$.deleted_at') IS NOT NULL THEN 'delete' ELSE 'update' END`+filter+" ORDER BY at DESC,seq DESC LIMIT ? OFFSET ?", append(args, p.Limit, max(p.Offset, 0))...)
 	if err != nil {
 		return nil, err
 	}
@@ -275,6 +308,9 @@ func (v *vault) snapshot(ctx context.Context, id string) (snapshot, string, erro
 		return s, "", store.ErrInvalid
 	}
 	switch id[:2] {
+	case "g:":
+		s, err := v.legacyLoginSnapshot(ctx, id)
+		return s, "", err
 	case "s:":
 		err := v.db.QueryRow(`SELECT kind,id,uid,at,coalesce((SELECT username FROM users WHERE id=a.actor),''),device,seq,data,coalesce((SELECT data FROM desk_archive b WHERE b.uid=a.uid AND b.seq<a.seq ORDER BY b.seq DESC LIMIT 1),'null') FROM desk_archive a WHERE token=?`, id[2:]).Scan(&s.Kind, &s.Entity, &uid, &s.At, &s.User, &s.Device, &seq, &data, &prior)
 		if err != nil {
@@ -334,6 +370,9 @@ func (v *vault) purge(ctx context.Context, call rpc, p params) error {
 	return nil
 }
 func (v *vault) restore(ctx context.Context, p params) error {
+	if strings.HasPrefix(p.ID, "g:") {
+		return store.ErrInvalid
+	}
 	s, uid, err := v.snapshot(ctx, p.ID)
 	if err != nil {
 		return err

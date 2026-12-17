@@ -6,9 +6,25 @@ import (
 	"net"
 	"net/url"
 	"testing"
+
+	"ant-chrome/backend/internal/keydesk/store"
 )
 
 const rebindTarget = "linked@example.invalid"
+
+func TestRebindRejectsEarlierRevisionAfterEmailReturns(t *testing.T) {
+	c, f, before := loginFixture(t)
+	ready, err := c.CheckBoundRebind(c.ctx, c.site, 1, "linked", before.Email, rebindTarget, "", 0)
+	if err != nil || ready == nil || ready.Version <= 0 {
+		t.Fatalf("missing local version: %v", err)
+	}
+	f.exec("UPDATE record SET username='changed@example.invalid',version=version+1 WHERE id=1")
+	f.exec("UPDATE record SET username=?,version=version+1 WHERE id=1", before.Email)
+	if receipt, err := c.SaveBoundRebindAt(c.ctx, c.site, 1, "linked", before.Email, rebindTarget, ready.UID, ready.Version); receipt != nil || !errors.Is(err, store.ErrConflict) {
+		t.Fatalf("stale version was accepted: %v", err)
+	}
+	f.check(`NOT EXISTS(SELECT 1 FROM history WHERE record_id=1) AND NOT EXISTS(SELECT 1 FROM desk_pending)`)
+}
 
 func TestRebindBoundImmediateAndIdempotent(t *testing.T) {
 	c, f, before := loginFixture(t)

@@ -920,7 +920,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                   {usingMailboxes ? "领用中…" : "本组使用 OL 邮箱"}
                 </button>}
                 <button data-testid="open-drafts" onClick={async () => { if (await canLeave()) setDraftsOpen(true); }}>草稿</button>
-                {sel !== "all" && <RefreshGroupInfo key={sel} group={sel} revision={batchRevision} onChanged={reloadAfterBatch} />}
+                {sel !== "all" && <RefreshGroupInfo key={`${me.id}:${sel}`} group={sel} userId={me.id} revision={batchRevision} onChanged={reloadAfterBatch} />}
                 <span class="muted summary" data-testid="record-total">
                   共 {total} 条
                   {summary && summary.count > 0 && (
