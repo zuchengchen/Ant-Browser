@@ -939,7 +939,7 @@ async function submitSelectedPassword(tabId, documentId, account, email, signal)
   const run = async (action = {}) => {
     if (signal?.aborted) return 'interrupted'
     const tab = await chrome.tabs.get(tabId)
-    if (tab.pendingUrl || !officialTab(tab.url)) return 'passwordPageChanged'
+    if (tab.active || tab.pendingUrl || !officialTab(tab.url)) return 'passwordPageChanged'
     const url = new URL(tab.url)
     if (url.origin !== 'https://auth.openai.com' || url.pathname !== '/log-in/password' || address && tab.url !== address) return 'passwordPageChanged'
     address = tab.url

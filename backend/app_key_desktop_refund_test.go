@@ -88,7 +88,7 @@ func TestKeyDesktopRefundUsesSelectedRecordOnceWithoutPairing(t *testing.T) {
 		p.Pid = 1
 	}
 	do := func(s desktopProfileStore) error {
-		return a.openDesktopRefund(context.Background(), s, store.rec.ID, func(int) bool { return true })
+		return a.openDesktopRefund(context.Background(), s, store.rec.ID)
 	}
 	if err := do(store); err != nil {
 		t.Fatal(err)
@@ -100,6 +100,28 @@ func TestKeyDesktopRefundUsesSelectedRecordOnceWithoutPairing(t *testing.T) {
 		}
 	default:
 		t.Fatal("no one-time login in the refund instance")
+	}
+	if probe.activated.Load() != 0 {
+		t.Fatal("background login activated a tab")
+	}
+	if err := a.showDesktopRefundProgress(context.Background(), store, store.rec.ID); err != nil || probe.activated.Load() != 1 {
+		t.Fatal("explicit progress view did not activate the exact login tab", err)
+	}
+	for _, field := range []struct {
+		change func(*desktopProfileRecord)
+	}{
+		{func(record *desktopProfileRecord) { record.UID = "replaced" }},
+		{func(record *desktopProfileRecord) { record.Email = "replaced@example.test" }},
+	} {
+		stale := *store
+		field.change(&stale.rec)
+		if err := a.showDesktopRefundProgress(context.Background(), &stale, store.rec.ID); err == nil || probe.activated.Load() != 1 {
+			t.Fatal("opened a stale account's background login")
+		}
+	}
+	probe.replacedTarget.Store(true)
+	if err := a.showDesktopRefundProgress(context.Background(), store, store.rec.ID); err == nil || probe.activated.Load() != 1 {
+		t.Fatal("activated a repurposed login tab")
 	}
 	if err := do(&lockedRefundStore{testDesktopProfileStore: store}); !errors.Is(err, errDesktopProfileChanged) || len(probe.requested) != 0 {
 		t.Fatal("delivered credentials after the vault locked", err)
@@ -139,7 +161,7 @@ func TestKeyDesktopRefundRechecksQueuedLaunch(t *testing.T) {
 			defer release()
 			done := make(chan error, 1)
 			go func() {
-				done <- a.openDesktopRefund(context.Background(), store, store.rec.ID, func(int) bool { return true })
+				done <- a.openDesktopRefund(context.Background(), store, store.rec.ID)
 			}()
 			gate := a.launchGate()
 			deadline := time.Now().Add(5 * time.Second)

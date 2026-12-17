@@ -181,6 +181,8 @@ export function pageCall(action, arg, readerURL) {
     },
     loginState: () => {
       const text = document.body?.innerText || ''
+      if (/just a moment|verify you are human|确认您是真人/i.test(document.title + '\n' + text)
+          || document.querySelector?.('iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"]')) return 'manual'
       if (/check your (?:email|inbox)|enter the verification code we just sent|验证码[已就]?发送|请查收(?:邮件|邮箱)/i.test(text)
         || /\/email-verification\/?$/i.test(location.pathname)) return 'email-code'
       if (/\/mfa-challenge\//i.test(location.pathname) || /authenticator (?:app|code)|身份验证器/i.test(text)) return 'totp'

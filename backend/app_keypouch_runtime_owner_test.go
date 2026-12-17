@@ -78,6 +78,7 @@ type retainedGPTDebug struct {
 	clears         atomic.Int32
 	writes         atomic.Int32
 	wrongDir       atomic.Bool
+	replacedTarget atomic.Bool
 	loseClearReply atomic.Bool
 	hasSession     atomic.Bool
 	email          atomic.Value
@@ -129,7 +130,19 @@ func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionI
 				result["targetId"] = "handoff-test"
 			case "Target.closeTarget":
 				probe.closed.Add(1)
+			case "Target.getTargetInfo":
+				if cmd.Params["targetId"] != "handoff-test" {
+					t.Error("probed an unrelated login tab")
+				}
+				address := "chrome-extension://" + extensionID + "/" + gptRequestPage
+				if probe.replacedTarget.Load() {
+					address = "about:blank"
+				}
+				result["targetInfo"] = map[string]any{"targetId": "handoff-test", "type": "page", "url": address}
 			case "Target.activateTarget":
+				if cmd.Params["targetId"] != "handoff-test" {
+					t.Error("activated an unrelated login tab")
+				}
 				probe.activated.Add(1)
 			case cdpMethodExtensionsGet:
 				result["extensions"] = []map[string]any{{"id": extensionID, "path": extension}}

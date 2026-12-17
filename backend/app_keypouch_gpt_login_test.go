@@ -73,7 +73,7 @@ func TestKeyPouchGPTLoginStartsWhenProfileDidNotSelectTheExtension(t *testing.T)
 		profile.Pid = 1
 	}
 	account := testLocalGPTCredential()
-	if err := app.startKeyPouchGPTLogin(context.Background(), id, func() (localGPTCredential, error) {
+	if _, err := app.startKeyPouchGPTLogin(context.Background(), id, func() (localGPTCredential, error) {
 		return account, nil
 	}); err != nil {
 		t.Fatal(err)

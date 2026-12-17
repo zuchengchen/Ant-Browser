@@ -5,9 +5,9 @@ import { runInNewContext } from 'node:vm'
 import { pageCall } from './builtinassets/chatgpt-email-setup/pages.js'
 import { extractHotmailOTP, extractVerificationCode } from './builtinassets/chatgpt-email-setup/inbox.js'
 import { mailboxLine, normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTEmailSetup } from './builtinassets/chatgpt-email-setup/stage.js'
-import { focusChatGPTTab, isChatGPTWorkTab } from './builtinassets/chatgpt-email-setup/toolbar.js'
+import { focusChatGPTTab, registerChatGPTEmailSetupWorker } from './builtinassets/chatgpt-email-setup/toolbar.js'
 import { extractAuthenticatorSecret, generatePassword } from './builtinassets/chatgpt-email-setup/totp.js'
-import { hotmailURL, steps } from './builtinassets/chatgpt-email-setup/run.js'
+import { hotmailURL, steps, submitEmailCode } from './builtinassets/chatgpt-email-setup/run.js'
 import { encodeChatGPTEmailSetupAppliedLink, fetchLocalChatGPTEmailSetup, notifyAntEmailSetupApplied } from './builtinassets/chatgpt-email-setup/sync.js'
 
 const assets = new URL('./builtinassets/chatgpt-email-setup/', import.meta.url)
@@ -15,8 +15,8 @@ const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'ut
 
 test('manifest hosts ChatGPT and the Hotmail reader', () => {
   assert.equal(manifest.name, 'GPT 邮箱登录')
-  assert.equal(manifest.version, '1.0.54')
-  assert.equal(manifest.background.service_worker, 'worker-1.0.54.js')
+  assert.equal(manifest.version, '1.0.55')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.55.js')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.deepEqual(manifest.host_permissions.filter(host => host.includes('hotmail-auth2')), [hotmailURL + '*'])
   assert.ok(manifest.permissions.includes('tabs'))
@@ -78,17 +78,11 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   const runSource = await readFile(new URL('run.js', assets), 'utf8')
   assert.doesNotMatch(runSource, /say\('verify',.*\$\{code\}/)
   const toolbarSource = await readFile(new URL('toolbar.js', assets), 'utf8')
-  assert.equal(/focused:\s*true/.test(runSource), false)
-  assert.match(runSource, /stayOnPanel/)
-  assert.match(runSource, /releaseChatGPTEmailSetupPanel/)
-  assert.match(runSource, /holdProgressPanel/)
-  assert.match(runSource, /showTabInPlace/)
+  assert.doesNotMatch(runSource, /windows\.update|active:\s*true/)
   assert.match(runSource, /withTabEditRetry/)
-  assert.match(toolbarSource, /active: true/)
   assert.match(runSource, /clickContinueWithEmail/)
   assert.match(runSource, /scriptWorld/)
   assert.match(runSource, /wakePage/)
-  assert.match(runSource, /revealAuthTab/)
   assert.match(runSource, /waitVerificationOutcome/)
   assert.match(runSource, /resolveTotpSecret/)
   assert.match(runSource, /fetchLocalChatGPTEmailSetup/)
@@ -110,46 +104,89 @@ test('automation keeps ChatGPT tabs in the background', async () => {
   assert.match(pagesSource, /Submit\(\?:\\s\+code\)\?/)
   assert.match(pagesSource, /open-app/)
   assert.match(pagesSource, /refreshSignInApps/)
-  assert.match(toolbarSource, /closeRunnerTabs/)
   assert.equal(toolbarSource.includes('offscreen.createDocument'), false)
   assert.equal(/tabs\.create\([^)]*runner/.test(toolbarSource), false)
   const runnerSource = await readFile(new URL('runner.js', assets), 'utf8')
   const panelSource = await readFile(new URL('panel.js', assets), 'utf8')
-  assert.match(runnerSource, /tabs\.remove/)
+  assert.doesNotMatch(runnerSource, /tabs\.remove/)
   assert.match(panelSource, /runChatGPTEmailSetup/)
   assert.equal(panelSource.includes('runner.html'), false)
 })
 
-test('切到 ChatGPT 会打开 chatgpt、auth.openai 或新建标签页', async () => {
-  assert.equal(isChatGPTWorkTab('https://chatgpt.com/'), true)
-  assert.equal(isChatGPTWorkTab('https://auth.openai.com/log-in/password'), true)
-  assert.equal(isChatGPTWorkTab('https://help.openai.com/en/collections/3742473-chatgpt'), false)
+test('explicit focus opens only the selected task tab in its own window', async () => {
   const updates = []
-  const created = []
-  const api = {
-    tabs: {
-      async query() {
-        return [
-          { id: 1, url: 'chrome-extension://id/panel.html' },
-          { id: 2, url: 'https://auth.openai.com/authorize' },
-        ]
-      },
-      async update(id, change) { updates.push({ id, change }) },
-      async create(info) { created.push(info); return { id: 9, ...info } },
+  const api = { tabs: {
+    async get(id) {
+      if (id === 9) throw new Error('missing task')
+      return { id, windowId: 7, incognito: id === 3, url: id === 1 ? 'https://example.test/' : 'https://auth.openai.com/authorize' }
     },
-  }
-  assert.equal(await focusChatGPTTab(api, 7), 2)
+    async update(id, change) { updates.push({ id, change }) },
+  } }
+  assert.equal(await focusChatGPTTab(api, 7, 1), false)
+  assert.equal(await focusChatGPTTab(api, 8, 2), false)
+  assert.equal(await focusChatGPTTab(api, 7, 3), false)
+  assert.equal(await focusChatGPTTab(api, 7, 9), false)
+  assert.equal(await focusChatGPTTab(api, 7), false)
+  assert.equal(await focusChatGPTTab(api, 7, 2), true)
   assert.deepEqual(updates, [{ id: 2, change: { active: true } }])
-  const empty = {
+})
+
+test('verification submits on the task tab without activation or selecting another OpenAI tab', async t => {
+  const address = 'https://auth.openai.com/email-verification'
+  const task = { id: 22, windowId: 6, active: false, status: 'complete', url: address }
+  const other = { id: 21, windowId: 6, active: true, status: 'complete', url: address }
+  const calls = []
+  const restore = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
+  t.after(() => restore ? Object.defineProperty(globalThis, 'chrome', restore) : delete globalThis.chrome)
+  globalThis.chrome = {
     tabs: {
-      async query() { return [{ id: 1, url: 'https://help.openai.com/en' }] },
-      async update() { throw new Error('should create a ChatGPT tab') },
-      async create(info) { created.push(info); return { id: 11, ...info } },
+      async get(id) { assert.equal(id, task.id); return task },
+      async query(query) { assert.deepEqual(query, { windowId: task.windowId }); return [other, task] },
+      async update(id, change) {
+        assert.equal(id, task.id)
+        assert.deepEqual(change, { autoDiscardable: false })
+      },
     },
+    windows: { async update() { assert.fail('verification requested window activation') } },
+    scripting: { async executeScript({ target, args }) {
+      assert.equal(target.tabId, task.id)
+      calls.push(args[0])
+      if (args[0] === 'verificationState') return [{ result: 'code' }]
+      if (args[0] === 'submitVerificationCode') {
+        assert.equal(args[1], '123456')
+        task.url = 'https://chatgpt.com/'
+        return [{ result: 'submitted' }]
+      }
+      return [{ result: null }]
+    } },
   }
-  assert.equal(await focusChatGPTTab(empty, 7), 11)
-  assert.equal(created.at(-1).url, 'https://chatgpt.com/')
-  assert.equal(created.at(-1).active, true)
+  assert.equal(await submitEmailCode(task.id, '123456', () => {}), task.id)
+  assert.deepEqual(calls, ['wakePage', 'verificationState', 'submitVerificationCode'])
+  assert.equal(other.url, address)
+  assert.equal(other.active, true)
+})
+
+test('the email toolbar only opens the progress page in the background', async t => {
+  let click
+  const created = []
+  const restore = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
+  t.after(() => restore ? Object.defineProperty(globalThis, 'chrome', restore) : delete globalThis.chrome)
+  const record = { email: 'user@example.test', rawInfo: 'user@example.test|test|test|test', recordId: 41, site: 'https://key.example.test' }
+  const stored = { get: async () => ({ antChatGPTEmailSetup: record }) }
+  const api = {
+    action: { onClicked: { addListener(listener) { click = listener } } },
+    runtime: { id: 'fixture', getURL: path => 'chrome-extension://fixture/' + path, onMessage: { addListener() {} } },
+    storage: { session: stored, local: stored },
+    tabs: { query: async () => [], create: async details => created.push(details) },
+  }
+  globalThis.chrome = api
+  registerChatGPTEmailSetupWorker(api)
+  click({ id: 21, windowId: 6, incognito: false, active: true, url: 'https://chatgpt.com/' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(created.length, 1)
+  assert.equal(created[0].windowId, 6)
+  assert.equal(created[0].active, false)
+  assert.match(created[0].url, /\/panel\.html#run=/)
 })
 
 test('mailbox line prefers the matching email|password|token|client_id row', () => {
@@ -229,9 +266,10 @@ test('applied link encodes password-only then totp payloads', () => {
   assert.equal(encodeChatGPTEmailSetupAppliedLink(base), '')
 })
 
-test('authenticator secret comes from otpauth or grouped Base32', () => {
+test('authenticator secret comes from otpauth or grouped Base32', t => {
   assert.equal(extractAuthenticatorSecret('otpauth://totp/ChatGPT?secret=JBSWY3DPEHPK3PXP'), 'JBSWY3DPEHPK3PXP')
   assert.equal(extractAuthenticatorSecret('Enter this key\nJBSW Y3DP EHPK 3PXP'), 'JBSWY3DPEHPK3PXP')
+  t.mock.method(crypto, 'getRandomValues', bytes => bytes.fill(60, 1))
   const password = generatePassword()
   assert.equal(password.length, 16)
   assert.match(password, /[A-Za-z]/)

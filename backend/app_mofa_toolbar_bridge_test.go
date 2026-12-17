@@ -158,7 +158,7 @@ func TestMofaToolbarBridgeClaimsOnlyCompatibleActiveDocuments(t *testing.T) {
 	digest := strings.Repeat("ab", 32)
 	tabURL := bridge.origin + "/import.html#ant-mofa-" + digest
 	wantExpression := fmt.Sprintf(`window === window.top && location.href === %q && chrome.runtime?.id === %q &&
-		["1.0.17", "1.0.16"].includes(chrome.runtime.getManifest().version) && chrome.extension?.inIncognitoContext === false &&
+		["1.0.18", "1.0.17"].includes(chrome.runtime.getManifest().version) && chrome.extension?.inIncognitoContext === false &&
 		globalThis.antMofaClaimBridge?.(%q) === true`, tabURL, bridge.extensionID, digest)
 	compact := func(source string) string { return strings.Join(strings.Fields(source), " ") }
 	for _, scenario := range []struct {
@@ -169,14 +169,14 @@ func TestMofaToolbarBridgeClaimsOnlyCompatibleActiveDocuments(t *testing.T) {
 		incognito      bool
 		want           bool
 	}{
-		{name: "current active extension", version: "1.0.17", want: true},
-		{name: "previous active extension", version: "1.0.16", want: true},
-		{name: "older active extension", version: "1.0.15"},
-		{name: "unknown future extension", version: "1.0.18"},
-		{name: "wrong URL for the target", version: "1.0.16", wrongTargetURL: true},
-		{name: "extension from another directory", version: "1.0.16", wrongPath: true},
-		{name: "nested claim document", version: "1.0.16", wrongFrame: true},
-		{name: "incognito extension", version: "1.0.16", incognito: true},
+		{name: "current active extension", version: "1.0.18", want: true},
+		{name: "previous active extension", version: "1.0.17", want: true},
+		{name: "older active extension", version: "1.0.16"},
+		{name: "unknown future extension", version: "1.0.19"},
+		{name: "wrong URL for the target", version: "1.0.17", wrongTargetURL: true},
+		{name: "extension from another directory", version: "1.0.17", wrongPath: true},
+		{name: "nested claim document", version: "1.0.17", wrongFrame: true},
+		{name: "incognito extension", version: "1.0.17", incognito: true},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			permit := make(chan struct{}, 1)
@@ -220,7 +220,7 @@ func TestMofaToolbarBridgeClaimsOnlyCompatibleActiveDocuments(t *testing.T) {
 							t.Error("document claim omitted or changed an authorization predicate")
 						}
 						claimed := false
-						if !scenario.wrongFrame && !scenario.incognito && (scenario.version == "1.0.17" || scenario.version == "1.0.16") {
+						if !scenario.wrongFrame && !scenario.incognito && (scenario.version == "1.0.18" || scenario.version == "1.0.17") {
 							select {
 							case <-permit:
 								claimed = true

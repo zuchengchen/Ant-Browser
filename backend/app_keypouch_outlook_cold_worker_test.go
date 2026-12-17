@@ -29,7 +29,6 @@ import (
 	"time"
 
 	"ant-chrome/backend/internal/browser"
-	"github.com/godbus/dbus/v5"
 	"github.com/gorilla/websocket"
 )
 
@@ -126,7 +125,13 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 
 	workerURL := coldOutlookBundledWorker(t, extension)
 	var ui coldOutlookNativeUI
+	restoreManifest := coldOutlookBindToolbarKey(t, extension)
 	browserPort, _ := launch(&ui)
+	restoreManifest()
+	if err := browser.VerifyOutlookLoginFiles(extension); err != nil {
+		t.Fatal(err)
+	}
+	observeColdOutlookToolbarKey(t, browserPort)
 	cdp, debugPort := newColdOutlookCDP(t, browserPort, workerURL)
 	profile.Running, profile.DebugReady, profile.DebugPort = true, true, debugPort
 	defer func() {
@@ -208,7 +213,20 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 		t.Fatalf("unexpected Microsoft fixture traffic before toolbar click: %v", beforeClick)
 	}
 	t.Log("The signed instance open staged the Outlook credential, and replay retained it without opening Outlook.")
-	ui.activateOutlookToolbar(t, profileDir)
+	focusCtx, cancelFocus := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancelFocus()
+	initialTab := coldOutlookTarget(t, browserPort, "page", "about:blank")
+	initialPage, closeInitialPage := coldOutlookPage(t, focusCtx, browserPort, initialTab)
+	defer closeInitialPage()
+	assertSelected := func() {
+		t.Helper()
+		result, err := waitGPTSessionValue(focusCtx, initialPage, "document.visibilityState", true)
+		if err != nil || result["value"] != "visible" {
+			t.Fatalf("expected the initial tab to remain selected: %v, %v", result, err)
+		}
+	}
+	assertSelected()
+	window := ui.activateOutlookToolbar(t)
 	// The toolbar now opens a background tab without stealing focus.
 	// Simulate the user switching to that tab on the loopback-only fixture.
 	var fixtureTab string
@@ -216,6 +234,10 @@ func TestKeyPouchOutlookColdWorker(t *testing.T) {
 		fixtureTab = coldOutlookTarget(t, browserPort, "page", "https://outlook.live.com/mail/?prompt=select_account")
 		return fixtureTab != ""
 	})
+	assertSelected()
+	if got := ui.xdotool(t, "getwindowfocus"); got != window {
+		t.Fatalf("Outlook toolbar changed the focused window: got %q, want %q", got, window)
+	}
 	if _, err := cdpBrowserCallResult(browserPort, "Target.activateTarget", map[string]any{"targetId": fixtureTab}); err != nil {
 		t.Fatal("could not select the local fixture tab:", err)
 	}
@@ -358,99 +380,86 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
 	}
 }
 
-type coldOutlookNativeUI struct {
-	display, session, runtime string
-}
-
-func (ui coldOutlookNativeUI) activateOutlookToolbar(t *testing.T, profile string) {
+func coldOutlookBindToolbarKey(t *testing.T, extension string) func() {
 	t.Helper()
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	session, err := dbus.Connect(ui.session, dbus.WithContext(ctx))
+	path := filepath.Join(extension, "manifest.json")
+	original, err := os.ReadFile(path)
 	if err != nil {
-		t.Fatal("isolated Chrome D-Bus session is unavailable:", err)
+		t.Fatal(err)
 	}
-	defer session.Close()
-	var address string
-	socket := "unix:path=" + filepath.Join(ui.runtime, "at-spi", "bus_"+strings.TrimPrefix(ui.display, ":"))
-	if err := session.Object("org.a11y.Bus", "/org/a11y/bus").CallWithContext(ctx, "org.a11y.Bus.GetAddress", 0).Store(&address); err != nil {
-		t.Fatal("isolated Chrome accessibility bus is unavailable:", err)
+	var manifest map[string]json.RawMessage
+	if err := json.Unmarshal(original, &manifest); err != nil {
+		t.Fatal(err)
 	}
-	if path, _, _ := strings.Cut(address, ","); path != socket || strings.Contains(address, ";") {
-		t.Fatal("Chrome accessibility bus is outside the isolated display")
+	if _, ok := manifest["commands"]; ok {
+		t.Fatal("fixture assumes a free Outlook extension action shortcut")
 	}
-	connection, err := dbus.Connect(address, dbus.WithContext(ctx))
+	// Only this temporary installation gets a shortcut to the real Chrome action.
+	manifest["commands"] = json.RawMessage(`{"_execute_action":{"suggested_key":{"default":"Alt+Shift+O"}}}`)
+	data, err := json.Marshal(manifest)
 	if err != nil {
-		t.Fatal("isolated Chrome accessibility connection failed:", err)
+		t.Fatal(err)
 	}
-	defer connection.Close()
-	bus := &browserPasswordAXBus{connection: connection, ctx: ctx}
-	registry := browserPasswordAccessible{Bus: "org.a11y.atspi.Registry", Path: "/org/a11y/atspi/accessible/root"}
-	var button browserPasswordAccessible
-	waitColdOutlook(t, 8*time.Second, "Outlook button in the isolated Chrome toolbar", func() bool {
-		apps, _ := bus.Children(registry)
-		for _, app := range apps {
-			pid, err := bus.pid(app.Bus)
-			if err != nil {
-				continue
-			}
-			if _, err := browserPasswordProcessIdentity("/proc", profile, pid); err != nil {
-				continue
-			}
-			button = coldOutlookToolbarButton(bus, app)
-			if button.Path != "" {
-				return true
-			}
-		}
-		return false
-	})
-	actions, err := bus.Actions(button)
-	if err != nil {
-		t.Fatal("could not read the Outlook toolbar button's native action:", err)
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
 	}
-	for index, action := range actions {
-		switch action {
-		case "open", "click", "press", "activate":
-			for click := range 2 {
-				if click > 0 {
-					time.Sleep(500 * time.Millisecond)
-				}
-				var activated bool
-				if err := bus.call(button, "org.a11y.atspi.Action.DoAction", int32(index)).Store(&activated); err != nil || !activated {
-					t.Fatalf("native Outlook toolbar activation %d failed: %v", click+1, err)
-				}
-			}
-			return
+	return func() {
+		t.Helper()
+		if err := os.WriteFile(path, original, 0600); err != nil {
+			t.Fatal(err)
 		}
 	}
-	t.Fatal("Outlook toolbar button has no native activation action")
 }
 
-func coldOutlookToolbarButton(bus *browserPasswordAXBus, root browserPasswordAccessible) browserPasswordAccessible {
-	queue := []browserPasswordAccessible{root}
-	seen := make(map[browserPasswordAccessible]bool)
-	for len(queue) > 0 && len(seen) < 300 {
-		node := queue[0]
-		queue = queue[1:]
-		if seen[node] {
-			continue
-		}
-		seen[node] = true
-		role, err := bus.Role(node)
-		if err != nil || browserPasswordAXPruned(role) {
-			continue
-		}
-		if role == 43 { // push button
-			name, _ := bus.Name(node)
-			states, _ := bus.State(node)
-			if name == "Outlook 登录" && browserPasswordAXVisible(states) {
-				return node
-			}
-		}
-		children, _ := bus.Children(node)
-		queue = append(queue, children...)
+func observeColdOutlookToolbarKey(t *testing.T, port int) {
+	t.Helper()
+	id, closeTarget := coldOutlookNewPage(t, port, coldOutlookHandoff)
+	defer closeTarget()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	page, closePage := coldOutlookPage(t, ctx, port, id)
+	defer closePage()
+	probe := `(async () => {
+		if (chrome.runtime?.id !== ` + strconv.Quote(browser.OutlookLoginExtensionID) + ` || !chrome.commands) return null;
+		return (await chrome.commands.getAll()).some(command => command.name === '_execute_action' && command.shortcut === 'Alt+Shift+O') || null;
+	})()`
+	if _, err := waitGPTSessionValue(ctx, page, probe, true); err != nil {
+		t.Fatal("Chrome did not register the Outlook fixture's action shortcut")
 	}
-	return browserPasswordAccessible{}
+}
+
+type coldOutlookNativeUI struct {
+	display, authority string
+}
+
+func (ui coldOutlookNativeUI) xdotool(t *testing.T, args ...string) string {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	command := exec.CommandContext(ctx, "xdotool", args...)
+	command.Env = append(os.Environ(), "DISPLAY="+ui.display, "XAUTHORITY="+ui.authority)
+	out, err := command.CombinedOutput()
+	if err != nil {
+		t.Fatalf("isolated X11 keyboard control failed: %v: %s", err, out)
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func (ui coldOutlookNativeUI) activateOutlookToolbar(t *testing.T) string {
+	t.Helper()
+	window := ui.xdotool(t, "search", "--onlyvisible", "--class", "ant-outlook-fixture")
+	if id, err := strconv.ParseUint(window, 10, 32); err != nil || id == 0 {
+		t.Fatalf("could not identify a single Chromium fixture window: %q", window)
+	}
+	// No window manager is needed to send native X11 keyboard events here.
+	ui.xdotool(t, "windowfocus", "--sync", window)
+	for click := range 2 {
+		if click > 0 {
+			time.Sleep(500 * time.Millisecond)
+		}
+		ui.xdotool(t, "key", "--clearmodifiers", "alt+shift+o")
+	}
+	return window
 }
 
 func launchColdOutlookChrome(t *testing.T, chrome, profile, proxyURL, pin string, ui *coldOutlookNativeUI) (int, func()) {
@@ -473,34 +482,18 @@ func launchColdOutlookChrome(t *testing.T, chrome, profile, proxyURL, pin string
 		"--ignore-certificate-errors-spki-list=" + pin,
 	}
 	if ui != nil {
-		// Enable the native accessibility tree on the private display to locate the toolbar.
-		chromeArgs = append(chromeArgs, "--force-renderer-accessibility=basic")
+		chromeArgs = append(chromeArgs, "--class=ant-outlook-fixture")
 	}
 	chromeArgs = append(chromeArgs, "about:blank")
 	var sessionFile string
 	command := exec.Command(xvfb, append([]string{"-a", chrome}, chromeArgs...)...)
 	if ui != nil {
-		dbusRun, err := exec.LookPath("dbus-run-session")
-		if err != nil {
-			t.Fatal(err)
-		}
-		uiDirectory := t.TempDir()
-		ui.runtime = filepath.Join(uiDirectory, "runtime")
-		if err := os.Mkdir(ui.runtime, 0700); err != nil {
-			t.Fatal(err)
-		}
-		sessionFile = filepath.Join(uiDirectory, "isolated-display")
-		const captureSession = `printf '%s\n' "$DISPLAY" "$DBUS_SESSION_BUS_ADDRESS" > "$1"
+		sessionFile = filepath.Join(t.TempDir(), "isolated-display")
+		const captureDisplay = `printf '%s\n' "$DISPLAY" "$XAUTHORITY" > "$1"
 shift
 exec "$@"`
-		args := []string{"-a", dbusRun, "--", "sh", "-c", captureSession, "outlook-fixture", sessionFile, chrome}
+		args := []string{"-a", "sh", "-c", captureDisplay, "outlook-fixture", sessionFile, chrome}
 		command = exec.Command(xvfb, append(args, chromeArgs...)...)
-		for _, variable := range os.Environ() {
-			if !strings.HasPrefix(variable, "NO_AT_BRIDGE=") && !strings.HasPrefix(variable, "AT_SPI_BUS_ADDRESS=") {
-				command.Env = append(command.Env, variable)
-			}
-		}
-		command.Env = append(command.Env, "ACCESSIBILITY_ENABLED=1", "GSETTINGS_BACKEND=memory", "XDG_RUNTIME_DIR="+ui.runtime)
 	}
 	command.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	if err := command.Start(); err != nil {
@@ -551,13 +544,14 @@ exec "$@"`
 	if ui != nil {
 		data, err := os.ReadFile(sessionFile)
 		fields := strings.Split(strings.TrimSuffix(string(data), "\n"), "\n")
-		if err != nil || len(fields) != 2 || !strings.HasPrefix(fields[0], ":") || !strings.HasPrefix(fields[1], "unix:") || strings.Contains(fields[1], ";") {
-			t.Fatal("isolated Chrome did not provide an Xvfb display and private D-Bus session")
+		if len(fields) != 2 || !filepath.IsAbs(fields[1]) {
+			t.Fatal("isolated Chrome display and X11 authority were not recorded")
 		}
-		if _, err := strconv.Atoi(strings.TrimPrefix(fields[0], ":")); err != nil {
+		ui.display, ui.authority = fields[0], fields[1]
+		display, err := strconv.Atoi(strings.TrimPrefix(ui.display, ":"))
+		if err != nil || !strings.HasPrefix(ui.display, ":") || display < 0 {
 			t.Fatal("isolated Chrome display is invalid")
 		}
-		ui.display, ui.session = fields[0], fields[1]
 	}
 	return port, closeChrome
 }

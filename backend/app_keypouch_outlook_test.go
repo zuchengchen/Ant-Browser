@@ -386,6 +386,21 @@ func TestKeyPouchOutlookCredentialHandoff(t *testing.T) {
 							extensions = append(extensions, map[string]any{"id": rebindID, "path": loadedRebindDir})
 						}
 						result["extensions"] = extensions
+					case cdpMethodExtensionsLoad:
+						expectedPath := ""
+						if tc.rebind == "unloaded" || tc.rebind == "identity" || tc.rebind == "directory" {
+							expectedPath = rebindDir
+						} else if tc.bad == "directory" {
+							expectedPath = dir
+						}
+						if expectedPath == "" || req.Params["path"] != expectedPath {
+							t.Error("unexpected unpacked extension lookup in the credential handoff")
+						}
+						reply := map[string]any{"id": req.Id, "error": map[string]any{"code": -32000, "message": "Fixture extension unavailable"}}
+						if conn.WriteJSON(reply) != nil {
+							return
+						}
+						continue
 					case "Page.navigate":
 						currentPage, _ = req.Params["url"].(string)
 						verifiedStorage = ""

@@ -58,8 +58,8 @@ function mockPermitStorage(t, permit) {
 test('the import page and toolbar show the plugin version', async () => {
   const html = await readFile(new URL('import.html', extensionDir), 'utf8')
   assert.match(html, /<h1>导入到 MOFA <span id="version"><\/span><\/h1>/)
-  assert.equal(pluginManifest.version, '1.0.17')
-  assert.equal(pluginManifest.background.service_worker, 'toolbar-v1-0-17.js')
+  assert.equal(pluginManifest.version, '1.0.18')
+  assert.equal(pluginManifest.background.service_worker, 'toolbar-v1-0-18.js')
   assert.equal(pluginManifest.action.default_title, '导入到 MOFA')
 })
 
@@ -168,6 +168,7 @@ test('only the authorized background tab can claim its permit after the worker r
   let currentTab = importTab
   let clock = 100
   let failNavigation = false
+  let explicitlySelected = false
   t.mock.method(Date, 'now', () => clock)
   let title = ''
   mockGlobals(t, {window: view, location: {href: importPage}, chrome: {
@@ -197,6 +198,7 @@ test('only the authorized background tab can claim its permit after the worker r
         if (failNavigation) throw new Error('Lost tab navigation')
         navigated.push(id)
       },
+      async get(id) { return {id, active: explicitlySelected, url: 'about:blank'} },
       async remove(id) { removed.push(id) },
     },
   }})
@@ -228,6 +230,11 @@ test('only the authorized background tab can claim its permit after the worker r
   failNavigation = true
   await events.action(launch)
   assert.deepEqual(removed, [53])
+  assert.equal(stored.has(permitKey), false)
+
+  explicitlySelected = true
+  await events.action(launch)
+  assert.deepEqual(removed, [53], 'a user-selected tab survives launch failure')
   assert.equal(stored.has(permitKey), false)
 })
 

@@ -35,7 +35,8 @@ chrome.action.onClicked.addListener(async ({ windowId, incognito }) => {
     })
   } catch {
     if (Number.isInteger(tabId) && tabId >= 0) {
-      await chrome.tabs.remove(tabId).catch(() => {})
+      const tab = await chrome.tabs.get(tabId).catch(() => null)
+      if (tab?.active === false && tab.url === 'about:blank') await chrome.tabs.remove(tabId).catch(() => {})
       await discardTabPermit(tabId).catch(() => {})
     }
   } finally {

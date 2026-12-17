@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"time"
@@ -19,6 +20,7 @@ type browserStartInput struct {
 	StartURLs             []string
 	SkipDefaultStartURLs  bool
 	PreferVisibleWindow   bool
+	background            bool
 	ForceDirectProxy      bool
 	TemporaryProxyID      string
 	TemporaryProxyConfig  string
@@ -168,25 +170,47 @@ func (a *App) prepareBrowserStartPlan(input browserStartInput, profile *BrowserP
 		return nil, err
 	}
 
+	restoreLastSession := !input.background && profileRestoreLastSession(profile, a.config)
+	if input.background {
+		// The background handoff creates the first tab through CDP. Startup
+		// pages, session restore, and app-window arguments can show a window
+		// before the first target exists.
+		sanitizedProfileLaunchArgs, err = backgroundBrowserArgs(sanitizedProfileLaunchArgs)
+		if err != nil {
+			return nil, err
+		}
+		sanitizedExtraLaunchArgs, err = backgroundBrowserArgs(sanitizedExtraLaunchArgs)
+		if err != nil {
+			return nil, err
+		}
+		sanitizedExtraLaunchArgs = append(sanitizedExtraLaunchArgs, "--no-startup-window", "--no-first-run", "--no-default-browser-check")
+		if runtime.GOOS == "linux" && os.Getenv("DISPLAY") != "" && os.Getenv("XDG_SESSION_TYPE") != "wayland" &&
+			processCommandLineFlagValue(append(slices.Clone(sanitizedProfileLaunchArgs), sanitizedExtraLaunchArgs...), "--ozone-platform") != "wayland" {
+			sanitizedExtraLaunchArgs = append(sanitizedExtraLaunchArgs, backgroundWindowPositionArg, backgroundWindowSizeArg)
+		}
+	}
 	effectiveProxy, acquiredProxyBridge, releaseProxyBridge, err := a.resolveBrowserStartProxy(input, profile)
 	if err != nil {
 		return nil, err
 	}
-
 	startReadyTimeout, startStableWindow := a.browserStartTimingSettings()
 	maxStartAttempts := browserStartAttemptCount()
 	totalReadyTimeout := time.Duration(maxStartAttempts) * startReadyTimeout
-	restoreLastSession := profileRestoreLastSession(profile, a.config)
-	fingerprintExpectedArgs := combineFingerprintExpectedArgs(fingerprintLaunchArgs, sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs)
-	defaultStartURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, mergeStartURLs(browserDefaultStartURLs(a.config), bookmarkStartURLs(bookmarks)))
-	startURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, input.StartURLs)
-	launchTargets, deferredStartTargets, deferredStartNewTabs := buildBrowserLaunchTargets(
-		startURLs,
-		defaultStartURLs,
-		input.SkipDefaultStartURLs,
-		restoreLastSession,
-		browserLightStartEnabled(a.config),
-	)
+
+	var launchTargets, deferredStartTargets []string
+	var deferredStartNewTabs bool
+	if !input.background {
+		fingerprintExpectedArgs := combineFingerprintExpectedArgs(fingerprintLaunchArgs, sanitizedProfileLaunchArgs, sanitizedExtraLaunchArgs)
+		defaultStartURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, mergeStartURLs(browserDefaultStartURLs(a.config), bookmarkStartURLs(bookmarks)))
+		startURLs := a.resolveFingerprintCheckStartURLsForExpectedArgsAndProfile(profile.ProfileId, fingerprintExpectedArgs, profile, input.StartURLs)
+		launchTargets, deferredStartTargets, deferredStartNewTabs = buildBrowserLaunchTargets(
+			startURLs,
+			defaultStartURLs,
+			input.SkipDefaultStartURLs,
+			restoreLastSession,
+			browserLightStartEnabled(a.config),
+		)
+	}
 
 	assignedDebugPort, err := a.nextBrowserDebugPortLocked()
 	if err != nil {
@@ -465,7 +489,7 @@ func (a *App) prepareBrowserLaunchContext(input browserStartInput, profile *Brow
 		log.Warn("实例窗口标题栏初始化失败", logger.F("profile_id", input.ProfileID), logger.F("error", err.Error()))
 	}
 
-	if !profileRestoreLastSession(profile, a.config) {
+	if !input.background && !profileRestoreLastSession(profile, a.config) {
 		if err := clearBrowserSessionRestoreData(userDataDir); err != nil {
 			if terminated, terminateErr := terminateBrowserProcessesByUserDataDir(userDataDir, 5*time.Second); terminateErr == nil && terminated {
 				log.Warn("会话缓存被旧浏览器进程占用，已结束占用进程并重试清理",

@@ -30,11 +30,21 @@ function sleep(ms) {
   })()
 }
 
-function quietTabUpdate(update = {}) {
-  const next = { ...update, active: false, autoDiscardable: false }
-  delete next.highlighted
-  delete next.selected
-  return next
+const workTabIds = new Set()
+let currentWorkTabId
+
+async function workTabs(windowId) {
+  const tabs = await chrome.tabs.query({ windowId })
+  // A website can open authorization in a popup from its task page.
+  for (let found = true; found;) {
+    found = false
+    for (const tab of tabs) {
+      if (workTabIds.has(tab.id) || !workTabIds.has(tab.openerTabId) || !isChatGPTTab(tab.url || tab.pendingUrl)) continue
+      workTabIds.add(tab.id)
+      found = true
+    }
+  }
+  return tabs.filter(tab => workTabIds.has(tab.id))
 }
 
 async function withTabEditRetry(run) {
@@ -51,53 +61,12 @@ async function withTabEditRetry(run) {
   throw last
 }
 
-let holdProgressPanel = true
-
-export function releaseChatGPTEmailSetupPanel() {
-  holdProgressPanel = false
+function updateTab(tabId, update) {
+  return withTabEditRetry(() => chrome.tabs.update(tabId, update))
 }
 
-export function restoreChatGPTEmailSetupPanel() {
-  holdProgressPanel = true
-}
-
-async function stayOnPanel(windowId) {
-  if (!holdProgressPanel || !Number.isInteger(windowId) || windowId < 0) return
-  const panelURL = chrome.runtime.getURL('panel.html')
-  const tabs = await chrome.tabs.query({ windowId }).catch(() => [])
-  const panel = tabs.find(tab => (tab.url || tab.pendingUrl || '').startsWith(panelURL))
-  if (!panel?.id || panel.active) return
-  await withTabEditRetry(() => chrome.tabs.update(panel.id, { active: true, autoDiscardable: false })).catch(() => {})
-}
-
-async function updateTab(tabId, update = {}) {
-  const tab = await withTabEditRetry(() => chrome.tabs.update(tabId, quietTabUpdate(update)))
-  await stayOnPanel(tab?.windowId)
-  return tab
-}
-
-async function showTabInPlace(tabId) {
-  const tab = await chrome.tabs.get(tabId).catch(() => null)
-  if (tab?.id) await withTabEditRetry(() => chrome.tabs.update(tab.id, { autoDiscardable: false, active: false })).catch(() => {})
-  await stayOnPanel(tab?.windowId)
-  return tab
-}
-
-async function revealAuthTab(tabId) {
-  const held = holdProgressPanel
-  holdProgressPanel = false
-  const tab = await chrome.tabs.get(tabId).catch(() => null)
-  if (tab?.windowId >= 0) {
-    const win = {}
-    win.focused = true
-    await chrome.windows.update(tab.windowId, win).catch(() => {})
-  }
-  if (tab?.id) await withTabEditRetry(() => chrome.tabs.update(tab.id, { active: true, autoDiscardable: false })).catch(() => {})
-  await sleep(400)
-  return async () => {
-    holdProgressPanel = held
-    if (held) await stayOnPanel(tab?.windowId)
-  }
+function keepLoaded(tabId) {
+  return updateTab(tabId, { autoDiscardable: false }).catch(() => {})
 }
 
 async function waitVerificationOutcome(tabId, timeout = 12000) {
@@ -115,10 +84,11 @@ async function waitVerificationOutcome(tabId, timeout = 12000) {
   return { state: last || 'code', url: tab?.url || '' }
 }
 
-async function createBackgroundTab(windowId, url, _activate = false) {
-  const created = await withTabEditRetry(() => chrome.tabs.create({ windowId, url, active: false }))
-  await stayOnPanel(windowId)
-  return created.id
+async function createBackgroundTab(windowId, url) {
+  const tab = await withTabEditRetry(() => chrome.tabs.create({ windowId, url, active: false }))
+  workTabIds.add(tab.id)
+  await keepLoaded(tab.id)
+  return tab.id
 }
 
 function scriptWorld(action) {
@@ -252,10 +222,10 @@ async function waitLoaded(tabId, timeout = 20000) {
 }
 
 async function openOrReuse(windowId, url) {
-  const tabs = await chrome.tabs.query({ windowId })
+  const tabs = await workTabs(windowId)
   const existing = tabs.find(tab => (tab.url || '').startsWith(url.split('?')[0]))
   if (existing?.id) {
-    await updateTab(existing.id, { url, autoDiscardable: false })
+    if (existing.url !== url) await updateTab(existing.id, { url })
     return existing.id
   }
   return createBackgroundTab(windowId, url)
@@ -264,60 +234,10 @@ async function openOrReuse(windowId, url) {
 export function isChatGPTTab(url) {
   try {
     const href = new URL(url)
-    return href.protocol === 'https:' && (href.hostname === 'chatgpt.com' || href.hostname === 'auth.openai.com')
+    return !href.username && !href.password && (href.origin === 'https://chatgpt.com' || href.origin === 'https://auth.openai.com')
   } catch {
     return false
   }
-}
-
-function isChatGPTAppTab(url) {
-  try {
-    const href = new URL(url)
-    return href.protocol === 'https:' && href.hostname === 'chatgpt.com' && !/\/(?:auth|log-in|login)(?:\/|$)/i.test(href.pathname)
-  } catch {
-    return false
-  }
-}
-
-async function findLoggedInTab(windowId, preferredId) {
-  const tabs = await chrome.tabs.query({ windowId })
-  const chatgpt = tabs.filter(tab => isChatGPTAppTab(tab.url || ''))
-  const ordered = [
-    ...chatgpt.filter(tab => /\/settings\/security/i.test(tab.url || '')),
-    ...chatgpt.filter(tab => tab.id === preferredId),
-    ...chatgpt,
-  ]
-  const seen = new Set()
-  for (const tab of ordered) {
-    if (!tab?.id || seen.has(tab.id)) continue
-    seen.add(tab.id)
-    if (await exec(tab.id, 'loggedInChatGPT').catch(() => false)) return tab.id
-  }
-  return 0
-}
-
-async function chatTab(windowId, sourceTabId) {
-  const loggedIn = await findLoggedInTab(windowId, sourceTabId)
-  if (loggedIn) {
-    await showTabInPlace(loggedIn)
-    return loggedIn
-  }
-  if (Number.isInteger(sourceTabId)) {
-    try {
-      const tab = await chrome.tabs.get(sourceTabId)
-      if (tab.windowId === windowId && isChatGPTTab(tab.url || tab.pendingUrl || '')) {
-        await showTabInPlace(tab.id)
-        return tab.id
-      }
-    } catch { /* fall through */ }
-  }
-  const tabs = await chrome.tabs.query({ windowId })
-  const existing = tabs.find(tab => isChatGPTAppTab(tab.url || ''))
-  if (existing?.id) {
-    await showTabInPlace(existing.id)
-    return existing.id
-  }
-  return createBackgroundTab(windowId, chatURL, true)
 }
 
 async function loginWithEmail(tabId, email, say) {
@@ -329,20 +249,20 @@ async function loginWithEmail(tabId, email, say) {
     await updateTab(tabId, { url: loginURL })
     await waitLoaded(tabId)
   }
-  await showTabInPlace(tabId)
+  await keepLoaded(tabId)
   await waitFor(tabId, 'clickLogin', undefined, 5000, value => value === true)
   await exec(tabId, 'clickContinueWithEmail').catch(() => false)
   let windowId = (await chrome.tabs.get(tabId)).windowId
   let opened = await waitForLoginNext(windowId, tabId, 20000, ['chooser', 'email', 'email-code', 'password'])
   if (opened.state === 'chooser') {
-    await showTabInPlace(opened.tabId)
+    await keepLoaded(opened.tabId)
     if (!await exec(opened.tabId, 'clickContinueWithEmail')) throw new Error('未找到用邮箱继续登录。')
     opened = await waitForLoginNext(windowId, opened.tabId, 20000, ['email', 'email-code', 'password'])
   }
   if (opened.state === 'email-code') return 'code'
   if (opened.state === 'password') {
     say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
-    await showTabInPlace(opened.tabId)
+    await keepLoaded(opened.tabId)
     const oneTime = await exec(opened.tabId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
     const codeLogin = await waitForLoginNext(windowId, opened.tabId, 25000, ['email-code'])
@@ -351,7 +271,7 @@ async function loginWithEmail(tabId, email, say) {
   }
   if (opened.state !== 'email') throw new Error('未找到 ChatGPT 邮箱登录框。')
   tabId = opened.tabId
-  await showTabInPlace(tabId)
+  await keepLoaded(tabId)
   say('login', `正在输入邮箱 ${email}。`)
   const filled = await exec(tabId, 'fillEmail', email)
   if (filled !== 'filled') throw new Error('未能填入登录邮箱。')
@@ -362,7 +282,7 @@ async function loginWithEmail(tabId, email, say) {
   if (next.state === 'email-code') return 'code'
   if (next.state === 'password') {
     say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
-    await showTabInPlace(next.tabId)
+    await keepLoaded(next.tabId)
     const oneTime = await exec(next.tabId, 'clickOneTimeCode')
     if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
     const codeLogin = await waitForLoginNext(windowId, next.tabId, 25000, ['email-code'])
@@ -376,7 +296,7 @@ async function loginWithEmail(tabId, email, say) {
 async function waitForLoginNext(windowId, tabId, timeout, want = ['email-code', 'password', 'totp', 'chooser']) {
   const deadline = Date.now() + timeout
   while (Date.now() < deadline) {
-    const tabs = await chrome.tabs.query({ windowId })
+    const tabs = await workTabs(windowId)
     const ordered = [
       ...tabs.filter(tab => /email-verification/i.test(tab.url || '')),
       ...tabs.filter(tab => /log-in\/password|auth\.openai\.com/i.test(tab.url || '')),
@@ -388,9 +308,14 @@ async function waitForLoginNext(windowId, tabId, timeout, want = ['email-code', 
       if (!tab?.id || seen.has(tab.id)) continue
       seen.add(tab.id)
       if (await exec(tab.id, 'sessionEnded').catch(() => false)) continue
-      if (/just a moment/i.test(tab.title || '')) continue
       const state = await exec(tab.id, 'loginState').catch(() => '')
-      if (want.includes(state)) return { tabId: tab.id, state }
+      if (state === 'manual' || /just a moment/i.test(tab.title || '')) {
+        throw Object.assign(new Error('ChatGPT 需要人工验证。请点击「打开待处理页面」并完成验证后重试。'), { tabId: tab.id })
+      }
+      if (want.includes(state)) {
+        currentWorkTabId = tab.id
+        return { tabId: tab.id, state }
+      }
     }
     await sleep(400)
   }
@@ -403,9 +328,7 @@ async function prepareHotmailReader(windowId, record, say, refresh) {
   if (!line) throw new Error('原始信息缺少可用的邮箱|密码|令牌|客户端 ID。')
   say('verify', refresh ? '验证码报错，正在刷新接码页。' : '正在打开 Hotmail 接码页。')
   const tabId = await openOrReuse(windowId, hotmailURL)
-  if (refresh) {
-    await chrome.tabs.reload(tabId)
-  }
+  if (refresh && !(await chrome.tabs.get(tabId)).active) await chrome.tabs.reload(tabId)
   await waitLoaded(tabId, 25000)
   if (await waitFor(tabId, 'hotmailReady', undefined, 20000, value => value === true) !== true) {
     throw new Error('接码页尚未加载完成。')
@@ -431,7 +354,7 @@ async function readHotmailCode(windowId, record, say, used = new Set(), refresh 
 }
 
 async function verificationTab(windowId, preferredId) {
-  const tabs = await chrome.tabs.query({ windowId })
+  const tabs = await workTabs(windowId)
   const match = tabs.find(tab => /email-verification/i.test(tab.url || ''))
     || tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
     || tabs.find(tab => /auth\.openai\.com/.test(tab.url || ''))
@@ -439,60 +362,57 @@ async function verificationTab(windowId, preferredId) {
   return preferredId
 }
 
-async function submitEmailCode(tabId, code, say) {
-  say('verify', '已取得验证码，正在提交。')
+export async function submitEmailCode(tabId, code, say) {
   const id = await verificationTab((await chrome.tabs.get(tabId)).windowId, tabId)
-  const restore = await revealAuthTab(id)
-  try {
+  currentWorkTabId = id
+  say('verify', '已取得验证码，正在后台提交。')
+  await keepLoaded(id)
+  await waitLoaded(id)
+  await exec(id, 'wakePage').catch(() => {})
+  let ready = await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected' || value === 'need-resend' || value === 'oops')
+  if (ready === 'oops') {
+    await exec(id, 'clickTryAgain').catch(() => {})
     await waitLoaded(id)
     await exec(id, 'wakePage').catch(() => {})
-    let ready = await waitFor(id, 'verificationState', undefined, 20000, value => value === 'code' || value === 'rejected' || value === 'need-resend' || value === 'oops')
-    if (ready === 'oops') {
-      await exec(id, 'clickTryAgain').catch(() => {})
-      await waitLoaded(id)
-      await exec(id, 'wakePage').catch(() => {})
-      ready = await waitFor(id, 'verificationState', undefined, 12000, value => value === 'code' || value === 'rejected' || value === 'need-resend')
-    }
-    if (ready === 'need-resend') {
-      await exec(id, 'clickResendEmail')
-      say('verify', '验证码未能发出，已点击重新发送。')
-      throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-    }
-    if (ready === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-    let filled = await exec(id, 'submitVerificationCode', code)
-    if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-    if (filled !== 'submitted' && filled !== 'not-filled') throw new Error('未能提交邮箱验证码。')
-    if (filled === 'not-filled') throw new Error('验证码未能填入验证框。')
-    let result = await waitVerificationOutcome(id, 12000)
-    if (result.state === 'code') {
-      say('verify', '验证页仍停留在输入框，正在再次提交。')
-      await exec(id, 'wakePage').catch(() => {})
-      filled = await exec(id, 'submitVerificationCode', code)
-      if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-      result = await waitVerificationOutcome(id, 12000)
-    }
-    if (result.state === 'oops') {
-      say('verify', 'OpenAI 页面报错，正在重试当前验证码。')
-      await exec(id, 'clickTryAgain').catch(() => {})
-      await waitLoaded(id)
-      await exec(id, 'wakePage').catch(() => {})
-      const againReady = await waitFor(id, 'verificationState', undefined, 12000, value => value === 'code' || value === 'rejected')
-      if (againReady === 'code') {
-        const again = await exec(id, 'submitVerificationCode', code)
-        if (again === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-        result = await waitVerificationOutcome(id, 12000)
-      } else {
-        result = { state: againReady }
-      }
-    }
-    if (result.state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
-    if (result.state === 'code' || result.state === 'need-resend') {
-      throw new Error('邮箱验证仍未完成，将重试当前或最新验证码。')
-    }
-    return id
-  } finally {
-    await restore()
+    ready = await waitFor(id, 'verificationState', undefined, 12000, value => value === 'code' || value === 'rejected' || value === 'need-resend')
   }
+  if (ready === 'need-resend') {
+    await exec(id, 'clickResendEmail')
+    say('verify', '验证码未能发出，已点击重新发送。')
+    throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+  }
+  if (ready === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+  let filled = await exec(id, 'submitVerificationCode', code)
+  if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+  if (filled !== 'submitted' && filled !== 'not-filled') throw new Error('未能提交邮箱验证码。')
+  if (filled === 'not-filled') throw new Error('验证码未能填入验证框。')
+  let result = await waitVerificationOutcome(id, 12000)
+  if (result.state === 'code') {
+    say('verify', '验证页仍停留在输入框，正在再次提交。')
+    await exec(id, 'wakePage').catch(() => {})
+    filled = await exec(id, 'submitVerificationCode', code)
+    if (filled === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+    result = await waitVerificationOutcome(id, 12000)
+  }
+  if (result.state === 'oops') {
+    say('verify', 'OpenAI 页面报错，正在重试当前验证码。')
+    await exec(id, 'clickTryAgain').catch(() => {})
+    await waitLoaded(id)
+    await exec(id, 'wakePage').catch(() => {})
+    const againReady = await waitFor(id, 'verificationState', undefined, 12000, value => value === 'code' || value === 'rejected')
+    if (againReady === 'code') {
+      const again = await exec(id, 'submitVerificationCode', code)
+      if (again === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+      result = await waitVerificationOutcome(id, 12000)
+    } else {
+      result = { state: againReady }
+    }
+  }
+  if (result.state === 'rejected') throw new Error('验证码未被 OpenAI 接受，请检查接码页最新邮件。')
+  if (result.state === 'code' || result.state === 'need-resend') {
+    throw new Error('邮箱验证仍未完成，将重试当前或最新验证码。')
+  }
+  return id
 }
 
 async function resolveTotpSecret(record) {
@@ -506,7 +426,7 @@ async function resolveTotpSecret(record) {
 
 async function submitLoginTotp(tabId, record, say) {
   const secret = await resolveTotpSecret(record)
-  if (!secret) throw new Error('登录需要身份验证器，本机记录没有 2FA 种子。')
+  if (!secret) throw Object.assign(new Error('需要手动填写验证器验证码。请点击「打开待处理页面」。'), { tabId })
   say('login', '邮箱已通过，正在填写身份验证器动态码。')
   const otp = await authenticatorCode(secret)
   if (!otp?.value) throw new Error('本机 2FA 种子无法生成动态码。')
@@ -518,7 +438,7 @@ async function waitLoggedIn(windowId, tabId, record, say) {
   const deadline = Date.now() + 45000
   let totpTried = false
   while (Date.now() < deadline) {
-    const tabs = await chrome.tabs.query({ windowId })
+    const tabs = await workTabs(windowId)
     const passwordForm = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
     if (passwordForm?.id) return passwordForm.id
     for (const tab of tabs.filter(item => /email-verification/i.test(item.url || ''))) {
@@ -531,6 +451,9 @@ async function waitLoggedIn(windowId, tabId, record, say) {
         || tabs.find(tab => /auth\.openai\.com/.test(tab.url || ''))
       if (challenge?.id) {
         const state = await exec(challenge.id, 'loginState').catch(() => '')
+        if (state === 'manual') {
+          throw Object.assign(new Error('ChatGPT 需要人工验证。请点击「打开待处理页面」并完成验证后重试。'), { tabId: challenge.id })
+        }
         if (state === 'totp') {
           totpTried = true
           await submitLoginTotp(challenge.id, record, say)
@@ -550,7 +473,7 @@ async function waitLoggedIn(windowId, tabId, record, say) {
     }
     await sleep(800)
   }
-  const leftover = await chrome.tabs.query({ windowId })
+  const leftover = await workTabs(windowId)
   if (leftover.some(tab => /email-verification/i.test(tab.url || ''))) {
     throw new Error('邮箱验证仍未完成，将重试当前或最新验证码。')
   }
@@ -589,11 +512,11 @@ async function completeEmailCode(windowId, tabId, record, say, used = new Set())
 async function hasEmailVerification(windowId, tabId) {
   const href = (await chrome.tabs.get(tabId).catch(() => ({}))).url || ''
   if (/email-verification/i.test(href)) return true
-  return (await chrome.tabs.query({ windowId })).some(tab => /email-verification/i.test(tab.url || ''))
+  return (await workTabs(windowId)).some(tab => /email-verification/i.test(tab.url || ''))
 }
 
 async function livePasswordLoginTab(windowId, tabId) {
-  const tabs = await chrome.tabs.query({ windowId })
+  const tabs = await workTabs(windowId)
   const candidates = []
   const href = (await chrome.tabs.get(tabId).catch(() => ({}))).url || ''
   if (/log-in\/password/i.test(href)) candidates.push({ id: tabId })
@@ -614,7 +537,7 @@ async function livePasswordLoginTab(windowId, tabId) {
 async function loginChallengeTab(windowId, tabId) {
   const passwordTabId = await livePasswordLoginTab(windowId, tabId)
   if (passwordTabId) return passwordTabId
-  const tabs = await chrome.tabs.query({ windowId })
+  const tabs = await workTabs(windowId)
   const sso = tabs.find(tab => /auth\.openai\.com\/sso/i.test(tab.url || '') && !/just a moment/i.test(tab.title || ''))
     || tabs.find(tab => /how do you want to log in/i.test(tab.title || ''))
   if (sso?.id && !(await exec(sso.id, 'sessionEnded').catch(() => false))) return sso.id
@@ -629,7 +552,7 @@ async function completeReauth(windowId, tabId, record, say) {
   }
   const challengeId = await loginChallengeTab(windowId, tabId)
   if (challengeId) {
-    await showTabInPlace(challengeId)
+    await keepLoaded(challengeId)
     const state = await exec(challengeId, 'loginState').catch(() => '')
     if (state === 'email-code') return completeEmailCode(windowId, challengeId, record, say)
     if (state === 'chooser' || state === 'email' || state === 'login') {
@@ -646,7 +569,7 @@ async function completeReauth(windowId, tabId, record, say) {
   }
   if (await exec(tabId, 'sessionExpired').catch(() => false)) {
     say('login', '会话已过期，正在重新登录。')
-    await showTabInPlace(tabId)
+    await keepLoaded(tabId)
     await exec(tabId, 'clickLogin').catch(() => {})
     const login = await loginWithEmail(tabId, record.email, say)
     if (login === 'code') return completeEmailCode(windowId, tabId, record, say)
@@ -656,7 +579,7 @@ async function completeReauth(windowId, tabId, record, say) {
 }
 
 async function passwordFormTabId(windowId) {
-  const tabs = await chrome.tabs.query({ windowId })
+  const tabs = await workTabs(windowId)
   return (tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || '')) || {}).id || 0
 }
 
@@ -714,7 +637,7 @@ async function localHasPassword(record) {
 }
 
 async function passwordChangeBlocked(windowId, tabId) {
-  const tabs = await chrome.tabs.query({ windowId }).catch(() => [])
+  const tabs = await workTabs(windowId).catch(() => [])
   for (const tab of [{ id: tabId }, ...tabs]) {
     if (!tab?.id) continue
     const info = await chrome.tabs.get(tab.id).catch(() => ({}))
@@ -763,7 +686,7 @@ async function addPassword(tabId, password, record, say) {
       await sleep(2000)
       continue
     }
-    const tabs = await chrome.tabs.query({ windowId })
+    const tabs = await workTabs(windowId)
     const form = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
     if (form?.id) {
       passwordTab = form.id
@@ -777,7 +700,7 @@ async function addPassword(tabId, password, record, say) {
     await sleep(500)
   }
   }
-  await showTabInPlace(passwordTab)
+  await keepLoaded(passwordTab)
   await waitLoaded(passwordTab)
   const formReady = await waitFor(passwordTab, 'securityState', undefined, 20000, value => value?.newPasswordForm || value?.hasPassword)
   if (!formReady?.newPasswordForm) {
@@ -806,7 +729,7 @@ async function addPassword(tabId, password, record, say) {
 }
 
 async function totpSetupTab(windowId, tabId) {
-  const tabs = await chrome.tabs.query({ windowId })
+  const tabs = await workTabs(windowId)
   const setup = tabs.find(tab => /[?&](?:action=enable|factor=totp)/i.test(tab.url || ''))
   if (setup?.id) return setup.id
   for (const tab of tabs) {
@@ -841,7 +764,7 @@ async function addAuthenticator(tabId, record, say) {
       say('totp', '账号已开启 2FA，不修改。')
       return null
     }
-    await showTabInPlace(tabId)
+    await keepLoaded(tabId)
     await exec(tabId, 'clickMFASwitch')
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
@@ -854,7 +777,7 @@ async function addAuthenticator(tabId, record, say) {
         tabId = await completeReauth(windowId, setupId, record, say)
         break
       }
-      await showTabInPlace(setupId)
+      await keepLoaded(setupId)
       const secret = await revealAuthenticatorSecret(setupId)
       if (!secret) {
         await sleep(400)
@@ -996,15 +919,16 @@ async function verifyOfficialEmail(tabId, email) {
   }
 }
 
-export async function runChatGPTEmailSetup({ api, windowId, record, sourceTabId, onStatus }) {
-  const say = (step, message) => {
-    void stayOnPanel(windowId)
-    return onStatus?.({ step, message })
-  }
+export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
+  workTabIds.clear()
+  currentWorkTabId = undefined
+  const say = (step, message) => onStatus?.({ step, message, ...(currentWorkTabId && { tabId: currentWorkTabId }) })
   await checkLocalWrite(record)
   await resolveTotpSecret(record)
   say('login', '正在检查 ChatGPT 是否已经登录。')
-  let tabId = await chatTab(windowId, sourceTabId)
+  let tabId = await createBackgroundTab(windowId, chatURL)
+  currentWorkTabId = tabId
+  say('login', '正在后台检查 ChatGPT 登录状态。')
   const alreadyIn = await exec(tabId, 'loggedInChatGPT').catch(() => false)
   const pendingCode = await waitForLoginNext(windowId, tabId, 1500, ['email-code'])
   if (alreadyIn) {

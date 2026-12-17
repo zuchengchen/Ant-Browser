@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"net/netip"
 	"net/url"
 	"path/filepath"
 	"regexp"
@@ -46,6 +47,16 @@ func (b mofaBrowser) openBackgroundTab(ctx context.Context) (chatGPTPageTarget, 
 	// the tab can be closed without losing track of which page we own.
 	create, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
 	defer cancel()
+	if backgroundTaskRequiresExistingWindow() {
+		address, err := netip.ParseAddrPort(b.address)
+		if err != nil {
+			return chatGPTPageTarget{}, nil, errMofaBrowser
+		}
+		pages, err := keyPouchPageIDs(create, int(address.Port()))
+		if err != nil || len(pages) == 0 {
+			return chatGPTPageTarget{}, nil, errMofaBrowser
+		}
+	}
 	call, closeCDP, err := chatGPTCDP(create, chatGPTPageTarget{Socket: b.socket})
 	if err != nil {
 		return chatGPTPageTarget{}, nil, errMofaBrowser

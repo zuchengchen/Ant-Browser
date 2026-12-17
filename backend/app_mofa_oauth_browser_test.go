@@ -48,7 +48,15 @@ func TestMofaOAuthCallback(t *testing.T) {
 }
 
 func TestMofaOAuthBrowserUsesOnlyItsMainFrame(t *testing.T) {
-	testMofaOAuthBrowserFlow(t, "", "")
+	for _, tc := range []struct {
+		name string
+		show bool
+	}{
+		{name: "cleanup in background"},
+		{name: "keep explicitly viewed tab", show: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) { testMofaOAuthBrowserFlow(t, "", "", tc.show) })
+	}
 }
 
 func TestMofaOAuthEmailEnteredLeavesNavigationInBackground(t *testing.T) {
@@ -56,17 +64,20 @@ func TestMofaOAuthEmailEnteredLeavesNavigationInBackground(t *testing.T) {
 		"unrecognized OpenAI page":   "https://auth.openai.com/fixture-sign-in-method",
 		"external identity provider": "https://identity.example.invalid/sign-in",
 	} {
-		t.Run(name, func(t *testing.T) { testMofaOAuthBrowserFlow(t, destination, "") })
+		t.Run(name, func(t *testing.T) { testMofaOAuthBrowserFlow(t, destination, "", false) })
 	}
 }
 
 func TestMofaOAuthEmailEntryTimeoutMatchesTheCurrentPage(t *testing.T) {
 	for _, phase := range []string{mofaOAuthEmailEnteredPhase, mofaOAuthVerificationRequiredPhase, mofaOAuthWaitingPhase} {
-		t.Run(phase, func(t *testing.T) { testMofaOAuthBrowserFlow(t, "", phase) })
+		t.Run(phase, func(t *testing.T) { testMofaOAuthBrowserFlow(t, "", phase, false) })
 	}
+	t.Run("keep explicitly viewed tab", func(t *testing.T) {
+		testMofaOAuthBrowserFlow(t, "", mofaOAuthVerificationRequiredPhase, true)
+	})
 }
 
-func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string) {
+func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string, showOnVerification bool) {
 	t.Helper()
 	const targetID = "11223344556677889900112233445566"
 	const loginURL = "https://auth.openai.com/log-in"
@@ -316,7 +327,7 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 	}, func(phase string) {
 		phases = append(phases, phase)
 		switch {
-		case phase == mofaOAuthLoggingInPhase && !checkedTarget:
+		case phase == mofaOAuthLoggingInPhase && showOnVerification && !checkedTarget:
 			checkedTarget = true
 			if show == nil {
 				t.Error("the activation callback was not supplied when opening the tab")
@@ -325,7 +336,7 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 			if err := show(ctx); !errors.Is(err, errMofaOAuthClosed) || len(activated) != 0 {
 				t.Errorf("automatic login took focus or an unrelated target was activated: %v", err)
 			}
-		case phase == mofaOAuthVerificationRequiredPhase && timeoutPhase == "" && !activatedOnRequest:
+		case phase == mofaOAuthVerificationRequiredPhase && showOnVerification && !activatedOnRequest:
 			if show == nil {
 				t.Error("the activation callback was not available during verification")
 				return
@@ -337,10 +348,13 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 			}
 		}
 	})
+	if activatedOnRequest != showOnVerification || (len(activated) == 1) != showOnVerification {
+		t.Fatalf("authorization tab was activated %d times, explicit request wanted: %t", len(activated), showOnVerification)
+	}
+	if (len(closed) == 0) != showOnVerification {
+		t.Fatalf("authorization tab received %d close requests, explicit request wanted: %t", len(closed), showOnVerification)
+	}
 	if timeoutPhase != "" {
-		if len(activated) != 0 {
-			t.Error("authorization timeout moved focus to the browser")
-		}
 		want := map[string]string{
 			mofaOAuthEmailEnteredPhase:         "等待确认邮箱超时，请重新导入，在 OpenAI 授权页核对邮箱后点击 Continue（继续）。",
 			mofaOAuthVerificationRequiredPhase: "等待 OpenAI 安全验证超时，请重新导入并在授权页完成验证",
@@ -375,14 +389,6 @@ func testMofaOAuthBrowserFlow(t *testing.T, afterEmailEntry, timeoutPhase string
 	}
 	if !errors.Is(show(ctx), errMofaOAuthClosed) {
 		t.Error("the completed authorization tab could still be activated")
-	}
-	if got := len(activated); !activatedOnRequest || got != 1 {
-		t.Fatalf("the owned tab was activated %d times, want one explicit activation", got)
-	}
-	select {
-	case <-closed:
-	default:
-		t.Fatal("owned tab was not closed")
 	}
 	if got := len(evaluated); got != len(expectedPages) {
 		t.Fatalf("evaluated %d account pages, want %d", got, len(expectedPages))

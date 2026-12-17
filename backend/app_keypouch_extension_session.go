@@ -50,7 +50,7 @@ func installGPTSessionWithReport(ctx context.Context, port int, profileDir, exte
 			return true
 		}`
 	}
-	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, false, nil, func(page gptSessionCall, objectID, root string) error {
+	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, nil, nil, func(page gptSessionCall, objectID, root string) error {
 		if credential != nil {
 			fields := gptCredentialFields(*credential)
 			if issue != nil {
@@ -74,9 +74,38 @@ func gptCredentialFields(credential localGPTCredential) map[string]any {
 	}
 }
 
+// The socket identifies the verified browser process. The page ID and URL
+// identify just this task's retained progress page.
+type gptSessionTarget struct {
+	socket, id, url string
+	compactWindow   bool
+}
+
+func (target gptSessionTarget) show(ctx context.Context) error {
+	call, closeBrowser, err := chatGPTCDP(ctx, chatGPTPageTarget{Socket: target.socket})
+	if err != nil {
+		return err
+	}
+	defer closeBrowser()
+	params := map[string]any{"targetId": target.id}
+	result, err := call("Target.getTargetInfo", params)
+	info, _ := result["targetInfo"].(map[string]any)
+	if err != nil || info["targetId"] != target.id || info["type"] != "page" || info["url"] != target.url {
+		return errGPTCredentialTarget
+	}
+	if _, err := call("Target.activateTarget", params); err != nil {
+		return err
+	}
+	if target.compactWindow {
+		return restoreCompactTaskWindow(ctx, call, target.id)
+	}
+	return nil
+}
+
 // Resolve the local account only after verifying the browser directory and extension document.
-func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir string, load func() (localGPTCredential, error)) error {
-	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, nil, func(page gptSessionCall, objectID, _ string) error {
+func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir string, load func() (localGPTCredential, error)) (gptSessionTarget, error) {
+	var target gptSessionTarget
+	err := withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, &target, nil, func(page gptSessionCall, objectID, _ string) error {
 		credential, err := load()
 		if err != nil {
 			return err
@@ -102,6 +131,7 @@ func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir st
 			return errors.New("实例的内置扩展未能开始 GPT 登录")
 		}
 	})
+	return target, err
 }
 
 func waitBrowserDebugVersion(ctx context.Context, port int) (cdpBrowserVersion, error) {
@@ -137,7 +167,7 @@ func loadUnpackedGPTExtension(browser gptSessionCall, dir string) (string, error
 	return id, nil
 }
 
-func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded, activateOnSuccess bool, checkExtension func(id string) (bool, error), apply func(page gptSessionCall, objectID, extensionRoot string) error) error {
+func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded bool, retained *gptSessionTarget, checkExtension func(id string) (bool, error), apply func(page gptSessionCall, objectID, extensionRoot string) error) error {
 	version, err := waitBrowserDebugVersion(ctx, port)
 	if err != nil {
 		return errGPTCredentialTarget
@@ -154,7 +184,21 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		return errGPTCredentialTarget
 	}
 	defer closeBrowser()
-	tab, err := browser("Target.createTarget", map[string]any{"url": "chrome://version/", "background": true})
+	pages, err := keyPouchPageIDs(ctx, port)
+	if err != nil {
+		return errGPTCredentialTarget
+	}
+	params := map[string]any{"url": "chrome://version/", "background": true}
+	if len(pages) == 0 {
+		if backgroundTaskRequiresExistingWindow() {
+			return errBackgroundWindowRequiresOpen
+		}
+		// A first tab creates a window. Keep it minimized so it cannot
+		// cover the current window even on a WM that leaves focus alone.
+		params["newWindow"] = true
+		params["windowState"] = "minimized"
+	}
+	tab, err := browser("Target.createTarget", params)
 	id, _ := tab["targetId"].(string)
 	if err != nil || id == "" {
 		return errGPTCredentialTarget
@@ -218,7 +262,17 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		// Login GPT, email setup, Outlook, and rebind all write through this
 		// handoff. Chrome 150 may omit --load-extension plugins from
 		// Extensions.getExtensions until they have been opened.
-		if id, err := loadUnpackedGPTExtension(browser, extensionDir); err == nil {
+		id, err := loadUnpackedGPTExtension(browser, extensionDir)
+		if err == nil {
+			if checkExtension != nil {
+				matches, err := checkExtension(id)
+				if err != nil {
+					return err
+				}
+				if !matches {
+					return errGPTCredentialTarget
+				}
+			}
 			extID = id
 		}
 	}
@@ -242,9 +296,9 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		return errGPTCredentialTarget
 	}
 	err = apply(page, objectID, extensionRoot)
-	if activateOnSuccess && (err == nil || errors.Is(err, errGPTLoginBusy)) {
-		keepTab = true // Keep the login or its explanation that the instance is busy.
-		_, _ = browser("Target.activateTarget", map[string]any{"targetId": id})
+	if retained != nil && err == nil {
+		keepTab = true
+		*retained = gptSessionTarget{socket: u.String(), id: id, url: handoff}
 	}
 	return err
 }

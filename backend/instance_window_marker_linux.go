@@ -202,6 +202,38 @@ static int ant_focus_browser_pid(ant_marker_x11 *d, uint32_t pid) {
     return active == target;
 }
 
+// Reposition only an iconified compact window. A ConfigureWindow on an
+// unmapped client does not bring it forward or change its iconified state.
+static int ant_layout_task_window(ant_marker_x11 *d, xcb_window_t window, int max_height) {
+    xcb_atom_t state = ant_marker_atom(d->connection, "WM_STATE");
+    xcb_get_property_reply_t *wm_state = ant_marker_property(d, window, state);
+    uint32_t state_value = 0;
+    if (wm_state && wm_state->format == 32 && xcb_get_property_value_length(wm_state) >= 4)
+        memcpy(&state_value, xcb_get_property_value(wm_state), 4);
+    free(wm_state);
+    if (state_value != 3) return 0; // ICCCM IconicState.
+
+    xcb_get_geometry_reply_t *geometry = xcb_get_geometry_reply(d->connection,
+        xcb_get_geometry(d->connection, window), NULL);
+    int compact = geometry && geometry->height < max_height;
+    free(geometry);
+    if (!compact) return 0;
+
+    xcb_get_geometry_reply_t *screen = xcb_get_geometry_reply(d->connection,
+        xcb_get_geometry(d->connection, d->root), NULL);
+    if (!screen) return 0;
+    uint32_t width = screen->width > 1104 ? 1024 : screen->width * 9 / 10;
+    uint32_t height = screen->height > 800 ? 720 : screen->height * 9 / 10;
+    uint32_t bounds[] = {40, 40, width, height};
+    free(screen);
+    xcb_void_cookie_t request = xcb_configure_window_checked(d->connection, window,
+        XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y | XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT, bounds);
+    xcb_generic_error_t *error = xcb_request_check(d->connection, request);
+    int success = !error;
+    free(error);
+    return success;
+}
+
 static int ant_marker_motif(ant_marker_x11 *display, xcb_window_t window, uint32_t *hints) {
     xcb_get_property_reply_t *reply = ant_marker_property(display, window, display->motif);
     int found = reply && reply->format == 32 && xcb_get_property_value_length(reply) >= 20;
@@ -296,6 +328,33 @@ func browserWorkspaceLinuxWindows(socket string, processIDs map[uint32]struct{})
 		}
 	}
 	return windows
+}
+
+func backgroundTaskRequiresExistingWindow() bool {
+	// i3 tiles a first Chromium window even when CDP requests it minimized.
+	return browserWorkspaceLinuxSocket() != ""
+}
+
+func layoutMinimizedTaskWindow(target profileWindowMarkerTarget) {
+	display := C.ant_marker_open()
+	if display == nil {
+		return
+	}
+	defer C.ant_marker_close(display)
+	var count C.int
+	list := C.ant_marker_windows(display, &count)
+	if list == nil {
+		return
+	}
+	defer C.free(unsafe.Pointer(list))
+	processIDs := profileWindowMarkerLinuxProcessIDs(target)
+	for _, window := range unsafe.Slice(list, int(count)) {
+		pid := uint32(C.ant_marker_pid(display, window))
+		if _, owns := processIDs[pid]; owns && C.ant_marker_normal(display, window) != 0 &&
+			C.ant_layout_task_window(display, window, compactTaskMaxHeight) != 0 {
+			return
+		}
+	}
 }
 
 func focusKeyPouchBrowserWindow(pid int) bool {

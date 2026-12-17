@@ -173,21 +173,34 @@ async function existingPlatform(batch) {
   return tab?.discarded ? null : tab;
 }
 
+export async function showPlatform(sourceTab) {
+  const batch = await readBatch();
+  if (!batch.active || batch.tabId === null || sourceTab?.incognito !== false) return false;
+  const session = await chrome.storage.session.get(ownedTabKey);
+  if (session[ownedTabKey] !== batch.tabId) return false;
+  const tab = await existingPlatform(batch);
+  if (!tab || tab.windowId !== sourceTab.windowId || tab.incognito !== false) return false;
+  const address = tab.pendingUrl || tab.url;
+  if (!address?.startsWith(platformURL.origin + '/')) return false;
+  await chrome.tabs.update(tab.id, {active: true});
+  return true;
+}
+
 async function openPlatform(batch, update) {
   let tab = await existingPlatform(batch);
   if (!tab && batch.pending) {
     throw new BatchError('原提交标签页已关闭，需在 OpenAI 页面确认该次提交。');
   }
   if (!tab) {
-    const options = {url: platformURL.href, active: false};
-    const {[sourceWindowKey]: windowId} = await chrome.storage.session.get(sourceWindowKey);
-    if (windowId >= 0 && await chrome.windows.get(windowId).catch(() => null)) {
-      options.windowId = windowId;
-    }
-    tab = await chrome.tabs.create(options);
+    const {[sourceWindowKey]: sourceWindowId} = await chrome.storage.session.get(sourceWindowKey);
+    const windows = (await chrome.windows.getAll({windowTypes: ['normal']})).filter(window => !window.incognito);
+    const window = windows.find(item => item.id === sourceWindowId) || windows[0];
+    if (!window) throw new BatchError('没有可用的浏览器窗口。请从实例打开 API Keys 面板后继续批次。');
+    tab = await chrome.tabs.create({windowId: window.id, url: platformURL.href, active: false});
     await chrome.storage.session.set({[ownedTabKey]: tab.id});
     await update({tabId: tab.id, reload: false});
   } else if (batch.reload && !batch.pending && isPlatformPage(tab)) {
+    if (tab.active) throw new BatchError('等待 API Keys 标签页回到后台再重试。', {retry: 'safe'});
     await chrome.tabs.reload(tab.id);
     await update({reload: false});
   }

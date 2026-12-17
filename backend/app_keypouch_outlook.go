@@ -74,7 +74,7 @@ func (a *App) withOutlookHandoffLocked(ctx context.Context, p *BrowserProfile, p
 		return errOutlookTarget
 	}
 	profileDir := a.browserMgr.ResolveUserDataDir(p)
-	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, nil, func(page gptSessionCall, objectID, root string) error {
+	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, nil, nil, func(page gptSessionCall, objectID, root string) error {
 		if root != "chrome-extension://"+browser.OutlookLoginExtensionID+"/" {
 			return errOutlookTarget
 		}

@@ -453,7 +453,9 @@ export function KeyDesktopOpen(arg1:number):Promise<void>;
 
 export function KeyDesktopOpenBatch(arg1:number,arg2:string):Promise<void>;
 
-export function KeyDesktopRefund(arg1:number):Promise<void>;
+export function KeyDesktopRefund(arg1:number):Promise<boolean>;
+
+export function KeyDesktopRefundProgress(arg1:number):Promise<void>;
 
 export function KeyDesktopRequest(arg1:string,arg2:string,arg3:string):Promise<keydesk.Reply>;
 

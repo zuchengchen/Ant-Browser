@@ -26,7 +26,7 @@ globalThis.chrome = {
   },
 }
 
-const { batchStorageKey, command, defaultTargetCount, normalizeBatch, readBatch, wakeBatch } =
+const { batchStorageKey, command, defaultTargetCount, normalizeBatch, readBatch, showPlatform, wakeBatch } =
   await import('./builtinassets/openai-api-keys/batch.js')
 
 test('legacy storage preserves an empty active batch and its recovery state', () => {
@@ -94,4 +94,53 @@ test('the worker migrates an unresolved batch once and rejects a key from earlie
     assert.deepEqual(batch.keys, [])
   }
   assert.deepEqual(steps, [['read', pending]])
+})
+
+test('a restart without a normal window pauses the batch without opening Chrome', async t => {
+  const retryDone = Promise.withResolvers()
+  t.mock.method(chrome.alarms, 'clear', async () => {
+    if ((await readBatch()).paused) retryDone.resolve()
+  })
+  const create = t.mock.fn()
+  chrome.tabs.create = create
+  chrome.windows = { getAll: async ({ windowTypes }) => {
+    assert.deepEqual(windowTypes, ['normal'])
+    return [{ id: 9, incognito: true }]
+  } }
+  t.after(() => {
+    delete chrome.tabs.create
+    delete chrome.windows
+  })
+  assert.deepEqual(await command('start', { windowId: 42 }, 1), {})
+  await retryDone.promise
+  const paused = await readBatch()
+  assert.equal(create.mock.calls.length, 0)
+  assert.equal(paused.active, true)
+  assert.equal(paused.paused, true)
+  assert.match(paused.error, /没有可用的浏览器窗口/)
+  await command('finish')
+})
+
+test('explicit API Keys progress checks ownership and window before selecting the batch tab', async t => {
+  const loggedIn = 'https://platform.openai.com/api-keys'
+  const create = t.mock.fn(async () => {})
+  chrome.tabs.update = create
+  t.after(() => { delete chrome.tabs.update })
+  const saved = localValues[batchStorageKey]
+  t.after(() => {
+    localValues[batchStorageKey] = saved
+    delete sessionValues.openaiApiKeysTab
+  })
+  localValues[batchStorageKey] = { ...saved, active: true, tabId: 42 }
+  const source = { windowId: 7, incognito: false }
+  assert.equal(await showPlatform(source), false, 'an old numeric tab ID is insufficient')
+  sessionValues.openaiApiKeysTab = 42
+  let target = { id: 42, windowId: 9, incognito: false, url: loggedIn }
+  t.mock.method(chrome.tabs, 'get', async () => target)
+  assert.equal(await showPlatform(source), false)
+  target = { ...target, windowId: 7, url: 'https://example.test/' }
+  assert.equal(await showPlatform(source), false)
+  target = { ...target, url: loggedIn }
+  assert.equal(await showPlatform(source), true)
+  assert.deepEqual(create.mock.calls.map(call => call.arguments), [[42, { active: true }]])
 })

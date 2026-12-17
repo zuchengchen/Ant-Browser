@@ -1,4 +1,4 @@
-import { canAdoptTabForRebind, steps } from './run.js'
+import { isChatGPTRebindTab, isLoginGPTPickerURL, steps } from './run.js'
 import { readChatGPTRebind, rebindStatusKey } from './stage.js'
 
 const panelPage = 'panel.html'
@@ -40,21 +40,16 @@ export function registerChatGPTRebindWorker(api) {
     toolbarClicks.delete(windowId)
     if (mailbox) {
       const token = crypto.randomUUID()
-      toolbarClicks.set(windowId, { token, email: mailbox.outlookEmail, tabId: tab.id, expires: Date.now() + 10_000 })
+      toolbarClicks.set(windowId, { token, email: mailbox.outlookEmail, expires: Date.now() + 10_000 })
       url += '#run=' + token
     }
     const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
       || (await api.tabs.query({ windowId })).find(item => (item.url || '').startsWith(panelURL))
     if (existing?.id) {
-      await api.tabs.update(existing.id, { url, active: true })
+      await api.tabs.update(existing.id, { url })
       return
     }
-    // A prepared run navigates ChatGPT from sourceTabId. Keep the panel on its own tab.
-    if (!mailbox && canAdoptTabForRebind(tab)) {
-      await api.tabs.update(tab.id, { url, active: true })
-      return
-    }
-    await api.tabs.create({ windowId, url, active: true })
+    await api.tabs.create({ windowId, url, active: false })
   }
   const version = api.runtime.getManifest?.()?.version
   if (version) api.action.setTitle?.({ title: `换绑 Outlook ${version}` })
@@ -74,15 +69,21 @@ export function registerChatGPTRebindWorker(api) {
       if (sender.id !== api.runtime.id || sender.frameId !== 0 || senderPage(sender) !== panelURL
           || !click || message.token !== click.token) return
       toolbarClicks.delete(windowId)
-      reply(Date.now() <= click.expires ? { email: click.email, tabId: click.tabId } : '')
+      reply(Date.now() <= click.expires ? { email: click.email } : '')
       return
     }
     if (message?.type === focusType) {
-      if (sender.id !== api.runtime.id || senderPage(sender) !== panelURL) return
-      api.tabs.query({ windowId: sender.tab?.windowId }).then(tabs => {
-        const chat = tabs.find(item => /^https:\/\/chatgpt\.com\//.test(item.url || ''))
-        if (chat) return api.tabs.update(chat.id, { active: true })
-      }).finally(() => reply(true))
+      if (sender.id !== api.runtime.id || sender.frameId !== 0 || senderPage(sender) !== panelURL
+          || !Number.isInteger(message.tabId) || !Number.isInteger(sender.tab?.windowId)) return
+      api.storage.session.get(rebindStatusKey).then(async stored => {
+        if (stored[rebindStatusKey]?.status?.tabId !== message.tabId) return false
+        const tab = await api.tabs.get(message.tabId)
+        const address = tab.pendingUrl || tab.url
+        if (tab.windowId !== sender.tab.windowId || tab.incognito !== false ||
+            !(isChatGPTRebindTab(address) || isLoginGPTPickerURL(address))) return false
+        await api.tabs.update(tab.id, { active: true })
+        return true
+      }).then(reply, () => reply(false))
       return true
     }
     if (message?.type === statusType) {

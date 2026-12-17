@@ -53,14 +53,5 @@ export async function notifyAntRebindApplied(applied) {
       // The desktop may be listening on the other local port.
     }
   }
-  if (body.preflight || body.checkOnly || body.version > 0) return { ok: false }
-  const url = encodeChatGPTRebindAppliedLink(applied)
-  if (!url) return { ok: false }
-  try {
-    const tab = await chrome.tabs.create({ url, active: false })
-    setTimeout(() => { if (tab?.id) chrome.tabs.remove(tab.id).catch(() => {}) }, 4000)
-  } catch {
-    window.open(url, '_blank', 'noopener')
-  }
-  return { ok: false, usernameError: 'local-protocol' }
+  return { ok: false }
 }

@@ -309,7 +309,6 @@ async function intercept({ requestId, request }) {
       assert(checkedHandoffs.has(auth), '须先经过已渲染的 OAuth 授权中转页')
       if (request.method === 'GET') {
         verificationTab = loginTab()
-        await stub.bringToFront()
         counts.emailVerifications++
         return await html(emailVerificationPage())
       }
@@ -399,6 +398,12 @@ try {
   assert(Object.values(counts).every(value => value === 0), '尚未点击工具栏，测试站已收到请求')
   await stub.goto('data:text/html,<title>' + marker + '</title>')
   await stub.bringToFront()
+  await stub.evaluate(() => {
+    const events = []
+    window.focusTrace = events
+    window.addEventListener('blur', () => events.push('blur'))
+    document.addEventListener('visibilitychange', () => events.push(document.visibilityState))
+  })
   await clickAction()
   const deadline = Date.now() + 65_000
   let picker
@@ -413,20 +418,23 @@ try {
         }
       }
     }
-    if (counts.help && picker?.isClosed()) break
+    const status = await picker?.locator('#status').textContent({ timeout: 500 }).catch(() => '')
+    if (counts.help && status?.includes('已确认 ChatGPT 帮助中心处于登录状态。')) break
     await new Promise(resolve => setTimeout(resolve, 150))
   }
   if (failure) throw failure
-  assert(picker?.isClosed(), '核对登录账号和帮助中心状态后应关闭本次插件页面 ' + JSON.stringify(counts))
+  assert(picker && !picker.isClosed(), '应保留本次后台登录的进度页 ' + JSON.stringify(counts))
+  assert.match(await picker.locator('#status').textContent(), /已确认 ChatGPT 帮助中心处于登录状态。/, JSON.stringify(counts))
   assert(context.pages().some(tab => tab.url() === helpCollection), '应保留帮助中心标签页')
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
+  assert.deepEqual(await stub.evaluate(() => window.focusTrace), [], '登录过程中原页面保持可见与焦点')
   assert.deepEqual(counts, {
     home: 1, logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
     passwordChoices: signupPasswordRecovery ? 0 : 1, freshLogins: signupPasswordRecovery ? 1 : 0,
     passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, help: 1, keyRequests: 0,
   })
   const actions = cdpAction ? { cdpToolbarClicks: 1 } : { nativeToolbarClicks: 1 }
-  console.log(JSON.stringify({ ...actions, ...counts, selectedAccountMatched: true, pickerClosed: true }))
+  console.log(JSON.stringify({ ...actions, ...counts, selectedAccountMatched: true, pickerRetained: true, foregroundPreserved: true }))
 } finally {
   for (const page of context.pages()) {
     if (!initialPages.has(page)) await page.close().catch(() => {})

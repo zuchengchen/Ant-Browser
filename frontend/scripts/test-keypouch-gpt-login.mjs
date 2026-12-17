@@ -280,7 +280,7 @@ function readonlyPasswordEmail(page, address = email) {
 test('a selected OAuth password document submits only its identified password and leaves the next page to the user', async t => {
   const passwordURL = auth + '/log-in/password?state=fixture'
   const next = { url: auth + '/mfa/totp', kind: 'totp', text: 'Authenticator app' }
-  const b = browser(t, { url: passwordURL, kind: 'password', button: { name: 'intent', value: 'validate' }, next })
+  const b = browser(t, { url: passwordURL, kind: 'password', tabActive: false, button: { name: 'intent', value: 'validate' }, next })
   readonlyPasswordEmail(b.page)
   const selected = {
     email, password,
@@ -301,6 +301,7 @@ test('a selected OAuth password document submits only its identified password an
 test('a selected password document requires the displayed account and one same-page password submit', async t => {
   const passwordURL = auth + '/log-in/password'
   for (const [name, prepare] of [
+    ['selected again by the user', page => { readonlyPasswordEmail(page); page.tabActive = true }],
     ['other account', page => { readonlyPasswordEmail(page, 'someone@example.test') }],
     ['hidden account', page => { readonlyPasswordEmail(page).hidden = true }],
     ['unspecified account', () => {}],
@@ -317,7 +318,7 @@ test('a selected password document requires the displayed account and one same-p
     ['subframe', page => { readonlyPasswordEmail(page); page.world.window.top = {} }],
   ]) {
     await t.test(name, async t => {
-      const b = browser(t, { kind: 'password', url: passwordURL, button: { name: 'intent', value: 'validate' } })
+      const b = browser(t, { kind: 'password', url: passwordURL, tabActive: false, button: { name: 'intent', value: 'validate' } })
       prepare(b.page)
       let passwordReads = 0
       const selected = { email, get password() { passwordReads++; return password } }
@@ -332,9 +333,9 @@ test('a selected password document requires the displayed account and one same-p
 
 test('replaced documents, same-document navigation and trusted input stop the selected password step', async t => {
   const passwordURL = auth + '/log-in/password'
-  for (const stage of ['stale document', 'replaced before filling', 'route changed before filling', 'trusted input after filling', 'route changed after filling', 'email changed after filling']) {
+  for (const stage of ['stale document', 'replaced before filling', 'route changed before filling', 'trusted input after filling', 'route changed after filling', 'tab selected after filling', 'email changed after filling']) {
     await t.test(stage, async t => {
-      const b = browser(t, { kind: 'password', url: passwordURL, button: { name: 'intent', value: 'validate' } })
+      const b = browser(t, { kind: 'password', url: passwordURL, tabActive: false, button: { name: 'intent', value: 'validate' } })
       const identity = readonlyPasswordEmail(b.page)
       const selectedPage = b.page
       const changeRoute = () => { selectedPage.url = selectedPage.world.location.href = auth + '/consent' }
@@ -346,6 +347,7 @@ test('replaced documents, same-document navigation and trusted input stop the se
         if (report === 'filled') {
           if (stage === 'trusted input after filling') selectedPage.callbacks.keydown({ isTrusted: true })
           if (stage === 'route changed after filling') changeRoute()
+          if (stage === 'tab selected after filling') selectedPage.tabActive = true
           if (stage === 'email changed after filling') identity.value = 'different@example.test'
         }
       }

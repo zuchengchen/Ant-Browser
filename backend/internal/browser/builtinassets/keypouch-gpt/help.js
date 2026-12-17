@@ -7,11 +7,8 @@ export function isHelpCollection(raw) {
   } catch { return false }
 }
 
-export async function findOrOpenHelpTab(windowId) {
-  const candidates = await chrome.tabs.query({ windowId, url: 'https://help.openai.com/*' })
-  const tab = candidates.filter(tab => tab.windowId === windowId && tab.incognito === false &&
-    isHelpCollection(tab.pendingUrl || tab.url)).sort((a, b) => (b.lastAccessed || 0) - (a.lastAccessed || 0))[0]
-  return tab || chrome.tabs.create({ windowId, url: helpURL, active: false })
+export function openHelpTab(windowId) {
+  return chrome.tabs.create({ windowId, url: helpURL, active: false })
 }
 
 // Only a Login click in this tab can hand control to OpenAI authentication.

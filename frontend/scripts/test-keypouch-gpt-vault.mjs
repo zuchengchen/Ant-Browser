@@ -39,7 +39,7 @@ test('the bundled extension can only connect to the local Ant receipt service', 
   assert.deepEqual(manifest.host_permissions.toSorted(), [
     'https://chatgpt.com/*', 'https://auth.openai.com/*', 'https://help.openai.com/*', 'http://127.0.0.1/*',
   ].sort());
-  assert.deepEqual(manifest.permissions.toSorted(), ['scripting', 'storage']);
+  assert.deepEqual(manifest.permissions.toSorted(), ['contextMenus', 'scripting', 'storage']);
   assert.deepEqual(manifest.optional_host_permissions ?? [], []);
   assert.match(manifest.content_security_policy.extension_pages, /(?:^|;\s*)connect-src http:\/\/127\.0\.0\.1:\*(?:;|$)/);
   for (const name of ['site.json', 'paired.js']) {

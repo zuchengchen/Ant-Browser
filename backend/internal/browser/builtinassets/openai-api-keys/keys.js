@@ -2,7 +2,7 @@ import {batchStorageKey, defaultTargetCount, normalizeBatch, readBatch} from './
 
 const storage = chrome.storage.local;
 const ui = Object.fromEntries(
-  ['current', 'controls', 'quantity', 'start', 'resume', 'finish', 'status', 'results', 'key-label', 'keys',
+  ['current', 'controls', 'quantity', 'start', 'resume', 'finish', 'show-platform', 'status', 'results', 'key-label', 'keys',
     'copy', 'download', 'notice', 'open-history', 'history', 'back-current', 'history-batch', 'history-search',
     'history-count', 'history-list', 'history-copy', 'history-notice', 'copy-fallback']
     .map(id => [id, document.getElementById(id)]),
@@ -91,6 +91,7 @@ function render() {
   ui.start.hidden = batch.active;
   ui.resume.hidden = !batch.active || !batch.paused;
   ui.finish.hidden = !batch.active;
+  ui['show-platform'].hidden = !batch.active || batch.tabId === null;
   ui.resume.disabled = ui.finish.disabled = busy;
   ui.results.hidden = count === 0;
   ui['key-label'].textContent = latest?.id === 'legacy-history' ? '旧版历史汇总' : batch.active ? '当前批次的 Key' : '最近一批的 Key';
@@ -125,6 +126,14 @@ ui.controls.addEventListener('submit', event => {
 });
 ui.resume.addEventListener('click', () => operate({batchAction: 'resume'}));
 ui.finish.addEventListener('click', () => operate({batchAction: 'finish'}));
+ui['show-platform'].addEventListener('click', async event => {
+  if (!event.isTrusted) return;
+  const shown = await chrome.runtime.sendMessage({batchAction: 'show'}).catch(() => false);
+  if (!shown) {
+    commandError = '请在标签栏核对本批的 OpenAI 标签页。';
+    render();
+  }
+});
 
 async function copyText(value, notice, success) {
   if (!value) return;

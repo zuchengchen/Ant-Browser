@@ -88,6 +88,7 @@ type App struct {
 	browserProcessMonitors        map[string]*browserProcessMonitor
 	keyPouchRuntimeChanged        chan struct{}
 	keyPouchActionMu              sync.Mutex
+	desktopRefundProgress         desktopRefundProgress
 	keyPouchRuntimeMu             sync.Mutex
 	keyPouchRuntimeDevice         *keypouch.Device
 	keyPouchRuntimeProfiles       map[string]bool

@@ -519,14 +519,29 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     }
   };
   const [refundStarting, setRefundStarting] = useState<number | null>(null);
+  const [refundProgress, setRefundProgress] = useState<{ id: number; needsOpen: boolean } | null>(null);
   const launchRefund = async (id: number) => {
     if (refundStarting !== null) return;
     setRefundStarting(id);
     try {
-      await desktop().KeyDesktopRefund(id);
-      toast("已在本机启动 GPT 登录");
+      const needsOpen = await desktop().KeyDesktopRefund(id);
+      setRefundProgress({ id, needsOpen });
+      toast(needsOpen ? "等待打开退款实例，点击账号旁的「打开退款实例」继续" : "已在后台启动 GPT 登录");
     } catch (e) {
       toast(`未能在本机启动 GPT 登录：${errMsg(e)}`, 5500);
+    } finally {
+      setRefundStarting(null);
+    }
+  };
+  const showRefundProgress = async (id: number) => {
+    if (refundStarting !== null) return;
+    setRefundStarting(id);
+    try {
+      await desktop().KeyDesktopRefundProgress(id);
+      setRefundProgress(current => current?.id === id ? { id, needsOpen: false } : current);
+    } catch (error) {
+      setRefundProgress(current => current?.id === id && !current.needsOpen ? null : current);
+      toast(errMsg(error), 5500);
     } finally {
       setRefundStarting(null);
     }
@@ -537,13 +552,20 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     if (refund && !isPluginEmail(record.username.trim())) return null;
     const instanceOpen = !refund && openAntRecords.has(record.id);
     const starting = refund ? refundStarting === record.id : opening.has(record.id);
-    return <button key={action.key} type="button" class={instanceOpen ? "small ant-instance-open" : "small"} data-testid={`record-${action.key}`}
+    return <Fragment key={action.key}><button type="button" class={instanceOpen ? "small ant-instance-open" : "small"} data-testid={`record-${action.key}`}
       title={instanceOpen ? `Ant 实例已打开，点击${action.title}` : action.title} aria-description={instanceOpen ? "当前设备上的 Ant 实例已打开" : undefined}
       disabled={!!record.deleted_at || opening.has(record.id) || (refund && refundStarting !== null)} onClick={(e) => {
         e.stopPropagation();
         if (refund) void launchRefund(record.id);
         else void launchLocal(record.id);
-      }}>{starting ? "启动中" : refund ? action.label : instanceOpen ? "运行中" : "打开"}</button>;
+      }}>{starting ? "启动中" : refund ? action.label : instanceOpen ? "运行中" : "打开"}</button>
+      {refund && refundProgress?.id === record.id && <button type="button" class="small" data-testid="record-refund-progress"
+        disabled={!!record.deleted_at || refundStarting !== null}
+        title={refundProgress.needsOpen ? "打开退款实例并继续此账号的 GPT 登录" : "打开此账号的 GPT 登录进度"} onClick={(event) => {
+          event.stopPropagation();
+          if (event.isTrusted) void showRefundProgress(record.id);
+        }}>{refundProgress.needsOpen ? "打开退款实例" : "查看进度"}</button>}
+    </Fragment>;
   };
   const refreshRecordInfo = async (record: RecordItem) => {
     if (refreshingIDs.current.has(record.id)) return;

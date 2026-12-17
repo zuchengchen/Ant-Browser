@@ -1,11 +1,15 @@
 package backend
 
-import "errors"
+import (
+	"context"
+	"errors"
+	"time"
+)
 
 var errBrowserStartRuntimeStopped = errors.New("应用正在关闭，不能启动实例")
 
 func (a *App) BrowserInstanceStart(profileId string) (*BrowserProfile, error) {
-	return a.browserInstanceStartInternal(profileId, nil, nil, false, false, false, "", "")
+	return a.startBrowserInstanceForUser(profileId, captureBrowserWorkspace())
 }
 
 // BrowserFocusedWorkspace lets desktop callers capture the launch location
@@ -22,7 +26,18 @@ func (a *App) BrowserInstanceStartAtWorkspace(profileId string, workspaceName st
 	if restart {
 		return a.restartBrowserInstance(profileId, workspace)
 	}
-	return a.startBrowserInstanceWithAdmission(browserStartInput{ProfileID: profileId, workspace: workspace})
+	return a.startBrowserInstanceForUser(profileId, workspace)
+}
+
+func (a *App) startBrowserInstanceForUser(profileID string, workspace browserWorkspace) (*BrowserProfile, error) {
+	profile, err := a.startBrowserInstanceWithAdmission(browserStartInput{ProfileID: profileID, workspace: workspace})
+	if err != nil || profile == nil || !usesCompactTaskWindow(profile.LastLaunchArgs) || workspace.active() && !workspace.isFocused() {
+		return profile, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	revealMinimizedTaskWindow(ctx, profile.DebugPort)
+	return profile, nil
 }
 
 func shouldPreferVisibleWindowForStartWithParams(startURLs []string) bool {

@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"ant-chrome/backend/internal/automation"
-	"ant-chrome/backend/internal/browser"
 )
 
 func automationSelectorProfileID(selector map[string]any) string {
@@ -51,16 +50,14 @@ func (a *App) ensurePlaywrightTargetReady(selector map[string]any) (map[string]a
 
 	startedByRun := !a.automationTargetRunning(profileID, code)
 
-	var (
-		profile *browser.Profile
-		err     error
-	)
-	switch {
-	case profileID != "":
-		profile, err = a.BrowserInstanceStart(profileID)
-	case code != "":
-		profile, err = a.BrowserInstanceStartByCode(code)
+	if profileID == "" {
+		var err error
+		profileID, err = a.resolveBrowserLaunchCode(code)
+		if err != nil {
+			return nil, "", false, fmt.Errorf("预启动脚本目标实例失败: %w", err)
+		}
 	}
+	profile, err := a.StartInstance(profileID)
 	if err != nil {
 		return nil, "", false, fmt.Errorf("预启动脚本目标实例失败: %w", err)
 	}

@@ -28,7 +28,8 @@ interface KeyBridge {
   KeyDesktopStatus(): Promise<DesktopStatus>;
   KeyDesktopControl(action: string, payload: string): Promise<string>;
   KeyDesktopOpen(record: number): Promise<void>;
-  KeyDesktopRefund(record: number): Promise<void>;
+  KeyDesktopRefund(record: number): Promise<boolean>;
+  KeyDesktopRefundProgress(record: number): Promise<void>;
   KeyDesktopBeginBatch(): Promise<string>;
   KeyDesktopOpenBatch(record: number, batch: string): Promise<void>;
   KeyDesktopCancelBatch(batch: string): Promise<void>;

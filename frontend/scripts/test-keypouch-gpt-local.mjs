@@ -22,8 +22,8 @@ test('the picker shows the packaged plugin version without website pairing contr
   const js = await readFile(new URL('accounts.js', assets), 'utf8')
   const css = await readFile(new URL('accounts.css', assets), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-  assert.equal(manifest.version, '1.4.50')
-  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-50.js')
+  assert.equal(manifest.version, '1.4.51')
+  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-51.js')
   assert.deepEqual(manifest.optional_host_permissions ?? [], [])
   assert.doesNotMatch(html, /id="(?:web-session|grant)"/)
   assert.match(html, /id="version"/)
@@ -70,6 +70,8 @@ function guardRequests(t, onFetch) {
 async function loadToolbar(t, chrome) {
   guardRequests(t)
   chrome.storage ??= { onChanged: event() }
+  chrome.runtime.onInstalled ??= event()
+  chrome.contextMenus ??= { create() {}, onClicked: event() }
   replaceGlobal(t, 'chrome', chrome)
   await import(new URL('toolbar.js?case=' + crypto.randomUUID(), assets))
 }
@@ -140,17 +142,17 @@ test('toolbar clicks can be consumed once, only by their own extension top-level
     return result
   }
   assert.equal(await take(21), false)
-  await chrome.action.onClicked.emit({ windowId: 4 })
+  await chrome.action.onClicked.emit({ windowId: 4, incognito: false })
   assert.equal(await take(21, { frameId: 1 }), undefined)
   assert.equal(await take(21, { url: 'https://example.test/' }), undefined)
   assert.equal(await take(21, { id: 'another-extension' }), undefined)
   assert.equal(await take(20), false)
   assert.equal(await take(21), true)
   assert.equal(await take(21), false)
-  await chrome.action.onClicked.emit({ windowId: 4 })
+  await chrome.action.onClicked.emit({ windowId: 4, incognito: false })
   now += 31_000
   assert.equal(await take(22), false)
-  await chrome.action.onClicked.emit({ windowId: 4 })
+  await chrome.action.onClicked.emit({ windowId: 4, incognito: false })
   await tabs.onRemoved.emit(23)
   assert.equal(await take(23), false)
 })
@@ -193,7 +195,7 @@ test('a failed notification to the existing picker only opens a replacement for 
       }
       const chrome = { runtime, tabs, action: { onClicked: event() } }
       await loadToolbar(t, chrome)
-      await chrome.action.onClicked.emit({ windowId: 2, url: 'about:blank' })
+      await chrome.action.onClicked.emit({ windowId: 2, url: 'about:blank', incognito: false })
       assert.deepEqual(created, claimed ? [] : [{ windowId: 2, url: 'about:blank', active: false }])
       assert.deepEqual(updated, claimed ? [] : [{ id: replacementID, url: pickerURL }])
       assert.equal(await take(existingID), false)
@@ -205,15 +207,16 @@ test('a failed notification to the existing picker only opens a replacement for 
 
 test('the toolbar distinguishes the selected Help Center tab, ordinary login and a rebind request', async t => {
   let pickerID = 50
+  const opens = []
   const runtime = { id: 'fixture', getURL: () => pickerURL, onMessage: event() }
   const chrome = {
     runtime, action: { onClicked: event() },
-    tabs: { onRemoved: event(), create: async () => ({ id: ++pickerID }), update: async () => {} },
+    tabs: { onRemoved: event(), create: async options => { opens.push(options); return { id: ++pickerID } }, update: async () => {} },
   }
   await loadToolbar(t, chrome)
-  const take = async () => {
+  const take = async (url = pickerURL) => {
     let reply
-    const sender = { id: runtime.id, frameId: 0, url: pickerURL, tab: { id: pickerID, windowId: 2 } }
+    const sender = { id: runtime.id, frameId: 0, url, tab: { id: pickerID, windowId: 2 } }
     await runtime.onMessage.emit({ type: 'take-toolbar-click' }, sender, value => { reply = value })
     return reply
   }
@@ -228,15 +231,46 @@ test('the toolbar distinguishes the selected Help Center tab, ordinary login and
   assert.equal(await take(), false)
   await click({ url: 'https://help.openai.com.example.test/en/collections/3742473-chatgpt' })
   assert.equal(await take(), true)
-  const sender = { id: runtime.id, frameId: 0, tab: { id: 38, windowId: 2 }, origin: 'https://chatgpt.com' }
-  const message = { type: 'chatgpt-rebind-login' }
+  const sender = { id: runtime.id, frameId: 0, tab: { id: 38, windowId: 2, incognito: false }, origin: 'https://chatgpt.com' }
+  const message = { type: 'chatgpt-rebind-login', email: 'new@example.test' }
   await runtime.onMessage.emit(message, { ...sender, origin: 'https://help.openai.com' }, () => assert.fail('unexpected rebind'))
   assert.equal(pickerID, 52)
   let started
   await runtime.onMessage.emit(message, sender, reply => { started = reply })
   await nextTurn()
   assert.equal(started, true)
-  assert.deepEqual(await take(), { rebind: true })
+  assert.deepEqual(await take(pickerURL + '#rebind'), { rebind: true, email: message.email })
+  assert.deepEqual(opens.at(-1), { windowId: 2, url: 'about:blank', active: false, openerTabId: 38 })
+  assert.equal(await take(pickerURL + '#rebind'), false)
+})
+
+test('only the explicit progress menu selects the toolbar login picker in its own normal window', async t => {
+  const menus = [], updates = [], creates = []
+  let candidates = [{ id: 11, windowId: 2, incognito: false, url: pickerURL },
+    { id: 12, windowId: 2, incognito: false, url: pickerURL + '#rebind' },
+    { id: 13, windowId: 2, incognito: false, url: 'https://example.test/accounts.html' },
+    { id: 14, windowId: 2, incognito: true, url: pickerURL },
+    { id: 15, windowId: 7, incognito: false, url: pickerURL },
+    { id: 16, windowId: 2, incognito: false, url: pickerURL + '?keypouch-login=refund' }]
+  const runtime = { id: 'fixture', getURL: () => pickerURL, onMessage: event() }
+  const chrome = { runtime, action: { onClicked: event() },
+    contextMenus: { create: item => menus.push(item), onClicked: event() },
+    tabs: { onRemoved: event(), query: async options => { assert.deepEqual(options, { windowId: 2 }); return candidates },
+      create: async options => creates.push(options), update: async (...args) => updates.push(args) } }
+  await loadToolbar(t, chrome)
+  await runtime.onInstalled.emit()
+  assert.equal(menus.length, 1)
+  assert.deepEqual(menus[0].contexts, ['action'])
+  const click = (id, incognito = false) => chrome.contextMenus.onClicked.emit({ menuItemId: id }, { windowId: 2, incognito })
+  await click('other-menu')
+  await click(menus[0].id, true)
+  assert.deepEqual(updates, [])
+  await click(menus[0].id)
+  assert.deepEqual(updates, [[11, { active: true }]])
+  assert.deepEqual(creates, [])
+  candidates = []
+  await click(menus[0].id)
+  assert.deepEqual(creates, [{ windowId: 2, url: pickerURL, active: true }])
 })
 
 test('a genuine password-page toolbar click is tied to its tab, window, main document and unchanged local record', async t => {
@@ -291,7 +325,7 @@ test('a genuine password-page toolbar click is tied to its tab, window, main doc
   await click({ pendingUrl: passwordURL + '?changing' })
   assert.deepEqual(await take(), { passwordPage: expected })
   await click({ incognito: true })
-  assert.deepEqual(await take(), { passwordPage: expected })
+  assert.equal(await take(), false)
   await click({ url: 'https://auth.openai.com.example.test/log-in/password' })
   assert.equal(await take(), true)
 })
@@ -348,9 +382,7 @@ async function picker(t, options = {}) {
   }
   replaceGlobal(t, 'chrome', {
     runtime,
-    storage: { session: { get: async keys => {
-      const names = Array.isArray(keys) ? keys : [keys]
-      if (names.length === 1 && names[0] === 'antRebindLoginEmail') return { antRebindLoginEmail: options.rebindEmail }
+    storage: { session: { get: async () => {
       state.storageReads++
       return { [localKey]: state.entry }
     } }, onChanged: state.storageEvents },
@@ -359,7 +391,11 @@ async function picker(t, options = {}) {
       request: async () => { state.permissionChecks++; return false },
     },
     tabs: { getCurrent: async () => state.missingCurrentTab ? undefined : ({ id: 23, windowId: 2, incognito: false, active: state.pickerActive }),
-      get: async id => id === state.helpTab?.id ? state.helpTab : ({ id, windowId: state.targetWindowId, incognito: false, url: state.targetURL }),
+      get: async id => {
+        if (id === state.helpTab?.id) return state.helpTab
+        if (id === state.createdHelpTab?.id) return state.createdHelpTab
+        return { id, windowId: state.targetWindowId, incognito: false, url: state.targetURL }
+      },
       query: async query => {
         state.queries.push(query)
         return state.helpTab && state.helpTab.windowId === query.windowId ? [state.helpTab] : []
@@ -368,8 +404,9 @@ async function picker(t, options = {}) {
       create: async args => {
         state.targets.push(args)
         if (args.url === helpURL) {
-          state.helpTab = { ...helpTab, ...args }
-          return state.helpTab
+          const created = { ...helpTab, ...args, ...(state.helpTab ? { id: 43 } : {}) }
+          state.createdHelpTab = created
+          return created
         }
         return { id: 38 }
       },
@@ -377,7 +414,7 @@ async function picker(t, options = {}) {
       remove: async tabId => state.removedTabs.push(tabId),
     },
     scripting: { executeScript: async ({ target, args }) => {
-      if (target.tabId === state.helpTab?.id) {
+      if (target.tabId === state.helpTab?.id || target.tabId === state.createdHelpTab?.id) {
         if (args[0].stage) state.helpActions.push(args[0].stage)
         const result = options.helpResults?.[state.helpChecks.length] ?? 'helpSignedIn'
         state.helpChecks.push(target.tabId)
@@ -424,13 +461,13 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
     { windowId: 2, url: 'https://chatgpt.com/', active: false },
     { windowId: 2, url: helpURL, active: false },
   ])
-  assert.deepEqual(state.queries.map(query => query.windowId), [2])
+  assert.deepEqual(state.queries, [])
   assert.deepEqual(state.helpChecks, [helpTab.id])
   assert(state.injections.every(action => !action.reauthenticateSameAccount))
   assert(!state.injections.some(action => action.desktopRefund))
   assert.match(element('status').textContent, /帮助/)
   assert.deepEqual(state.tabUpdates, [])
-  assert.deepEqual(state.removedTabs, [23])
+  assert.deepEqual(state.removedTabs, [])
   await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
   await nextTurn()
   assert.equal(state.targets.length, 2)
@@ -451,21 +488,21 @@ test('a rejected code leaves the login tab available without opening Help or ret
   }
 })
 
-test('a successful toolbar login reuses the collection in the same window', async t => {
+test('a successful toolbar login checks its own Help tab without reusing the user collection', async t => {
   const existing = { ...helpTab, id: 71, url: helpURL + '?source=bookmark#topics' }
   const { state } = await picker(t, { entry: source, clicked: true, helpTab: existing })
-  assert.deepEqual(state.queries.map(query => query.windowId), [2])
-  assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
-  assert.deepEqual(state.helpChecks, [71])
+  assert.deepEqual(state.queries, [])
+  assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }, { windowId: 2, url: helpURL, active: false }])
+  assert.deepEqual(state.helpChecks, [state.createdHelpTab.id])
   assert.deepEqual(state.tabUpdates, [])
-  assert.deepEqual(state.removedTabs, [23])
+  assert.deepEqual(state.removedTabs, [])
 })
 
 test('a different Help Center collection is left alone', async t => {
   const existing = { ...helpTab, id: 71, url: 'https://help.openai.com/en/collections/123-other' }
   const { state } = await picker(t, { entry: source, clicked: true, helpTab: existing })
   assert.deepEqual(state.targets[1], { windowId: 2, url: helpURL, active: false })
-  assert.deepEqual(state.helpChecks, [helpTab.id])
+  assert.deepEqual(state.helpChecks, [state.createdHelpTab.id])
   assert.deepEqual(state.tabUpdates, [])
 })
 
@@ -475,7 +512,7 @@ test('a Help Center challenge keeps the assistant open with a link to the Help C
   assert.deepEqual(state.removedTabs, [])
   assert.match(element('status').textContent, /人机验证/)
   assert.equal(element('show-gpt').hidden, false)
-  await element('show-gpt').events.click()
+  await element('show-gpt').events.click({ isTrusted: true })
   assert.deepEqual(state.tabUpdates, [[helpTab.id, { active: true }]])
 })
 
@@ -491,14 +528,14 @@ test('a toolbar click on an authenticated collection leaves an actionable accoun
   assert.equal(state.storageReads, 1)
   assert.equal(element('bound').hidden, false)
   assert.match(element('status').textContent, /帮助中心已经登录/)
-  assert.deepEqual(state.tabUpdates, [[23, { active: true }]])
+  assert.deepEqual(state.tabUpdates, [])
   assert.deepEqual(state.removedTabs, [])
   const [row] = element('bound-account').children
   const [login] = row.children
   login.events.click()
   await nextTurn()
   assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
-  assert.deepEqual(state.removedTabs, [23])
+  assert.deepEqual(state.removedTabs, [])
 })
 
 test('a direct Help Center challenge is shown whether found before or during login', async t => {
@@ -508,8 +545,8 @@ test('a direct Help Center challenge is shown whether found before or during log
       const { state, element } = await picker(t, { entry: source, clicked, helpTab, helpResults, pickerActive: false })
       assert.match(element('status').textContent, /人机验证/)
       assert.equal(element('show-gpt').hidden, false)
-      assert.deepEqual(state.tabUpdates, [[23, { active: true }]])
-      assert.deepEqual(state.targets, [])
+      assert.deepEqual(state.tabUpdates, [])
+      assert.deepEqual(state.targets, helpResults[0] === 'challenge' ? [] : [{ windowId: 2, url: helpURL, active: false }])
       assert.deepEqual(state.removedTabs, [])
     })
   }
@@ -522,16 +559,17 @@ test('an inactive Help Center tab does not take focus back when its check comple
   assert.deepEqual(state.tabUpdates, [])
 })
 
-test('a signed-out collection requests the instance account for that tab without a ChatGPT receipt', async t => {
+test('a signed-out collection logs in on a new background Help tab without a ChatGPT receipt', async t => {
   const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
   const clicked = { helpPage: { tabId: helpTab.id, windowId: 2 } }
   // The initial check and the recheck with the selected account both see Login.
   const { state, element } = await picker(t, { entry, clicked, helpTab, helpResults: ['helpLogin', 'helpLogin', 'helpSignedIn'] })
   assert.equal(element('login-email').textContent, source.email)
-  assert.deepEqual(state.targets, [])
+  assert.deepEqual(state.targets, [{ windowId: 2, url: helpURL, active: false }])
+  assert.deepEqual(state.helpChecks, [helpTab.id, state.createdHelpTab.id, state.createdHelpTab.id])
   assert.deepEqual(state.helpActions, ['helpLogin'])
   assert.deepEqual(state.injections, [])
-  assert.deepEqual(state.removedTabs, [23])
+  assert.deepEqual(state.removedTabs, [])
 })
 
 test('a Help Center tab that moved or navigated before the click was consumed cannot start a replacement login', async t => {
@@ -546,13 +584,13 @@ test('a Help Center tab that moved or navigated before the click was consumed ca
   }
 })
 
-test('a rebind click applies its new address to ChatGPT only', async t => {
-  const rebindEmail = { email: 'updated@example.test', at: Date.now() }
-  const { state, element } = await picker(t, { entry: source, clicked: { rebind: true }, rebindEmail })
-  assert.equal(element('login-email').textContent, rebindEmail.email)
-  assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
+test('a rebind click applies its one-use new address to a background child tab', async t => {
+  const email = 'updated@example.test'
+  const { state, element } = await picker(t, { entry: source, clicked: { rebind: true, email } })
+  assert.equal(element('login-email').textContent, email)
+  assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false, openerTabId: 23 }])
   assert.deepEqual(state.queries, [])
-  assert.deepEqual(state.removedTabs, [23])
+  assert.deepEqual(state.removedTabs, [])
 })
 
 test('only an explicit trusted click on the locally bound account opens a fresh official website login', async t => {
@@ -622,7 +660,6 @@ test('a refund uses the selected desktop account without pairing, receipts or ch
   const entry = { ...source, recordId: 178, email: 'requested@example.test' }
   const { state, element, accounts } = await picker(t, {
     requestPageSearch: '?keypouch-login=1', entry: source,
-    rebindEmail: { email: 'rebind@example.test', at: Date.now() },
   })
   const signed = { ...entry, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
   assert.throws(() => accounts.startDesktopLogin(signed), { code: 'login_request' })
@@ -633,7 +670,7 @@ test('a refund uses the selected desktop account without pairing, receipts or ch
   await nextTurn()
   assert.equal(element('login-email').textContent, entry.email)
   assert(state.injections.some(action => action.useAccountSwitcher && action.desktopRefund))
-  assert.deepEqual(state.removedTabs, [23])
+  assert.deepEqual(state.removedTabs, [])
   assert.equal(accounts.startDesktopLogin(source), false)
   assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
   assert.equal(state.storageReads, 0)
@@ -649,46 +686,54 @@ test('a local refund leaves the running login in control of the instance', async
   assert.equal(state.storageReads, 0)
 })
 
-test('a password-page click uses the existing OpenAI tab and makes no KeyPouch receipt or network request', async t => {
+test('only explicit continuation uses the existing OpenAI password tab, without switching or making a receipt', async t => {
   const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
   const clicked = { passwordPage: { tabId: 38, windowId: 2, documentId: 'fixture-document', record } }
   const { state, element } = await picker(t, { entry, clicked, targetURL: passwordURL, outcome: 'mismatch' })
+  assert.equal(element('continue-password').hidden, false)
+  element('continue-password').events.click({ isTrusted: false })
+  assert.deepEqual(state.injections, [])
+  element('continue-password').events.click({ isTrusted: true })
+  await nextTurn()
   assert.equal(element('login-email').textContent, source.email)
   assert.match(element('status').textContent, /邮箱与所选账号不同/)
   assert.equal(state.storageReads, 1)
   assert.deepEqual(state.targets, [])
   assert.deepEqual(state.queries, [])
-  assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
+  assert.deepEqual(state.tabUpdates, [])
   assert.ok(state.injections.every(action => !action.value))
   await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
   await nextTurn()
   assert.equal(state.storageReads, 1)
 })
 
-test('an unavailable password record or moved source window hands control back without a replacement login', async t => {
+test('an unavailable password record or moved source window preserves the selected tab without replacement', async t => {
   const target = { tabId: 38, windowId: 2, documentId: 'fixture-document', record }
-  for (const [options, refocused] of [
-    [{ entry: source, clicked: { passwordPage: { ...target, record: null } } }, true],
-    [{ entry: { ...source, recordId: source.recordId + 1 }, clicked: { passwordPage: target } }, true],
-    [{ entry: source, targetWindowId: 6, clicked: { passwordPage: target } }, false],
-    [{ entry: source, targetURL: 'https://example.test/log-in/password', clicked: { passwordPage: target } }, false],
-    [{ entry: source, pickerActive: false, clicked: { passwordPage: { tabId: 38, windowId: 2 } } }, false],
+  for (const options of [
+    { entry: source, clicked: { passwordPage: { ...target, record: null } } },
+    { entry: { ...source, recordId: source.recordId + 1 }, clicked: { passwordPage: target } },
+    { entry: source, targetWindowId: 6, clicked: { passwordPage: target } },
+    { entry: source, targetURL: 'https://example.test/log-in/password', clicked: { passwordPage: target } },
+    { entry: source, pickerActive: false, clicked: { passwordPage: { tabId: 38, windowId: 2 } } },
   ]) {
     await t.test(async t => {
       const { state, element } = await picker(t, { targetURL: passwordURL, ...options })
+      if (!element('continue-password').hidden) element('continue-password').events.click({ isTrusted: true })
+      await nextTurn()
       assert.match(element('status').textContent, /OpenAI|原页/)
-      assert.deepEqual(state.tabUpdates, refocused ? [[38, { active: true }]] : [])
+      assert.deepEqual(state.tabUpdates, [])
       assert.deepEqual(state.targets, [])
       assert.deepEqual(state.injections, [])
     })
   }
 })
 
-test('a desktop login still opens ChatGPT when the request tab has no window id', async t => {
-  const { state, accounts } = await picker(t, { requestPage: true, entry: source })
+test('a desktop login with a missing request tab does not open a tab in another window', async t => {
+  const { state, element, accounts } = await picker(t, { requestPage: true, entry: source })
   state.missingCurrentTab = true
-  assert.equal(await accounts.startDesktopLogin(source), true)
-  assert.deepEqual(state.targets, [{ url: 'https://chatgpt.com/', active: false }])
+  assert.equal(await accounts.startDesktopLogin(source), false)
+  assert.deepEqual(state.targets, [])
+  assert.match(element('status').textContent, /无法确认本次任务所属/)
 })
 
 test('a background login result leaves the current tab selected until the user opens ChatGPT', async t => {
@@ -698,8 +743,26 @@ test('a background login result leaves the current tab selected until the user o
   assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
   assert.deepEqual(state.tabUpdates, [])
   assert.deepEqual(state.removedTabs, [])
-  await element('show-gpt').events.click()
+  await element('show-gpt').events.click({ isTrusted: false })
+  assert.deepEqual(state.tabUpdates, [])
+  await element('show-gpt').events.click({ isTrusted: true })
   assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
+})
+
+test('explicit viewing cannot select a login tab that moved to another window', async t => {
+  const { state, element } = await picker(t, { clicked: true, entry: source, outcome: 'mismatch' })
+  state.targetWindowId = 7
+  await element('show-gpt').events.click({ isTrusted: true })
+  assert.deepEqual(state.tabUpdates, [])
+  assert.match(element('status').textContent, /移动到其他窗口/)
+})
+
+test('explicit viewing cannot select the task tab after the user navigates outside OpenAI', async t => {
+  const { state, element } = await picker(t, { clicked: true, entry: source, outcome: 'mismatch' })
+  state.targetURL = 'https://other.example.test/'
+  await element('show-gpt').events.click({ isTrusted: true })
+  assert.deepEqual(state.tabUpdates, [])
+  assert.match(element('status').textContent, /离开 OpenAI 页面/)
 })
 
 test('the picker offers a same-tab retry without consuming the desktop request twice', async t => {
@@ -790,12 +853,12 @@ function waitForReceiptNotice(element) {
 }
 
 test('a login under the new email never uses the old email to claim or submit a result', async t => {
-  const rebindEmail = { email: 'updated@example.test', at: Date.now() }
+  const email = 'updated@example.test'
   const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
-  const { state, element } = await picker(t, { entry, clicked: { rebind: true }, rebindEmail,
+  const { state, element } = await picker(t, { entry, clicked: { rebind: true, email },
     outcome: 'password', afterPassword: 'success' })
   await waitForReceiptNotice(element)
-  assert(state.injections.some(action => action.email === rebindEmail.email))
+  assert(state.injections.some(action => action.email === email))
   assert(state.injections.some(action => action.stage === 'password'))
   assert.match(element('status').textContent, /未回填到原记录/)
 })
@@ -825,8 +888,8 @@ test('a current desktop login saves the verified address to the local queue via 
         if (calls.length === 1) return new Response(JSON.stringify({ attempt }))
         return reply ? new Response(JSON.stringify(reply)) : new Response('', { status: 409 })
       }
-      const { state, element } = await picker(t, { entry, clicked: { rebind: true },
-        rebindEmail: { email: entry.email, at: Date.now() }, outcome: 'password', afterPassword: outcome, onFetch })
+      const { state, element } = await picker(t, { entry, clicked: { rebind: true, email: entry.email },
+        outcome: 'password', afterPassword: outcome, onFetch })
       await waitForReceiptNotice(element)
       const base = { url: receiptURL, method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' }
       const identify = { grant: binding.grant, email: entry.email }

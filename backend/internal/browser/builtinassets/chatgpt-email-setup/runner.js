@@ -1,3 +1,1 @@
-void chrome.tabs.getCurrent().then(tab => {
-  if (tab?.id) return chrome.tabs.remove(tab.id)
-}).catch(() => {})
+document.body.textContent = '请在「GPT 邮箱登录」工具栏入口启动新任务。'

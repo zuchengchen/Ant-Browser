@@ -76,7 +76,7 @@ async function maintainAnalyticsTab(refresh = false) {
     if (target.id !== selectedId) await chrome.storage.session.set({ [selectedTabKey]: target.id });
     if (refresh && dashboard) {
       const current = await chrome.tabs.get(target.id).catch(() => null);
-      if (isDashboardPath(pagePath(tabURL(current))) && current.status !== 'loading') {
+      if (isDashboardPath(pagePath(tabURL(current))) && !current.active && current.status !== 'loading') {
         await chrome.tabs.reload(current.id);
       }
     }

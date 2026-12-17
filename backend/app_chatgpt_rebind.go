@@ -33,7 +33,7 @@ func (a *App) withChatGPTRebindHandoffLocked(ctx context.Context, p *BrowserProf
 	profileDir := a.browserMgr.ResolveUserDataDir(p)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, false, checkExtension, func(page gptSessionCall, objectID, _ string) error {
+	err := withBuiltinExtensionPage(ctx, p.DebugPort, profileDir, dir, "handoff.html", allowUnloaded, nil, checkExtension, func(page gptSessionCall, objectID, _ string) error {
 		return apply(page, objectID)
 	})
 	if errors.Is(err, errGPTCredentialTarget) {

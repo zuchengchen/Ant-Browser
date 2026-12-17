@@ -1,4 +1,4 @@
-import {command, isPlatformPage, onBatchAlarm, wakeBatch} from './batch.js';
+import {command, isPlatformPage, onBatchAlarm, showPlatform, wakeBatch} from './batch.js';
 
 const resultsURL = chrome.runtime.getURL('keys.html');
 
@@ -7,7 +7,12 @@ chrome.action.onClicked.addListener(tab => {
 });
 
 chrome.runtime.onMessage.addListener((message, sender, respond) => {
-  if (sender.url !== resultsURL || !['start', 'resume', 'finish'].includes(message?.batchAction)) return;
+  if (sender.url !== resultsURL || sender.frameId !== 0) return;
+  if (message?.batchAction === 'show') {
+    void showPlatform(sender.tab).then(respond, () => respond(false));
+    return true;
+  }
+  if (!['start', 'resume', 'finish'].includes(message?.batchAction)) return;
   command(message.batchAction, sender.tab, message.targetCount).then(respond);
   return true;
 });

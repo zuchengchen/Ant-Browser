@@ -1,4 +1,8 @@
 export const rebindKey = 'antChatGPTRebind'
+
+export function withRebindTask(run) {
+  return navigator.locks.request(rebindKey, { ifAvailable: true }, lock => lock ? run() : false)
+}
 export const rebindOutlookEmailKey = 'antChatGPTRebindOutlookEmail'
 export const rebindStatusKey = 'antChatGPTRebindStatus'
 const handoffPage = 'handoff.html'

@@ -314,9 +314,11 @@ func (a *App) focusKeyPouchWindowInWorkspace(ctx context.Context, id string, foc
 		p := a.browserMgr.Profiles[id]
 		port, pid := 0, 0
 		dir := ""
+		compactWindow := false
 		if p != nil && p.Running {
 			port, pid = p.DebugPort, p.Pid
 			dir = keyPouchDirKey(a.browserMgr.ResolveUserDataDir(p))
+			compactWindow = usesCompactTaskWindow(p.LastLaunchArgs)
 		}
 		a.browserMgr.Mutex.Unlock()
 		if runtime.GOOS == "windows" {
@@ -342,6 +344,9 @@ func (a *App) focusKeyPouchWindowInWorkspace(ctx context.Context, id string, foc
 				if placed && !workspace.isFocused() {
 					return ""
 				}
+			}
+			if placed && compactWindow && port > 0 && revealMinimizedTaskWindow(focus, port) {
+				return ""
 			}
 			if placed && ((pid > 0 && focusKeyPouchBrowserWindow(pid)) || (port > 0 && keyPouchFocusTab(focus, port) == nil)) {
 				return ""

@@ -1,6 +1,6 @@
 import { normalizeSetupRecord, readChatGPTEmailSetup, stageChatGPTEmailSetup, setupKey, setupStatusKey, sameEmailAddress } from './stage.js'
 import { fetchLocalChatGPTEmailSetup } from './sync.js'
-import { runChatGPTEmailSetup, steps, releaseChatGPTEmailSetupPanel, restoreChatGPTEmailSetupPanel } from './run.js'
+import { runChatGPTEmailSetup, steps } from './run.js'
 
 const versionLabel = document.getElementById('version')
 const accountLabel = document.getElementById('account')
@@ -12,6 +12,7 @@ let running = false
 let watching = false
 let displayedEmail = ''
 let readNumber = 0
+let taskTabId
 
 function pluginVersion() {
   return chrome.runtime.getManifest?.()?.version || ''
@@ -19,6 +20,7 @@ function pluginVersion() {
 
 function render(record, current = {}, busy = false) {
   displayedEmail = record?.email || ''
+  taskTabId = current.tabId
   if (versionLabel) versionLabel.textContent = pluginVersion()
   accountLabel.textContent = record ? `登录邮箱 ${record.email}` : '未找到本机原始信息'
   const items = current.step ? steps : []
@@ -35,7 +37,7 @@ function render(record, current = {}, busy = false) {
     status.textContent = current.message || '请点击「开始登录并设密」，或使用工具栏中的「GPT 邮箱登录」图标。'
   }
   start.hidden = start.disabled = !record || busy
-  showChatGPT.hidden = !record || !current.step || current.step === 'done'
+  showChatGPT.hidden = !record || !Number.isInteger(taskTabId) || current.step === 'done'
 }
 
 // The owning document releases its lock even if the tab closes before publishing a result.
@@ -97,7 +99,7 @@ async function loadRecordView(unsaved) {
     return
   }
   if (!busy && !current.failed && steps.some(([id]) => id === current.step)) {
-    render(record, { step: current.step, message: '上次操作已中断。请先核对账号当前状态，再决定是否重新开始。' })
+    render(record, { ...current, message: '上次操作已中断。请先核对账号当前状态，再决定是否重新开始。' })
     return
   }
   render(record, current, busy)
@@ -108,7 +110,7 @@ chrome.storage.session.onChanged.addListener(changes => {
 })
 void loadRecordView()
 
-async function runInPanel(record, sourceTabId) {
+async function runInPanel(record) {
   const { email, site, recordId } = record
   let current
   let published = Promise.resolve()
@@ -123,15 +125,15 @@ async function runInPanel(record, sourceTabId) {
   try {
     const tab = await chrome.tabs.getCurrent()
     await runChatGPTEmailSetup({
-      api: chrome, windowId: tab?.windowId, record, sourceTabId, onStatus,
+      windowId: tab?.windowId, record, onStatus,
     })
   } catch (error) {
-    onStatus({ step: current.step, message: error.message || String(error), failed: true })
+    onStatus({ step: current.step, message: error.message || String(error), failed: true, tabId: error.tabId ?? current.tabId })
   }
   return published
 }
 
-async function begin(email, sourceTabId) {
+async function begin(email) {
   if (running) return
   running = true
   ++readNumber
@@ -150,7 +152,7 @@ async function begin(email, sourceTabId) {
         }
         await stageChatGPTEmailSetup(record)
       }
-      if (record && sameEmailAddress(email, record.email)) return runInPanel(record, sourceTabId)
+      if (record && sameEmailAddress(email, record.email)) return runInPanel(record)
     })
   } finally {
     running = false
@@ -161,23 +163,10 @@ async function begin(email, sourceTabId) {
 start.addEventListener('click', () => {
   if (displayedEmail) void begin(displayedEmail)
 })
-async function requestChatGPTFocus() {
-  releaseChatGPTEmailSetupPanel()
-  for (let attempt = 0; attempt < 3; attempt++) {
-    try {
-      await chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-focus' })
-      return
-    } catch {
-      await new Promise(resolve => setTimeout(resolve, 150))
-    }
-  }
-}
-
-showChatGPT.addEventListener('click', () => {
-  void requestChatGPTFocus()
-})
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') restoreChatGPTEmailSetupPanel()
+showChatGPT.addEventListener('click', async event => {
+  if (!event.isTrusted || !Number.isInteger(taskTabId)) return
+  const shown = await chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-focus', tabId: taskTabId }).catch(() => false)
+  if (!shown) status.textContent = '当前待处理页面已关闭或已离开 ChatGPT。'
 })
 
 async function consumeToolbarClick() {
@@ -189,7 +178,7 @@ async function consumeToolbarClick() {
     type: 'chatgpt-email-setup-claim-click', token: hash.slice('#run='.length),
   }).catch(() => '')
   const email = typeof claimed === 'string' ? claimed : claimed?.email
-  if (email) void begin(email, claimed?.tabId)
+  if (email) void begin(email)
 }
 window.addEventListener('hashchange', () => { void consumeToolbarClick() })
 void consumeToolbarClick()

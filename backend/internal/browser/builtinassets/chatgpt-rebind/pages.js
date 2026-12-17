@@ -309,6 +309,8 @@ export function pageCall(action, arg) {
     },
     authPageKind: () => {
       const text = document.body?.innerText || ''
+      if (/just a moment|verify (?:that )?you are human|人机验证|确认您是真人/i.test(document.title + '\n' + text)
+          || document.querySelector('iframe[src*="challenges.cloudflare.com"]')) return 'manual'
       if (/oops|unknown error/i.test(text) && /try again/i.test(text)) return 'error'
       if ([...document.querySelectorAll('input[type="password"]')].some(visible)) return 'password'
       const box = dialog()

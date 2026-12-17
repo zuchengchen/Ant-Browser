@@ -202,6 +202,22 @@ test('only the five-minute alarm opens a missing Analytics tab in the background
   assert.deepEqual(fixture.reloaded, [created.id])
 })
 
+test('refresh skips the selected browser tab and resumes while it is in the background', async () => {
+  const fixture = browserFixture([tab(1, analytics, { active: true })])
+  fixture.chrome.runtime.onStartup.emit()
+  await fixture.finishStartup()
+  fixture.alarm()
+  await fixture.settle()
+  assert.equal(fixture.session.analyticsTabId, 1)
+  assert.deepEqual(fixture.reloaded, [])
+  assert.deepEqual(fixture.created, [])
+
+  fixture.tabs.set(1, tab(1, analytics, { active: false }))
+  fixture.alarm()
+  await fixture.settle()
+  assert.deepEqual(fixture.reloaded, [1])
+})
+
 test('reuses the Usage fallback and prefers Overview when both are open', async () => {
   const fixture = browserFixture([tab(1, usage + '?range=7d')])
   fixture.chrome.runtime.onInstalled.emit()

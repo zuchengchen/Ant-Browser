@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 )
@@ -70,9 +71,15 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 		cancel()
 		return "", "", err
 	}
+	var tabMu sync.Mutex
+	keepTab := false
 	defer func() {
 		cancel()
-		closeTab()
+		tabMu.Lock()
+		defer tabMu.Unlock()
+		if !keepTab {
+			closeTab()
+		}
 	}()
 	conn, err := cdpDialWebSocket(tab.Socket)
 	if err != nil {
@@ -160,9 +167,14 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 		return "", "", errMofaOAuthPage
 	}
 	showAuthorization := func(requestCtx context.Context) error {
+		tabMu.Lock()
+		defer tabMu.Unlock()
 		if ctx.Err() != nil || requestCtx.Err() != nil {
 			return errMofaOAuthClosed
 		}
+		// An explicit request may select the tab just as the flow finishes.
+		// Leave it open even if its activation response arrives too late.
+		keepTab = true
 		showCtx, cancel := context.WithTimeout(requestCtx, 3*time.Second)
 		defer cancel()
 		stop := context.AfterFunc(ctx, cancel)
@@ -294,7 +306,7 @@ func (b mofaBrowser) waitMofaOAuthWithRetry(ctx context.Context, flow mofaStockO
 		}
 		code, state, callbackErr := parseMofaOAuthCallback(msg.Params.Request.URL, flow.State)
 		// A 204 leaves the authorization response out of the page's committed
-		// navigation history. Wait for Chrome to acknowledge before closing it.
+		// navigation history. Wait for Chrome to acknowledge before disconnecting.
 		finish, err := send("Fetch.fulfillRequest", map[string]any{
 			"requestId": msg.Params.RequestID, "responseCode": http.StatusNoContent,
 			"responseHeaders": []map[string]string{{"name": "Cache-Control", "value": "no-store"}},

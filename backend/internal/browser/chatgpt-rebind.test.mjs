@@ -5,11 +5,11 @@ import { extractVerificationCode } from './builtinassets/chatgpt-rebind/inbox.js
 import { authenticatorCode } from './builtinassets/chatgpt-rebind/totp.js'
 import { logoutOtherSessions, pageCall, signInAppCount } from './builtinassets/chatgpt-rebind/pages.js'
 import {
-  clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail,
+  clearChatGPTRebind, normalizeRebindMailbox, rebindKey, rebindOutlookEmailKey, rebindStatusKey, stageChatGPTRebindOutlookEmail, withRebindTask,
 } from './builtinassets/chatgpt-rebind/stage.js'
 import { registerChatGPTRebindWorker } from './builtinassets/chatgpt-rebind/toolbar.js'
 import {
-  runChatGPTRebind, syncMailboxToKeyPouch, canAdoptTabForRebind, chatgptTabForRebind, isBlankRebindTab, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, isRebindPluginTab, loginEmailsForRebind, receiptEmailAction, rebindLoginAssistAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
+  runChatGPTRebind, syncMailboxToKeyPouch, isChatGPTRebindTab, isDisposableRebindURL, isLoginGPTPickerURL, loginEmailsForRebind, receiptEmailAction, rebindLoginAssistAction, steps, verificationEmailTarget, waitForReceiptEmailAction,
 } from './builtinassets/chatgpt-rebind/run.js'
 
 const assets = new URL('./builtinassets/chatgpt-rebind/', import.meta.url)
@@ -19,8 +19,8 @@ test('manifest hosts ChatGPT and arbitrary inbox pages', () => {
   assert.equal(manifest.name, '换绑 Outlook')
   assert.ok(manifest.host_permissions.includes('https://chatgpt.com/*'))
   assert.ok(manifest.host_permissions.includes('http://*/*'))
-  assert.equal(manifest.background.service_worker, 'worker-1.0.38.js')
-  assert.equal(manifest.version, '1.0.38')
+  assert.equal(manifest.background.service_worker, 'worker-1.0.39.js')
+  assert.equal(manifest.version, '1.0.39')
   assert.ok(manifest.permissions.includes('tabs'))
   assert.ok(manifest.permissions.includes('offscreen'))
 })
@@ -66,9 +66,9 @@ test('login assist leaves password and totp to 登录 GPT while its picker is op
 })
 
 test('login GPT picker pages are the accounts tab, not ChatGPT itself', () => {
-  assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html'), true)
-  assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html#keypouch-login'), true)
-  assert.equal(isLoginGPTPickerURL('chrome-extension://fixture/accounts.html?keypouch-login=1'), true)
+  assert.equal(isLoginGPTPickerURL('chrome-extension://bhejekdbkkhikmkocgglbbaiakpdcife/accounts.html'), true)
+  assert.equal(isLoginGPTPickerURL('chrome-extension://bhejekdbkkhikmkocgglbbaiakpdcife/accounts.html#keypouch-login'), true)
+  assert.equal(isLoginGPTPickerURL('chrome-extension://bhejekdbkkhikmkocgglbbaiakpdcife/accounts.html?keypouch-login=1'), true)
   assert.equal(isLoginGPTPickerURL('https://chatgpt.com/'), false)
   assert.equal(isLoginGPTPickerURL('https://chatgpt.com/settings/account'), false)
 })
@@ -292,6 +292,23 @@ test('open panel follows the current address; session changes never start a stal
     },
   }
   fixture.window.top = fixture.window
+  let owner
+  const context = globalThis.navigator
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { locks: {
+      query: async () => ({ held: owner ? [{ name: rebindKey, mode: 'exclusive' }] : [] }),
+      request: async (name, options, callback) => {
+        assert.equal(name, rebindKey)
+        if (owner && options.mode === 'shared') { await owner.promise; return callback({}) }
+        if (owner) return callback(null)
+        const done = Promise.withResolvers()
+        owner = done
+        try { return await callback({}) } finally { owner = undefined; done.resolve() }
+      },
+    } },
+  })
+  t.after(() => Object.defineProperty(globalThis, 'navigator', { configurable: true, value: context }))
   Object.assign(globalThis, fixture)
   t.after(() => { for (const key of Object.keys(fixture)) delete globalThis[key] })
   await import('./builtinassets/chatgpt-rebind/panel.js')
@@ -328,10 +345,20 @@ test('open panel follows the current address; session changes never start a stal
     assert.equal(manual.hidden, address === email.toUpperCase())
     assert.doesNotMatch(status.textContent, /旧进度/)
   }
-  stored[rebindStatusKey] = { outlookEmail: email, status: { step: 'verify', message: '当前进度' } }
+  const finish = Promise.withResolvers()
+  const task = withRebindTask(() => finish.promise)
+  assert.equal(await withRebindTask(() => assert.fail('concurrent rebind began')), false)
+  stored[rebindStatusKey] = { outlookEmail: email, status: { step: 'verify', message: '当前进度', tabId: 12 } }
   notify({ [rebindStatusKey]: { newValue: stored[rebindStatusKey] } })
   await flushEvents()
   assert.equal(status.textContent, '当前进度')
+  assert.equal(start.hidden, true)
+  finish.resolve()
+  await task
+  await flushEvents()
+  assert.match(status.textContent, /上次换绑已中断/)
+  assert.equal(start.hidden, false)
+  assert.equal(elements.get('show-chatgpt').hidden, false)
   assert.deepEqual(messages, [])
 
   assert.equal(await stageChatGPTRebindOutlookEmail('invalid'), false)
@@ -424,7 +451,7 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
   click({ windowId: 7, incognito: false })
   await flushEvents()
   assert.equal(openedURL.href, panelURL)
-  assert.equal(opened.active, true)
+  assert.equal(opened.active, false)
 
   // Older prepared profiles have only the original session key.
   delete stored[rebindOutlookEmailKey]
@@ -441,11 +468,11 @@ test('toolbar click can be claimed once only when its mailbox was already prepar
   }
   assert.equal(claim(8), undefined)
   assert.equal(claim(7, { ...message, token: 'previous-session' }), undefined)
-  assert.deepEqual(claim(7), { email, tabId: 11 })
+  assert.deepEqual(claim(7), { email })
   assert.equal(claim(7), undefined)
 })
 
-test('a prepared toolbar click opens the panel so the run is visible', async () => {
+test('a prepared toolbar click opens the progress panel without activating it', async () => {
   const email = 'current@outlook.example'
   const stored = { [rebindKey]: { outlookEmail: email } }
   let click, createdTab
@@ -461,54 +488,38 @@ test('a prepared toolbar click opens the panel so the run is visible', async () 
   })
   click({ id: 42, windowId: 7, incognito: false, url: 'https://chatgpt.com/' })
   await flushEvents()
-  assert.equal(createdTab.active, true)
+  assert.equal(createdTab.active, false)
   assert.match(createdTab.url, /^chrome-extension:\/\/fixture\/panel\.html#run=/)
 })
 
-test('the rebind panel is never treated as a blank ChatGPT tab', () => {
-  const panel = {
-    id: 9,
-    url: 'chrome-extension://lhgoakpoeohpfniojgfglingkhkejnco/panel.html',
-    title: '换绑 Outlook · Ant Browser',
-    active: true,
-  }
-  const hiddenPanel = { id: 9, url: '', title: '', active: true }
-  const chat = { id: 2, url: 'https://chatgpt.com/settings/account', active: false }
-  assert.equal(isBlankRebindTab(''), false)
-  assert.equal(isBlankRebindTab('chrome://new-tab-page-third-party/'), true)
-  assert.equal(isRebindPluginTab(panel), true)
-  assert.equal(isRebindPluginTab(panel.url), true)
-  assert.equal(canAdoptTabForRebind(panel), false)
-  assert.equal(canAdoptTabForRebind(hiddenPanel), false)
-  assert.equal(chatgptTabForRebind([panel], 'https://chatgpt.com/settings/account', undefined, 9), null)
-  assert.equal(chatgptTabForRebind([panel, chat], 'https://chatgpt.com/settings/account', 9, 9), 2)
+test('explicit rebind progress focuses only its current task tab in the same window', async () => {
+  let receive
+  const picker = 'chrome-extension://bhejekdbkkhikmkocgglbbaiakpdcife/accounts.html#rebind'
+  const tabs = new Map([
+    [18, { id: 18, windowId: 7, incognito: false, url: picker }],
+    [19, { id: 19, windowId: 7, incognito: false, url: 'https://chatgpt.com/' }],
+  ])
+  const focused = []
+  registerChatGPTRebindWorker({
+    runtime: {
+      id: 'fixture', getURL: name => 'chrome-extension://fixture/' + name,
+      onMessage: { addListener(listener) { receive = listener } },
+    },
+    action: { onClicked: { addListener() {} } },
+    storage: { session: { get: async () => ({ [rebindStatusKey]: { status: { tabId: 18 } } }) } },
+    tabs: { get: async id => tabs.get(id), update: async (id, options) => focused.push([id, options]) },
+  })
+  const show = (tabId, windowId) => new Promise(resolve => {
+    const sender = { id: 'fixture', url: panelURL, frameId: 0, tab: { windowId } }
+    assert.equal(receive({ type: 'chatgpt-rebind-focus', tabId }, sender, resolve), true)
+  })
+  assert.equal(await show(19, 7), false)
+  assert.equal(await show(18, 8), false)
+  assert.equal(await show(18, 7), true)
+  assert.deepEqual(focused, [[18, { active: true }]])
 })
 
-test('ChatGPT rebind prefers the current tab over opening another ChatGPT page', () => {
-  const tabs = [
-    { id: 1, url: 'https://chatgpt.com/c/thread', active: true },
-    { id: 2, url: 'https://chatgpt.com/settings/account', active: false },
-  ]
-  assert.equal(isChatGPTRebindTab('https://chatgpt.com/c/thread'), true)
-  assert.equal(isChatGPTRebindTab('https://chatgpt.com/auth/logout'), false)
-  assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account', undefined, 1), 1)
-  assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account'), 2)
-  assert.equal(chatgptTabForRebind(tabs, 'https://chatgpt.com/settings/account', 1), 1)
-})
-
-test('a blank current tab is reused instead of opening another plugin or ChatGPT page', async () => {
-  assert.equal(isBlankRebindTab('about:blank'), true)
-  assert.equal(isBlankRebindTab('chrome://newtab/'), true)
-  assert.equal(isBlankRebindTab(''), false)
-  assert.equal(isBlankRebindTab('https://example.test/'), false)
-  assert.equal(canAdoptTabForRebind({ id: 9, url: 'about:blank' }), true)
-  assert.equal(chatgptTabForRebind(
-    [{ id: 9, url: 'about:blank', active: true }],
-    'https://chatgpt.com/settings/account',
-    undefined,
-    9,
-  ), 9)
-
+test('the prepared toolbar leaves the current blank tab unchanged', async () => {
   const email = 'current@outlook.example'
   const stored = { [rebindKey]: { outlookEmail: email } }
   let click, createdTab, updated
@@ -535,11 +546,11 @@ test('a blank current tab is reused instead of opening another plugin or ChatGPT
   click({ id: 9, windowId: 7, incognito: false, url: 'about:blank' })
   await flushEvents()
   assert.equal(updated, undefined)
-  assert.equal(createdTab.active, true)
+  assert.equal(createdTab.active, false)
   assert.match(createdTab.url, /^chrome-extension:\/\/fixture\/panel\.html#run=/)
 })
 
-test('an unsynced blank-tab click loads the panel in the current tab', async () => {
+test('an unsynced toolbar click opens the panel behind the current tab', async () => {
   let click, createdTab, updated
   registerChatGPTRebindWorker({
     runtime: { id: 'fixture', getURL: page => 'chrome-extension://fixture/' + page, onMessage: { addListener() {} } },
@@ -553,10 +564,8 @@ test('an unsynced blank-tab click loads the panel in the current tab', async () 
   })
   click({ id: 9, windowId: 7, incognito: false, url: 'about:blank' })
   await flushEvents()
-  assert.equal(createdTab, undefined)
-  assert.equal(updated.id, 9)
-  assert.equal(updated.active, true)
-  assert.equal(updated.url, 'chrome-extension://fixture/panel.html')
+  assert.equal(updated, undefined)
+  assert.deepEqual(createdTab, { active: false, url: panelURL, windowId: 7 })
 })
 
 test('authenticator codes are six digits', async () => {
@@ -954,16 +963,37 @@ function rebindRunFixture(t, replies, signedOut = false, preflight = preflightRe
   })
   const tab = { id: 11, windowId: 1, status: 'complete', url: 'https://chatgpt.com/settings/account' }
   const inbox = { id: 12, windowId: 1, status: 'complete', url: rebindMailbox.emailCodeURL }
-  const calls = [], steps = [], requests = []
+  const foreign = { id: 3, windowId: 1, active: true, status: 'complete', url: 'https://chatgpt.com/settings/account' }
+  const foreignAuth = { id: 4, windowId: 1, status: 'complete', url: 'https://auth.openai.com/email-verification' }
+  const calls = [], steps = [], requests = [], created = [], removed = []
+  const owned = new Map()
   let submitted = false, firstCheck = true
   const original = Object.getOwnPropertyDescriptor(globalThis, 'chrome')
   t.after(() => original ? Object.defineProperty(globalThis, 'chrome', original) : delete globalThis.chrome)
   globalThis.chrome = {
     tabs: {
-      query: async () => [tab], get: async id => id === tab.id ? tab : inbox,
-      create: async () => inbox, update: async (_id, change) => Object.assign(tab, change),
+      query: async () => [foreign, foreignAuth, ...owned.values()],
+      get: async id => owned.get(id),
+      create: async info => {
+        assert.equal(info.active, false, 'work tab must be opened in the background')
+        const opened = info.url === rebindMailbox.emailCodeURL ? inbox : tab
+        Object.assign(opened, info)
+        owned.set(opened.id, opened)
+        created.push(opened.id)
+        return opened
+      },
+      update: async (id, change) => {
+        assert.ok(owned.has(id), 'automation tried to access a user tab')
+        return Object.assign(owned.get(id), change)
+      },
+      remove: async id => {
+        assert.ok(owned.has(id), 'cleanup tried to access a user tab')
+        removed.push(id)
+        owned.delete(id)
+      },
     },
-    scripting: { executeScript: async ({ args: [action] }) => {
+    scripting: { executeScript: async ({ target, args: [action] }) => {
+      assert.ok(owned.has(target.tabId), 'a script was sent to a user tab')
       calls.push(action)
       let result
       switch (action) {
@@ -1002,7 +1032,7 @@ function rebindRunFixture(t, replies, signedOut = false, preflight = preflightRe
   const run = () => runChatGPTRebind({
     api: chrome, mailbox: rebindMailbox, windowId: 1, onStatus: value => steps.push(value),
   })
-  return { calls, steps, run, requests }
+  return { calls, steps, run, requests, created, removed, foreign, foreignAuth }
 }
 
 test('a sign-out alone never triggers a rename and progress never exposes the code', async t => {
@@ -1021,8 +1051,12 @@ test('a sign-out alone never triggers a rename and progress never exposes the co
 })
 
 test('a confirmed local save may finish all steps while website sync is pending', async t => {
-  const { calls, steps, run, requests } = rebindRunFixture(t, [pendingRename, { ...pendingRename, version: 9 }])
+  const { calls, steps, run, requests, created, foreign, foreignAuth } = rebindRunFixture(t, [pendingRename, { ...pendingRename, version: 9 }])
   assert.equal(await run(), true)
+  assert.deepEqual(created, [11])
+  assert.equal(foreign.url, 'https://chatgpt.com/settings/account')
+  assert.equal(foreign.active, true)
+  assert.equal(foreignAuth.url, 'https://auth.openai.com/email-verification')
   assert.deepEqual(requests.map(item => item.checkOnly), [true, false, true])
   assert.ok(calls.includes('billingEmailState') && calls.includes('logoutOtherSessions') && calls.includes('updateSignInApps'))
   assert.equal(steps.at(-1).step, 'done')

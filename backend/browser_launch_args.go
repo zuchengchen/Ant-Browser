@@ -2,6 +2,7 @@ package backend
 
 import (
 	"ant-chrome/backend/internal/logger"
+	"errors"
 	"strings"
 )
 
@@ -61,6 +62,31 @@ func matchManagedLaunchArg(arg string) (managedLaunchArgSpec, bool) {
 		}
 	}
 	return managedLaunchArgSpec{}, false
+}
+
+// A plugin start does not accept positional URLs or launch-mode options that
+// bring a browser window forward. Profile settings remain on disk unchanged.
+func backgroundBrowserArgs(args []string) ([]string, error) {
+	flags := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if !strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, _, _ := strings.Cut(strings.TrimLeft(strings.ToLower(arg), "-"), "=")
+		switch name {
+		case "guest", "incognito":
+			return nil, errors.New("无法在访客或无痕模式冷启动插件任务，请先打开支持插件的实例")
+		case "app", "app-id", "app-launch-url", "auto-open-devtools-for-tabs", "force-first-run",
+			"kiosk", "make-default-browser", "new-window", "no-startup-window", "show-app-list",
+			"start-fullscreen", "start-maximized", "start-minimized", "window-position", "window-size":
+			continue
+		}
+		flags = append(flags, arg)
+	}
+	return flags, nil
 }
 
 func logManagedLaunchArgOverrides(log *logger.Logger, profileId string, source string, managedArgs []string) {

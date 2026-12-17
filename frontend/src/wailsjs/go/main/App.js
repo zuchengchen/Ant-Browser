@@ -890,6 +890,10 @@ export function KeyDesktopRefund(arg1) {
   return window['go']['main']['App']['KeyDesktopRefund'](arg1);
 }
 
+export function KeyDesktopRefundProgress(arg1) {
+  return window['go']['main']['App']['KeyDesktopRefundProgress'](arg1);
+}
+
 export function KeyDesktopRequest(arg1, arg2, arg3) {
   return window['go']['main']['App']['KeyDesktopRequest'](arg1, arg2, arg3);
 }

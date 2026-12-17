@@ -199,6 +199,10 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			sample.RawInfo = "synthetic mailbox data"
 			var applied, closed, activated, issued atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/json/list" {
+					_, _ = w.Write([]byte(`[{"type":"page","id":"original-tab"}]`))
+					return
+				}
 				if r.URL.Path == "/json/version" {
 					_ = json.NewEncoder(w).Encode(cdpBrowserVersion{WebSocketDebuggerUrl: "ws://" + r.Host + "/devtools/browser/test"})
 					return
@@ -333,7 +337,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			port := server.Listener.Addr().(*net.TCPAddr).Port
 			var err error
 			if tc.launch {
-				err = launchGPTSession(ctx, port, profileDir, ext, func() (localGPTCredential, error) {
+				_, err = launchGPTSession(ctx, port, profileDir, ext, func() (localGPTCredential, error) {
 					return sample, nil
 				})
 			} else if tc.desktop {
@@ -363,9 +367,9 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			if calls := applied.Load(); calls != wantApplied {
 				t.Fatalf("handoff calls = %d, want %d", calls, wantApplied)
 			}
-			if tc.launch && (err == nil || tc.busy) {
-				if closed.Load() != 0 || activated.Load() != 1 {
-					t.Fatal("expected the request tab to remain open and be activated")
+			if tc.launch && err == nil {
+				if closed.Load() != 0 || activated.Load() != 0 {
+					t.Fatal("expected the request tab to remain open in the background")
 				}
 			} else if closed.Load() != 1 || activated.Load() != 0 {
 				t.Fatal("expected the temporary handoff tab to be closed")

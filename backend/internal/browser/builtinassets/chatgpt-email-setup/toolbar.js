@@ -1,39 +1,20 @@
-import { readChatGPTEmailSetup, stageChatGPTEmailSetup } from './stage.js'
+import { readChatGPTEmailSetup, setupStatusKey, stageChatGPTEmailSetup } from './stage.js'
 import { fetchLocalChatGPTEmailSetup } from './sync.js'
 
 const panelPage = 'panel.html'
-const runnerPage = 'runner.html'
 const readyType = 'chatgpt-email-setup-ready'
 const claimClickType = 'chatgpt-email-setup-claim-click'
 const focusType = 'chatgpt-email-setup-focus'
 const requestStartType = 'chatgpt-email-setup-request-start'
 
-export function isChatGPTWorkTab(url) {
-  return /^https:\/\/(?:chatgpt\.com|auth\.openai\.com|chat\.openai\.com)(?:\/|$|\?)/i.test(url || '')
-}
-
-export async function focusChatGPTTab(api, windowId) {
-  const tabs = await api.tabs.query(Number.isInteger(windowId) ? { windowId } : {}).catch(() => [])
-  const ranked = [
-    tab => /^https:\/\/chatgpt\.com(?:\/|$|\?)/i.test(tab.url || tab.pendingUrl || ''),
-    tab => /^https:\/\/auth\.openai\.com(?:\/|$|\?)/i.test(tab.url || tab.pendingUrl || ''),
-    tab => /^https:\/\/chat\.openai\.com(?:\/|$|\?)/i.test(tab.url || tab.pendingUrl || ''),
-  ]
-  let chat
-  for (const test of ranked) {
-    chat = tabs.find(tab => tab?.id && test(tab))
-    if (chat) break
-  }
-  if (chat?.id) {
-    await api.tabs.update(chat.id, { active: true })
-    return chat.id
-  }
-  const created = await api.tabs.create({
-    ...(Number.isInteger(windowId) ? { windowId } : {}),
-    url: 'https://chatgpt.com/',
-    active: true,
-  })
-  return created?.id || 0
+export async function focusChatGPTTab(api, windowId, tabId) {
+  if (!Number.isInteger(windowId) || !Number.isInteger(tabId)) return false
+  const tab = await api.tabs.get(tabId).catch(() => null)
+  if (!tab || tab.windowId !== windowId || tab.incognito !== false) return false
+  const address = tab.pendingUrl || tab.url || ''
+  if (!/^https:\/\/(?:chatgpt\.com|auth\.openai\.com)\//i.test(address)) return false
+  await api.tabs.update(tab.id, { active: true })
+  return true
 }
 
 export async function waitForChatGPTEmailSetupWorker() {
@@ -54,28 +35,10 @@ export async function waitForChatGPTEmailSetupWorker() {
 
 export function registerChatGPTEmailSetupWorker(api) {
   const panelURL = api.runtime.getURL(panelPage)
-  const runnerURL = api.runtime.getURL(runnerPage)
   const toolbarClicks = new Map()
   function senderPage(sender) {
     return sender.url?.split('#')[0]
   }
-  function isRunnerTab(tab) {
-    const url = tab?.url || tab?.pendingUrl || ''
-    return url === runnerURL || url.startsWith(runnerURL)
-  }
-  async function closeRunnerTabs() {
-    const tabs = await api.tabs.query({}).catch(() => [])
-    for (const tab of tabs) {
-      if (tab?.id && isRunnerTab(tab)) await api.tabs.remove(tab.id).catch(() => {})
-    }
-  }
-  api.tabs.onCreated.addListener(tab => {
-    if (tab?.id && isRunnerTab(tab)) void api.tabs.remove(tab.id).catch(() => {})
-  })
-  api.tabs.onUpdated.addListener((tabId, change, tab) => {
-    if (isRunnerTab({ url: change.url, pendingUrl: tab?.pendingUrl, ...tab })) void api.tabs.remove(tabId).catch(() => {})
-  })
-  void closeRunnerTabs()
   async function openPanel(tab) {
     const windowId = tab?.windowId
     if (!Number.isInteger(windowId) || windowId < 0) return
@@ -88,16 +51,16 @@ export function registerChatGPTEmailSetupWorker(api) {
     toolbarClicks.delete(windowId)
     if (record) {
       const token = crypto.randomUUID()
-      toolbarClicks.set(windowId, { token, email: record.email, tabId: tab.id, expires: Date.now() + 10_000 })
+      toolbarClicks.set(windowId, { token, email: record.email, expires: Date.now() + 10_000 })
       url += '#run=' + token
     }
     const existing = (await api.tabs.query({ windowId, url: panelURL + '*' }))[0]
       || (await api.tabs.query({ windowId })).find(item => (item.url || '').startsWith(panelURL))
     if (existing?.id) {
-      await api.tabs.update(existing.id, { url, active: true })
+      await api.tabs.update(existing.id, { url })
       return
     }
-    await api.tabs.create({ windowId, url, active: true })
+    await api.tabs.create({ windowId, url, active: false })
   }
   const version = api.runtime.getManifest?.()?.version
   if (version) api.action.setTitle?.({ title: `GPT 邮箱登录 ${version}` })
@@ -117,7 +80,7 @@ export function registerChatGPTEmailSetupWorker(api) {
       if (sender.id !== api.runtime.id || sender.frameId !== 0 || senderPage(sender) !== panelURL
           || !click || message.token !== click.token) return
       toolbarClicks.delete(windowId)
-      reply(Date.now() <= click.expires ? { email: click.email, tabId: click.tabId } : '')
+      reply(Date.now() <= click.expires ? { email: click.email } : '')
       return
     }
     if (message?.type === requestStartType) {
@@ -128,8 +91,11 @@ export function registerChatGPTEmailSetupWorker(api) {
       return
     }
     if (message?.type === focusType) {
-      if (sender.id !== api.runtime.id || senderPage(sender) !== panelURL) return
-      void focusChatGPTTab(api, sender.tab?.windowId).finally(() => reply(true))
+      if (sender.id !== api.runtime.id || sender.frameId !== 0 || senderPage(sender) !== panelURL) return
+      void api.storage.session.get(setupStatusKey).then(stored => {
+        if (stored[setupStatusKey]?.status?.tabId !== message.tabId) return false
+        return focusChatGPTTab(api, sender.tab?.windowId, message.tabId)
+      }).then(reply, () => reply(false))
       return true
     }
   })

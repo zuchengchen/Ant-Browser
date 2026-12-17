@@ -1,6 +1,6 @@
 import { VaultError } from './vault.js'
 import { deviceLimitMessage, loginToChatGPT, verifyAfterChallenge } from './login.js'
-import { findOrOpenHelpTab, isHelpCollection } from './help.js'
+import { openHelpTab } from './help.js'
 import { sendDesktopLoginResult } from './receipt.js'
 import { desktopGPTLogin, localKey, localVault } from './local.js'
 
@@ -10,8 +10,9 @@ if (versionLabel) versionLabel.textContent = chrome.runtime.getManifest?.()?.ver
 let reading
 let login
 let toolbarRequest
-let targetTabId
+let targetTab
 let retryRedirect
+let passwordPage
 let requestUsed = false
 let recordRevision = 0
 
@@ -48,7 +49,7 @@ function newRead() {
 }
 
 async function visitHelp(target, signal, account, previous = '') {
-  targetTabId = target.tabId
+  targetTab = { id: target.tabId, windowId: target.windowId }
   el('show-gpt').hidden = false
   el('show-gpt').textContent = '查看帮助中心标签页'
   showSection('login', previous + (account ? '正在检查并登录 ChatGPT 帮助中心…' : '正在检查 ChatGPT 帮助中心…'))
@@ -59,25 +60,13 @@ async function visitHelp(target, signal, account, previous = '') {
   return result.status
 }
 
-async function showHelpPicker(target, signal, allowAuth = false) {
-  if (signal.aborted) return
-  try {
-    const [picker, source] = await Promise.all([chrome.tabs.getCurrent(), chrome.tabs.get(target.tabId)])
-    if (signal.aborted || picker?.windowId !== target.windowId || picker.incognito !== false ||
-      picker.active || picker.id === target.tabId || source.windowId !== target.windowId ||
-      source.incognito !== false || !source.active || source.pendingUrl) return
-    const url = new URL(source.url)
-    const auth = allowAuth && !url.username && !url.password && (url.origin === 'https://auth.openai.com' ||
-      url.origin === 'https://help.openai.com' && url.pathname.startsWith('/auth/'))
-    if (!isHelpCollection(url.href) && !auth) return
-    await chrome.tabs.update(picker.id, { active: true })
-  } catch { /* The user can close either tab before feedback is ready. */ }
-}
-
 async function connect(fromToolbar = false) {
   if (login || isRequestPage()) return
   const signal = newRead()
-  let helpTarget, helpAlreadySignedIn = false
+  let helpAlreadySignedIn = false
+  passwordPage = undefined
+  el('continue-password').hidden = true
+  targetTab = undefined
   el('bound-account').replaceChildren()
   showSection(null, '正在读取实例账号…')
   try {
@@ -91,7 +80,6 @@ async function connect(fromToolbar = false) {
         toolbarRequest = undefined
         return showSection(null, '帮助中心标签页已更改，请回到原页重试。', true)
       }
-      helpTarget = target
       el('login-email').textContent = ''
       el('choose-again').hidden = true
       el('cancel').hidden = false
@@ -113,7 +101,6 @@ async function connect(fromToolbar = false) {
       return
     }
     if (fromToolbar === true && !helpAlreadySignedIn) {
-      helpTarget = undefined
       return startLogin(local, localVault)
     }
     el('bound-account').replaceChildren(accountRow(local))
@@ -122,8 +109,6 @@ async function connect(fromToolbar = false) {
       : '当前实例使用以下 Ant 本机账号。')
   } catch (error) {
     if (!signal.aborted) reportReadError(error)
-  } finally {
-    if (helpTarget) await showHelpPicker(helpTarget, signal)
   }
 }
 
@@ -189,21 +174,6 @@ function chatgptLoginURL(email) {
   return 'https://chatgpt.com/'
 }
 
-async function loginEmailOverride() {
-  try {
-    const stored = (await chrome.storage.session.get('antRebindLoginEmail')).antRebindLoginEmail
-    const email = typeof stored?.email === 'string' ? stored.email.trim() : ''
-    if (!email || !/^[^\s@]+@[^\s@]+$/.test(email) || Date.now() - stored.at > 120_000) return ''
-    return email
-  } catch {
-    return ''
-  }
-}
-
-async function clearLoginEmailOverride() {
-  try { await chrome.storage.session.remove('antRebindLoginEmail') } catch { /* already used or unavailable */ }
-}
-
 async function startLogin(record, vault, onStarted, { reauthenticateSameAccount = false, desktopRefund = false } = {}) {
   if (login) return
   const requested = isRequestPage()
@@ -213,9 +183,10 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
   newRead()
   login = new AbortController()
   const signal = login.signal
-  targetTabId = undefined
-  const overrideEmail = click?.rebind ? await loginEmailOverride() : ''
-  let pickerTabId, completed = false, keepNotice = false
+  targetTab = undefined
+  passwordPage = undefined
+  el('continue-password').hidden = true
+  const overrideEmail = click?.rebind ? click.email || '' : ''
   el('login-email').textContent = overrideEmail || record.email
   el('cancel').hidden = false
   el('choose-again').hidden = true
@@ -238,17 +209,22 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
       const account = await vault.login(record, signal, report)
       if (overrideEmail) account.email = overrideEmail
       const tab = await chrome.tabs.getCurrent()
-      pickerTabId = tab?.id
       if (signal.aborted) return
+      if (!Number.isInteger(tab?.windowId) || tab.incognito !== false) {
+        return showSection('login', '无法确认本次任务所属的浏览器窗口，请重新点击「登录 GPT」。', true)
+      }
       if (helpPage) {
-        if (tab?.windowId !== helpPage.windowId || tab.incognito !== false) return showSection('login', '请回到原帮助中心标签页重试。', true)
-        completed = await visitHelp(helpPage, signal, account) === 'success'
+        if (tab.windowId !== helpPage.windowId) return showSection('login', '请回到原帮助中心标签页重试。', true)
+        // The original page was only read to check login status. Own the
+        // page that can navigate when signing in.
+        const help = await openHelpTab(tab.windowId)
+        if (!signal.aborted) await visitHelp({ tabId: help.id, windowId: tab.windowId }, signal, account)
         return
       }
-      const create = { url: chatgptLoginURL(account.email), active: false }
-      if (Number.isInteger(tab?.windowId)) create.windowId = tab.windowId
+      const create = { url: chatgptLoginURL(account.email), windowId: tab.windowId, active: false }
+      if (click?.rebind) create.openerTabId = tab.id
       const target = await chrome.tabs.create(create)
-      targetTabId = target.id
+      targetTab = { id: target.id, windowId: tab.windowId }
       if (signal.aborted) return
       el('show-gpt').hidden = false
       showSection('login', '正在后台登录 ChatGPT…')
@@ -278,31 +254,26 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
       if (verdict && !desktopRefund) {
         if (!sameAddress || account.email.toLowerCase() !== record.email.toLowerCase()) {
           message += ' 登录邮箱与原记录不同，未回填到原记录。'
-          keepNotice = true
         } else if (vault === localVault && 'desktopLogin' in account) {
           const saved = await sendDesktopLoginResult(account.desktopLogin, account.attempt, account.email, verdict, signal)
           if (signal.aborted) return
           if (!saved) {
             message += ' 本机未确认保存登录结果，请核对实例与账号绑定后重试。'
-            keepNotice = true
           } else if (verdict === 'totp_rejected') {
             message += ' 本机已标记 2FA 验证失败。'
           } else if (!saved.supported) {
             message += ' 本机已保存登录结果，后台同步尚未确认支持此项，请检查 Ant 同步状态。'
-            keepNotice = true
           } else {
             message += ' 本机已保存登录结果，Ant 将在后台同步。'
           }
         }
       }
-      completed = verdict === 'success' || result.status === 'success'
-      if (completed && !requested) await clearLoginEmailOverride()
+      const completed = verdict === 'success' || result.status === 'success'
       if (completed && click === true && !overrideEmail && !deviceLimit && !signal.aborted) {
-        completed = false
         try {
-          const help = await findOrOpenHelpTab(tab.windowId)
+          const help = await openHelpTab(tab.windowId)
           if (signal.aborted) return
-          completed = await visitHelp({ tabId: help.id, windowId: tab.windowId }, signal, account, message) === 'success'
+          await visitHelp({ tabId: help.id, windowId: tab.windowId }, signal, account, message)
         } catch {
           if (!signal.aborted) showSection('login', message + ' 无法打开帮助中心，请在帮助页点击「登录 GPT」重试。', true)
         }
@@ -320,20 +291,16 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
     login = undefined
     el('cancel').hidden = true
     el('choose-again').hidden = isRequestPage()
-    if (helpPage && !completed) await showHelpPicker(helpPage, signal, true)
-  }
-  if (completed && !keepNotice && !signal.aborted && Number.isInteger(pickerTabId)) {
-    await chrome.tabs.remove(pickerTabId).catch(() => {})
   }
 }
 
-async function ownedPasswordTab(target, passwordOnly) {
+async function ownedPasswordTab(target) {
   const [picker, tab] = await Promise.all([chrome.tabs.getCurrent(), chrome.tabs.get(target.tabId)])
   if (!picker || !tab || picker.windowId !== target.windowId || tab.windowId !== target.windowId ||
-      picker.incognito !== false || tab.incognito !== false || picker.id === tab.id) return null
+      picker.incognito !== false || tab.incognito !== false || picker.id === tab.id || tab.active) return null
   const address = new URL(tab.pendingUrl || tab.url)
   if (address.origin !== 'https://auth.openai.com' || address.username || address.password) return null
-  if (passwordOnly && (tab.pendingUrl || address.pathname !== '/log-in/password')) return null
+  if (tab.pendingUrl || address.pathname !== '/log-in/password') return null
   return picker
 }
 
@@ -351,15 +318,18 @@ async function startPasswordPageLogin(target) {
     controller.abort()
     showSection('login', changed)
   }
+  const activated = ({ tabId }) => {
+    if (tabId === target.tabId) moved(tabId)
+  }
   chrome.tabs.onDetached.addListener(moved)
   chrome.tabs.onRemoved.addListener(moved)
+  chrome.tabs.onActivated.addListener(activated)
   el('login-email').textContent = target.record?.email || ''
   el('cancel').hidden = false
   el('choose-again').hidden = true
-  el('show-gpt').hidden = true
   showSection('login', '正在核对原 OpenAI 密码页…')
   try {
-    const picker = await ownedPasswordTab(target, true)
+    const picker = await ownedPasswordTab(target)
     if (signal.aborted) return
     if (!picker || !target.documentId) return showSection('login', changed)
     pickerId = picker.id
@@ -377,11 +347,8 @@ async function startPasswordPageLogin(target) {
   } finally {
     chrome.tabs.onDetached.removeListener(moved)
     chrome.tabs.onRemoved.removeListener(moved)
+    chrome.tabs.onActivated.removeListener(activated)
     el('cancel').hidden = true
-    try {
-      const picker = await ownedPasswordTab(target, false)
-      if (picker?.active) await chrome.tabs.update(target.tabId, { active: true })
-    } catch { /* The user can close or move the original tab while logging in. */ }
     login = undefined
   }
 }
@@ -392,15 +359,36 @@ el('cancel').addEventListener('click', () => {
   login?.abort()
   reading?.abort()
   toolbarRequest = undefined
+  passwordPage = undefined
+  el('continue-password').hidden = true
   el('cancel').hidden = true
   showSection('login', '已停止自动填写。')
 })
+el('continue-password').addEventListener('click', event => {
+  if (!event.isTrusted || !passwordPage) return
+  const target = passwordPage
+  passwordPage = undefined
+  el('continue-password').hidden = true
+  void startPasswordPageLogin(target)
+})
 el('retry-redirect').addEventListener('click', () => retryRedirect?.())
-el('show-gpt').addEventListener('click', async () => {
-  try { await chrome.tabs.update(targetTabId, { active: true }) }
-  catch {
+el('show-gpt').addEventListener('click', async event => {
+  if (!event.isTrusted || !targetTab) return
+  const target = targetTab
+  try {
+    const tab = await chrome.tabs.get(target.id)
+    if (target !== targetTab) return
+    if (tab.windowId !== target.windowId || tab.incognito !== false) throw new Error('target moved')
+    const address = new URL(tab.pendingUrl || tab.url)
+    if (address.username || address.password ||
+        !['https://chatgpt.com', 'https://auth.openai.com', 'https://help.openai.com'].includes(address.origin)) {
+      throw new Error('target navigated')
+    }
+    await chrome.tabs.update(target.id, { active: true })
+  } catch {
+    if (target !== targetTab) return
     el('show-gpt').hidden = true
-    el('status').textContent = '登录标签页已关闭。'
+    el('status').textContent = '登录标签页已关闭、移动到其他窗口或离开 OpenAI 页面。'
   }
 })
 window.addEventListener('pagehide', () => { newRead(); login?.abort() })
@@ -414,7 +402,16 @@ async function handleToolbarClick(expectedTabId) {
     if (clicked?.passwordPage) {
       toolbarRequest = undefined
       const target = clicked.passwordPage
-      return await startPasswordPageLogin(revision === recordRevision ? target : { tabId: target.tabId, windowId: target.windowId })
+      passwordPage = revision === recordRevision ? target : undefined
+      targetTab = { id: target.tabId, windowId: target.windowId }
+      el('continue-password').hidden = !passwordPage?.documentId || !passwordPage.record
+      el('show-gpt').textContent = '查看原 OpenAI 密码页'
+      el('show-gpt').hidden = false
+      el('cancel').hidden = true
+      el('choose-again').hidden = false
+      el('login-email').textContent = target.record?.email || ''
+      showSection('login', '请确认是否在原 OpenAI 密码页继续登录。')
+      return
     }
     if (clicked || expectedTabId === undefined) await connect(!!clicked)
   } catch {
@@ -431,6 +428,8 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (isRequestPage() || area !== 'session' || !Object.hasOwn(changes, localKey)) return
   recordRevision++
   toolbarRequest = undefined
+  passwordPage = undefined
+  el('continue-password').hidden = true
   if (login) {
     login.abort()
     showSection('login', '实例凭据已变更，请重新点击「登录 GPT」。')
