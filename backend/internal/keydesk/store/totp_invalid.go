@@ -23,6 +23,17 @@ func (s *Store) SetTotpInvalid(ctx context.Context, id int64, invalid bool) erro
 	return err
 }
 
+// LoadTotpInvalid attaches the local flag for the seed in this detail response.
+func (s *Store) LoadTotpInvalid(ctx context.Context, rec *Record) error {
+	if !s.totpInvalid || rec.TOTPSecret == nil {
+		return nil
+	}
+	return s.db.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM ant_totp_invalid t JOIN record r ON r.id = t.record_id
+		WHERE t.record_id = ? AND r.totp_secret = ?
+	)`, rec.ID, *rec.TOTPSecret).Scan(&rec.TotpInvalid)
+}
+
 func (s *Store) applyTotpInvalid(ctx context.Context, recs []Record) error {
 	if !s.totpInvalid || len(recs) == 0 {
 		return nil

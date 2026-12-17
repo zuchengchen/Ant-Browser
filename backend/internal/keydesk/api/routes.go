@@ -363,6 +363,9 @@ func (s *Server) writeRecord(w http.ResponseWriter, r *http.Request, status int,
 }
 
 func (s *Server) loadRecordDetails(ctx context.Context, rec *store.Record) error {
+	if err := s.Store.LoadTotpInvalid(ctx, rec); err != nil {
+		return err
+	}
 	if err := s.Store.LoadAPITest(ctx, rec); err != nil {
 		return err
 	}

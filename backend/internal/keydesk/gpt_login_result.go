@@ -127,7 +127,16 @@ func (g *GPTLoginGrant) Finish(ctx context.Context, current keypouch.LocalGPTCre
 		return false, store.ErrConflict
 	}
 	g.attempt = [32]byte{}
-	if !strings.EqualFold(email, current.Email) || result != "success" && result != "rejected" && result != "totp_rejected" {
+	if !strings.EqualFold(email, current.Email) {
+		return false, store.ErrConflict
+	}
+	switch result {
+	case "success", "rejected":
+	case "totp_verified", "totp_rejected":
+		if strings.TrimSpace(current.TOTPSecret) == "" {
+			return false, store.ErrConflict
+		}
+	default:
 		return false, store.ErrConflict
 	}
 	r, revision, err := g.record(ctx, current)
@@ -149,17 +158,25 @@ func (g *GPTLoginGrant) Finish(ctx context.Context, current keypouch.LocalGPTCre
 		c.signal()
 		return v.loginResultSync, nil
 	}
-	if err = v.st.SetTotpInvalid(ctx, r.ID, false); err != nil {
-		return false, err
+	clearTotp := result == "totp_verified" && r.TotpInvalid
+	if result == "totp_verified" {
+		result = "success"
 	}
-	if r.LoginStatus != result {
+	statusChanged := r.LoginStatus != result
+	if statusChanged {
 		if err = v.beginLocalWrite(false); err != nil {
 			return false, err
 		}
 		defer v.db.Exec(resetContext)
-		if err = v.st.UpdateDesktopLoginResult(ctx, v.user.ID, r.ID, r.Version, r.LoginStatus, result); err != nil {
+		if err = v.st.UpdateDesktopLoginResult(ctx, v.user.ID, r.ID, r.Version, r.LoginStatus, result, clearTotp); err != nil {
 			return false, err
 		}
+	} else if clearTotp {
+		if err = v.st.SetTotpInvalid(ctx, r.ID, false); err != nil {
+			return false, err
+		}
+	}
+	if statusChanged || clearTotp {
 		c.change("record", "login_result", r.ID)
 		c.report()
 	}

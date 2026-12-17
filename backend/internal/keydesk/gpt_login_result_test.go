@@ -61,29 +61,52 @@ func TestGPTLoginMarksTotpInvalid(t *testing.T) {
 	if err != nil || grant == nil {
 		t.Fatal("missing grant", err)
 	}
-	token, err := grant.Begin(c.ctx, cred)
-	if err != nil || token == "" {
-		t.Fatal("missing attempt", err)
+	for _, step := range []struct {
+		verdict, status string
+		invalid         bool
+		results         string
+	}{
+		{"totp_rejected", "unverified", true, "0"},
+		{"rejected", "rejected", true, "1"},
+		{"success", "success", true, "2"},
+		{"totp_verified", "success", false, "2"},
+		{"totp_rejected", "success", true, "2"},
+		{"rejected", "rejected", true, "3"},
+		{"totp_verified", "success", false, "4"},
+	} {
+		token, err := grant.Begin(c.ctx, cred)
+		if err != nil || token == "" {
+			t.Fatal("missing attempt", err)
+		}
+		if _, err := grant.Finish(c.ctx, cred, token, cred.Email, step.verdict); err != nil {
+			t.Fatalf("%s: %v", step.verdict, err)
+		}
+		rec, err := c.v.st.GetRecord(c.ctx, cred.RecordID, false)
+		if err != nil || rec.TotpInvalid != step.invalid || rec.LoginStatus != step.status {
+			t.Fatalf("%s: invalid=%v status=%q error=%v; want invalid=%v status=%q", step.verdict, rec.TotpInvalid, rec.LoginStatus, err, step.invalid, step.status)
+		}
+		f.check("(SELECT count(*) FROM desk_pending JOIN desk_login_results USING(op))=" + step.results)
 	}
-	if _, err := grant.Finish(c.ctx, cred, token, cred.Email, "totp_rejected"); err != nil {
+}
+
+func TestGPTLoginVerifiedTotpRollsBackIfStatusWriteFails(t *testing.T) {
+	c, f, cred := loginFixture(t)
+	if err := c.v.st.SetTotpInvalid(c.ctx, cred.RecordID, true); err != nil {
 		t.Fatal(err)
 	}
-	rec, err := c.v.st.GetRecord(c.ctx, cred.RecordID, true)
-	if err != nil || !rec.TotpInvalid {
-		t.Fatalf("totp invalid = %v err=%v", rec.TotpInvalid, err)
+	f.exec("CREATE TRIGGER reject_result BEFORE INSERT ON history BEGIN SELECT RAISE(ABORT,'fixture'); END")
+	grant, err := c.GPTLoginGrant(c.ctx, "linked", cred)
+	if err != nil || grant == nil {
+		t.Fatal("missing grant", err)
 	}
-	token, err = grant.Begin(c.ctx, cred)
+	token, err := grant.Begin(c.ctx, cred)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := grant.Finish(c.ctx, cred, token, cred.Email, "success"); err != nil {
-		t.Fatal(err)
+	if _, err := grant.Finish(c.ctx, cred, token, cred.Email, "totp_verified"); err == nil {
+		t.Fatal("accepted a result without saving status")
 	}
-	rec, err = c.v.st.GetRecord(c.ctx, cred.RecordID, true)
-	if err != nil || rec.TotpInvalid {
-		t.Fatalf("totp invalid survived success err=%v flag=%v", err, rec.TotpInvalid)
-	}
-	f.check(`EXISTS(SELECT 1 FROM record WHERE id=1 AND login_status='success')`)
+	f.check("EXISTS(SELECT 1 FROM ant_totp_invalid WHERE record_id=1) AND NOT EXISTS(SELECT 1 FROM desk_login_results)")
 }
 
 func TestGPTLoginResultRejectsStaleAttempt(t *testing.T) {

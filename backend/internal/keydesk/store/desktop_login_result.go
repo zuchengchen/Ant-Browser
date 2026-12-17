@@ -6,7 +6,7 @@ import "context"
 // The desktop records the sync constraint in the same transaction as the edit.
 // The constraint must survive a restart or an older server could merge a result
 // into a newer credential version.
-func (s *Store) UpdateDesktopLoginResult(ctx context.Context, userID, id, version int64, before, result string) error {
+func (s *Store) UpdateDesktopLoginResult(ctx context.Context, userID, id, version int64, before, result string, clearTotp bool) error {
 	if result != "success" && result != "rejected" {
 		return ErrInvalid
 	}
@@ -36,6 +36,11 @@ func (s *Store) UpdateDesktopLoginResult(ctx context.Context, userID, id, versio
 	}
 	if err := addHistory(ctx, tx, &id, userID, "update", loginStatusHistory(nil, before, result)); err != nil {
 		return err
+	}
+	if clearTotp && s.totpInvalid {
+		if _, err := tx.ExecContext(ctx, "DELETE FROM ant_totp_invalid WHERE record_id=?", id); err != nil {
+			return err
+		}
 	}
 	r, err := s.getRaw(ctx, tx, id)
 	if err != nil {

@@ -32,7 +32,7 @@ export async function desktopLoginAttempt(binding, email, signal) {
 }
 
 export async function sendDesktopLoginResult(binding, attempt, email, result, signal) {
-  if (!receiptToken(attempt) || !['success', 'rejected', 'totp_rejected'].includes(result)) return null
+  if (!receiptToken(attempt) || !['success', 'rejected', 'totp_rejected', 'totp_verified'].includes(result)) return null
   const reply = await desktopReceipt(binding, email, signal, { attempt, result })
   return reply?.localSaved === true ? reply : null
 }

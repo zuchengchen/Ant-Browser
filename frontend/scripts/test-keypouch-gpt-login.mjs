@@ -147,7 +147,7 @@ function browser(t, spec) {
       calls.push({ stage: payload.stage, value: payload.value, hasEmail: Object.hasOwn(payload, 'email'), url: current.url, foreground })
       const answer = await vm.runInContext('(' + func.toString() + ')(payload)', Object.assign(current.world, { payload }))
       current.onInject?.(answer, payload)
-      if (current.loseSubmit && answer === 'submitted') throw Error('Navigation destroyed the document')
+      if (current.loseSubmit && ['submitted', 'totpSubmitted'].includes(answer)) throw Error('Navigation destroyed the document')
       return [{ frameId: 0, documentId: current.id, result: answer }]
     } },
   }
@@ -243,6 +243,15 @@ test('a device limit after only the email step does not verify credentials', asy
   assert.deepEqual(b.clicks.map(click => click.kind), ['email'])
   assert.equal(outcome.deviceLimit, true)
   assert.equal(outcome.verdict, undefined)
+})
+
+test('a device limit after sending a local authenticator code is only a login result', async t => {
+  const limit = { url: auth + '/device-limit', heading: 'Device limit reached' }
+  const b = browser(t, { kind: 'totp', url: auth + '/mfa/totp', text: email, next: limit })
+  const outcome = await b.run()
+  assert.equal(outcome.deviceLimit, true)
+  assert.equal(outcome.verdict, 'success')
+  assert.deepEqual(b.clicks.map(click => click.kind), ['totp'])
 })
 
 test('a device limit address alone cannot confirm a login', async t => {
@@ -977,7 +986,7 @@ test('an explicit redirect retry continues late navigation with the same account
     return true
   } })
   assert.equal(outcome.status, 'success')
-  assert.equal(outcome.verdict, 'success')
+  assert.equal(outcome.verdict, 'totp_verified')
   assert.deepEqual(b.clicks.map(click => click.kind), ['email', 'totp'])
   assert.equal(b.urls.filter(url => url === authorize).length, 1)
   assert.ok(!b.calls.some(call => call.url === authorize && (call.stage || call.hasEmail)))
@@ -1374,8 +1383,10 @@ test('email verification after submitting a password stays manual even if the pa
       }
     },
   } })
-  const outcome = await b.run()
+  const outcome = await b.run({ ...account, attempt: 'a'.repeat(32) })
   assert.match(outcome.message, /完成邮箱或短信验证/)
+  assert.equal(outcome.waitForIdentity, true)
+  assert.equal(outcome.verdict, undefined)
   assert.deepEqual(b.clicks.map(click => click.kind), ['password'])
 })
 
@@ -1394,9 +1405,50 @@ test('one normal email, password and authenticator submission, then verify the v
   const b = browser(t, { kind: 'email', url: auth + '/log-in-or-create-account', next: {
     kind: 'password', text: email, next: { kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: verified },
   } })
-  assert.equal((await b.run()).status, 'success')
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.verdict, 'totp_verified')
   assertLoginSubmissions(b)
   assert.equal(b.urls.at(-1), 'https://chatgpt.com/')
+})
+
+test('a verified account does not prove the stored authenticator after a supplied code or an uncertain submission', async t => {
+  const challenge = { kind: 'totp', url: auth + '/mfa/totp', text: email, next: verified }
+  const b = browser(t, challenge)
+  const suppliedCode = async () => ({ value: '016432', expires: Date.now() + 30000 })
+  assert.equal((await b.run(account, suppliedCode)).verdict, 'success')
+  assert.deepEqual(b.clicks.map(click => click.kind), ['totp'])
+
+  b.navigate({ ...challenge, onField(page) {
+    if (page.field.value.length !== 6) return
+    page.field.isConnected = false
+    b.navigate(verified)
+  } })
+  const inferred = await b.run()
+  assert.equal(inferred.status, 'success')
+  assert.equal(inferred.verdict, 'success')
+  assert.deepEqual(b.clicks.map(click => click.kind), ['totp'])
+
+  b.navigate({ ...challenge, next: { kind: 'settings', text: 'Email\nother@example.test' } })
+  const mismatch = await b.run()
+  assert.equal(mismatch.status, 'mismatch')
+  assert.equal(mismatch.verdict, undefined)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['totp', 'totp'])
+})
+
+test('an actual authenticator submit receipt survives the submit script losing its reply', async t => {
+  const b = browser(t, { kind: 'totp', url: auth + '/mfa/totp', text: email, next: verified, loseSubmit: true })
+  const page = b.page
+  const button = page.form.querySelector('button')
+  const submit = button.onClick
+  button.onClick = () => {
+    page.callbacks.submit({ target: page.form })
+    submit()
+  }
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.verdict, 'totp_verified')
+  assert.deepEqual(b.clicks.map(click => click.kind), ['totp'])
 })
 
 function helpLink(page, innerText, href, onClick) {

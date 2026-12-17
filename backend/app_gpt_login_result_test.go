@@ -65,7 +65,7 @@ func TestGPTLoginWritebackExtensionOriginAndOneUse(t *testing.T) {
 	if _, err := c.Control("pause", "{}"); err != nil {
 		t.Fatal(err)
 	}
-	created := c.Request("POST", "/api/records", `{"group_id":1,"username":"owner@example.test","password":"old-fixture","fields":{}}`)
+	created := c.Request("POST", "/api/records", `{"group_id":1,"username":"owner@example.test","password":"old-fixture","totp_secret":"JBSWY3DPEHPK3PXP","fields":{}}`)
 	var rec store.Record
 	if created.Status != 201 || json.Unmarshal([]byte(created.Body), &rec) != nil {
 		t.Fatalf("test record status %d", created.Status)
@@ -77,7 +77,7 @@ func TestGPTLoginWritebackExtensionOriginAndOneUse(t *testing.T) {
 	if err = c.Bind(rec.ID, p.UID, "target"); err != nil {
 		t.Fatal(err)
 	}
-	cached := localGPTCredential{Site: p.Site, RecordID: p.ID, Email: p.Email, Password: p.Password}
+	cached := localGPTCredential{Site: p.Site, RecordID: p.ID, Email: p.Email, Password: p.Password, TOTPSecret: p.TOTPSecret}
 	if err = app.saveLocalGPTCredential("target", cached); err != nil {
 		t.Fatal(err)
 	}
@@ -133,6 +133,26 @@ func TestGPTLoginWritebackExtensionOriginAndOneUse(t *testing.T) {
 	read := c.Request("GET", fmt.Sprintf("/api/records/%d", rec.ID), "")
 	if read.Status != 200 || json.Unmarshal([]byte(read.Body), &rec) != nil || rec.LoginStatus != "success" || rec.LoggedIn || rec.Refunded || c.Status().Pending != before+1 {
 		t.Fatal("login report not isolated to a single desktop edit")
+	}
+	for _, step := range []struct {
+		verdict string
+		invalid bool
+	}{
+		{"totp_rejected", true},
+		{"success", true},
+		{"totp_verified", false},
+	} {
+		token := post(origin, grant, "", "", 200).Attempt
+		if !post(origin, grant, token, step.verdict, 200).LocalSaved {
+			t.Fatal("missing local receipt", step.verdict)
+		}
+		// A false flag is omitted from the wire format, so parse into a fresh value.
+		var updated store.Record
+		read := c.Request("GET", fmt.Sprintf("/api/records/%d", rec.ID), "")
+		if read.Status != 200 || json.Unmarshal([]byte(read.Body), &updated) != nil ||
+			updated.TotpInvalid != step.invalid || updated.LoginStatus != "success" || c.Status().Pending != before+1 {
+			t.Fatal("unexpected local marker or sync status", step.verdict)
+		}
 	}
 	second := post(origin, grant, "", "", 200).Attempt
 	nextGrant := issue()

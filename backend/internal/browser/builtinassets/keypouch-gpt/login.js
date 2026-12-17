@@ -850,7 +850,7 @@ function loginPage(request) {
     if (stage === 'cancelCapacity') delete guard.menuClicks
   }
   button.click()
-  return 'submitted'
+  return stage === 'totp' ? 'totpSubmitted' : 'submitted'
 }
 
 function officialTab(raw) {
@@ -979,7 +979,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
   const id = crypto.randomUUID()
   const helpAttempt = help ? { id } : null
   const submitted = new Map()
-  let usedSavedCredential = false
+  let usedSavedCredential = false, submittedLocalTOTP = false
   let verifiedReauthCurrent = false, reauthEntryDocument
   const finishResult = reason => {
     // Only a signed-in collection can finish Help. Do not report a second
@@ -1001,7 +1001,8 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       outcome.message = usedSavedCredential ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : 'ChatGPT 官网沿用了现有会话，已核对绑定账号邮箱。'
     }
     if (usedSavedCredential) {
-      if (reason === 'success' || reason === 'credentialRejected') outcome.verdict = reason === 'success' ? 'success' : 'rejected'
+      if (reason === 'success') outcome.verdict = submittedLocalTOTP ? 'totp_verified' : 'success'
+      if (reason === 'credentialRejected') outcome.verdict = 'rejected'
       if (reason === 'totpRejected') outcome.verdict = 'totp_rejected'
       if (account.attempt && ['emailCode', 'challenge', 'authenticator'].includes(reason)) outcome.waitForIdentity = true
     }
@@ -1021,6 +1022,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       if (submitted.get(step) <= pendingRetry.startedAt) submitted.delete(step)
     }
     if (restarting) confirmedEmail = false
+    submittedLocalTOTP = false
     confirmedRetry = retry
     pendingRetry = undefined
   }
@@ -1042,6 +1044,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
     // A same-document navigation or retry can replace the form while an older receipt is in flight.
     if (sender.documentId === documentId && message.retry === confirmedRetry && submitted.has(message.stage)) {
       if (message.stage === 'password' || message.stage === 'totp') usedSavedCredential = true
+      if (message.stage === 'totp' && !getCurrentCode) submittedLocalTOTP = true
       if (typing?.stage === message.stage && typing.documentId === sender.documentId) typing = undefined
       if (message.stage === 'email' || message.stage === 'password') confirmedEmail = true
     }
@@ -1313,8 +1316,11 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       if (stopped()) return stoppedResult()
       if (Object.hasOwn(messages, outcome)) return finishResult(outcome)
       if (outcome === 'credentialRejected') return finishResult(outcome)
-      if (outcome === 'submitted') {
+      if (outcome === 'submitted' || outcome === 'totpSubmitted') {
         if (stage === 'password' || stage === 'totp') usedSavedCredential = true
+        // A form can disappear as soon as the digits are filled. Only an
+        // actual Continue click or the form's submit receipt proves we tried it.
+        if (outcome === 'totpSubmitted' && !getCurrentCode) submittedLocalTOTP = true
         typing = undefined
         if (stage === 'email' || stage === 'password') confirmedEmail = true
       } else {

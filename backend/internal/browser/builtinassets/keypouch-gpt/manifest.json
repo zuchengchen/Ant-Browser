@@ -2,14 +2,14 @@
   "manifest_version": 3,
   "minimum_chrome_version": "106",
   "name": "登录 GPT",
-  "version": "1.4.48",
+  "version": "1.4.49",
   "description": "使用 Ant 本机账号记录登录 ChatGPT，并检查 OpenAI 帮助中心的登录状态。",
   "icons": { "16": "icon-16.png", "32": "icon-32.png", "48": "icon-48.png" },
   "action": {
     "default_title": "登录 GPT",
     "default_icon": { "16": "icon-16.png", "32": "icon-32.png" }
   },
-  "background": { "service_worker": "toolbar-v1-4-48.js", "type": "module" },
+  "background": { "service_worker": "toolbar-v1-4-49.js", "type": "module" },
   "content_scripts": [
     {
       "matches": ["https://chatgpt.com/*", "https://auth.openai.com/*"],
