@@ -291,14 +291,14 @@ func (a *App) keyPouchOpenProfile(ctx context.Context, site string, c keyPouchOp
 	return a.keyPouchProfileWithContext(ctx, site, c, links, func() bool { return confirmKeyPouchProfile(ctx, c) })
 }
 
-func (a *App) openKeyPouchWindow(ctx context.Context, id string, focusWindow func(int) bool) string {
-	if _, err := a.BrowserInstanceStart(id); err != nil {
+func (a *App) openKeyPouchWindow(ctx context.Context, id string, focusWindow func(int) bool, workspace browserWorkspace) string {
+	if _, err := a.startBrowserInstanceWithAdmission(browserStartInput{ProfileID: id, workspace: workspace}); err != nil {
 		return "open_failed"
 	}
-	return a.focusKeyPouchWindow(ctx, id, focusWindow)
+	return a.focusKeyPouchWindowInWorkspace(ctx, id, focusWindow, workspace)
 }
 
-func (a *App) focusKeyPouchWindow(ctx context.Context, id string, focusWindow func(int) bool) string {
+func (a *App) focusKeyPouchWindowInWorkspace(ctx context.Context, id string, focusWindow func(int) bool, workspace browserWorkspace) string {
 	// The native launcher can return while Chromium is still creating a window.
 	// Do not acknowledge the open until the window can be brought forward.
 	focus, cancel := context.WithTimeout(ctx, 10*time.Second)
@@ -333,8 +333,19 @@ func (a *App) focusKeyPouchWindow(ctx context.Context, id string, focusWindow fu
 			if detachedPID > 0 && detachedPID != pid && focusWindow(detachedPID) {
 				return ""
 			}
-		} else if (pid > 0 && focusKeyPouchBrowserWindow(pid)) || (port > 0 && keyPouchFocusTab(focus, port) == nil) {
-			return ""
+		} else {
+			// Place the window before activating it. A delayed launch should
+			// leave the user's focus alone if they switched workspace meanwhile.
+			placed := true
+			if workspace.active() {
+				placed = workspace.placeWindows(profileWindowMarkerTarget{pid: pid, debugPort: port, userDataDir: dir})
+				if placed && !workspace.isFocused() {
+					return ""
+				}
+			}
+			if placed && ((pid > 0 && focusKeyPouchBrowserWindow(pid)) || (port > 0 && keyPouchFocusTab(focus, port) == nil)) {
+				return ""
+			}
 		}
 		// A background Chromium can be live with zero windows. The explicit
 		// web action should open one, including on first launch while Chromium

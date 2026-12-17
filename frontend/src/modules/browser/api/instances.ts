@@ -1,7 +1,19 @@
 import type { BrowserProfile, BrowserTab } from '../types'
-import { getBindings, getMockProfiles, nowISOString, setMockProfiles } from './runtime'
+import { getBindings, getGoApp, getMockProfiles, nowISOString, setMockProfiles } from './runtime'
 
-export async function startBrowserInstance(profileId: string): Promise<BrowserProfile | null> {
+export async function getFocusedBrowserWorkspace(): Promise<string> {
+  try {
+    return (await getGoApp()?.BrowserFocusedWorkspace?.()) || ''
+  } catch {
+    return ''
+  }
+}
+
+export async function startBrowserInstance(profileId: string, workspace = ''): Promise<BrowserProfile | null> {
+  const app = getGoApp()
+  if (workspace && typeof app?.BrowserInstanceStartAtWorkspace === 'function') {
+    return (await app.BrowserInstanceStartAtWorkspace(profileId, workspace, false)) || null
+  }
   const bindings: any = await getBindings()
   if (bindings?.BrowserInstanceStart) {
     return (await bindings.BrowserInstanceStart(profileId)) || null
@@ -69,7 +81,11 @@ export async function stopBrowserInstance(profileId: string): Promise<BrowserPro
   return nextProfiles.find((item) => item.profileId === profileId) || null
 }
 
-export async function restartBrowserInstance(profileId: string): Promise<BrowserProfile | null> {
+export async function restartBrowserInstance(profileId: string, workspace = ''): Promise<BrowserProfile | null> {
+  const app = getGoApp()
+  if (workspace && typeof app?.BrowserInstanceStartAtWorkspace === 'function') {
+    return (await app.BrowserInstanceStartAtWorkspace(profileId, workspace, true)) || null
+  }
   const bindings: any = await getBindings()
   if (bindings?.BrowserInstanceRestart) {
     return (await bindings.BrowserInstanceRestart(profileId)) || null

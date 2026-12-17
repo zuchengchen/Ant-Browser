@@ -150,6 +150,7 @@ func confirmKeyPouchProfile(ctx context.Context, c keyPouchOpenClaim) bool {
 }
 
 func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket string, focusWindow func(int) bool) error {
+	workspace := captureBrowserWorkspace()
 	d, err := a.keyPouchDevice(site, false)
 	if err != nil {
 		return errors.New("请先在 KeyPouch 网页选择「配对这台电脑」")
@@ -180,7 +181,7 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if claim.CredentialSync {
 		synced = a.syncKeyPouchCredential(ctx, d, path, site, claim, id) == nil
 	}
-	if reason = a.openKeyPouchWindow(ctx, id, focusWindow); reason != "" {
+	if reason = a.openKeyPouchWindow(ctx, id, focusWindow, workspace); reason != "" {
 		return d.Post(ctx, path+"fail", map[string]string{"reason": reason}, nil)
 	}
 	if outlookSync != nil && *outlookSync {

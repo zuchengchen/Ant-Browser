@@ -9,6 +9,7 @@ import {
   fetchBrowserProfiles,
   fetchGroups,
   fetchBrowserTabs,
+  getFocusedBrowserWorkspace,
   openBrowserUrl,
   regenerateBrowserProfileCode,
   restartBrowserInstance,
@@ -140,8 +141,9 @@ export function BrowserDetailPage() {
   const handleStart = async () => {
     setPendingAction('starting')
     try {
+      const workspace = await getFocusedBrowserWorkspace()
       await warmupProfileProxyBeforeStart(profile)
-      const startedProfile = await startBrowserInstance(profile.profileId)
+      const startedProfile = await startBrowserInstance(profile.profileId, workspace)
       if (startedProfile) {
         setProfile(startedProfile)
       }
@@ -179,8 +181,9 @@ export function BrowserDetailPage() {
   const handleRestart = async () => {
     setPendingAction('restarting')
     try {
+      const workspace = await getFocusedBrowserWorkspace()
       await warmupProfileProxyBeforeStart(profile)
-      const restartedProfile = await restartBrowserInstance(profile.profileId)
+      const restartedProfile = await restartBrowserInstance(profile.profileId, workspace)
       if (restartedProfile) {
         setProfile(restartedProfile)
       }

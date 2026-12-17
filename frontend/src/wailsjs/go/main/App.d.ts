@@ -191,6 +191,8 @@ export function BrowserExtensionSetDefaultInstall(arg1:string,arg2:boolean):Prom
 
 export function BrowserExtensionSetEnabled(arg1:string,arg2:boolean):Promise<browser.Extension>;
 
+export function BrowserFocusedWorkspace():Promise<string>;
+
 export function BrowserGetAllTags():Promise<Array<string>>;
 
 export function BrowserGetCookies(arg1:string):Promise<Array<backend.CookieInfo>>;
@@ -206,6 +208,8 @@ export function BrowserInstanceOpenUrl(arg1:string,arg2:string):Promise<boolean>
 export function BrowserInstanceRestart(arg1:string):Promise<browser.Profile>;
 
 export function BrowserInstanceStart(arg1:string):Promise<browser.Profile>;
+
+export function BrowserInstanceStartAtWorkspace(arg1:string,arg2:string,arg3:boolean):Promise<browser.Profile>;
 
 export function BrowserInstanceStartByCode(arg1:string):Promise<browser.Profile>;
 

@@ -173,7 +173,7 @@ func TestKeyPouchOpenCreatesOneWindowForBackgroundChromium(t *testing.T) {
 		profile.Pid = 1
 	}
 	for i := 0; i < 2; i++ {
-		if reason := app.openKeyPouchWindow(context.Background(), profile.ProfileId, func(int) bool { return windows.Load() > 0 }); reason != "" {
+		if reason := app.openKeyPouchWindow(context.Background(), profile.ProfileId, func(int) bool { return windows.Load() > 0 }, browserWorkspace{}); reason != "" {
 			t.Fatal(reason)
 		}
 	}
@@ -267,7 +267,7 @@ func TestKeyPouchOpenUsesRemainingGroupAfterDeletingPrimary(t *testing.T) {
 	reason = app.openKeyPouchWindow(context.Background(), id, func(int) bool {
 		activated.Store(true)
 		return true
-	})
+	}, browserWorkspace{})
 	if reason != "" || id != profile.ProfileId || !activated.Load() {
 		t.Fatalf("open via remaining group: id=%q reason=%q activated=%t", id, reason, activated.Load())
 	}

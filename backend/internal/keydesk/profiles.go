@@ -57,7 +57,7 @@ type openBatch struct {
 	cancel context.CancelFunc
 }
 
-func (c *Client) BeginOpenBatch() (string, error) {
+func (c *Client) BeginOpenBatch(withValues func(context.Context) context.Context) (string, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.v == nil || c.status.Initializing || c.status.State == "recovery" {
@@ -68,6 +68,9 @@ func (c *Client) BeginOpenBatch() (string, error) {
 	}
 	id := newID()
 	ctx, cancel := context.WithCancel(c.ctx)
+	if withValues != nil {
+		ctx = withValues(ctx)
+	}
 	c.openBatches[id] = openBatch{ctx, cancel}
 	return id, nil
 }

@@ -122,7 +122,7 @@ func (a *App) handleVirtualGroupProxyFailure(profileID string, proxyID string, t
 		logger.F("trigger", trigger),
 	)
 
-	if _, err := a.BrowserInstanceRestart(profileID); err != nil {
+	if _, err := a.restartBrowserInstance(profileID, browserWorkspace{}); err != nil {
 		log.Error("虚拟分组故障切换重启实例失败",
 			logger.F("profile_id", profileID),
 			logger.F("group_id", group.GroupId),

@@ -2,6 +2,7 @@
 import { toast } from '../../../../shared/components'
 import {
   deleteBrowserProfile,
+  getFocusedBrowserWorkspace,
   restartBrowserInstance,
   startBrowserInstance,
   startBrowserInstanceDirect,
@@ -49,6 +50,7 @@ export function useBrowserProfileActions({
     const profile = profiles.find(p => p.profileId === profileId)
     updatePendingIds(setStartingIds, profileId, true)
     try {
+      const workspace = await getFocusedBrowserWorkspace()
       if (profile) {
         const result = await validateProxyConfig(profile.proxyConfig || '', profile.proxyId || '')
         if (!result.supported) {
@@ -61,7 +63,7 @@ export function useBrowserProfileActions({
       }
 
       await warmupProfileProxyBeforeStart(profile)
-      const startedProfile = await startBrowserInstance(profileId)
+      const startedProfile = await startBrowserInstance(profileId, workspace)
       mergeProfileState(startedProfile)
       updatePendingIds(setStartingIds, profileId, false)
       if (startedProfile?.runtimeWarning) {
@@ -124,8 +126,9 @@ export function useBrowserProfileActions({
     const profile = profiles.find(p => p.profileId === profileId)
     updatePendingIds(setStoppingIds, profileId, true)
     try {
+      const workspace = await getFocusedBrowserWorkspace()
       await warmupProfileProxyBeforeStart(profile)
-      const restartedProfile = await restartBrowserInstance(profileId)
+      const restartedProfile = await restartBrowserInstance(profileId, workspace)
       mergeProfileState(restartedProfile)
       updatePendingIds(setStoppingIds, profileId, false)
       if (restartedProfile?.runtimeWarning || (restartedProfile?.running && !restartedProfile.debugReady)) {

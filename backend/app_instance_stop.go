@@ -72,8 +72,12 @@ func (a *App) BrowserInstanceStop(profileId string) (*BrowserProfile, error) {
 }
 
 func (a *App) BrowserInstanceRestart(profileId string) (*BrowserProfile, error) {
+	return a.restartBrowserInstance(profileId, captureBrowserWorkspace())
+}
+
+func (a *App) restartBrowserInstance(profileId string, workspace browserWorkspace) (*BrowserProfile, error) {
 	if _, err := a.BrowserInstanceStop(profileId); err != nil {
 		return nil, err
 	}
-	return a.BrowserInstanceStart(profileId)
+	return a.startBrowserInstanceWithAdmission(browserStartInput{ProfileID: profileId, workspace: workspace})
 }

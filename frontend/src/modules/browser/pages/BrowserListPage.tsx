@@ -25,6 +25,7 @@ import {
   deleteBrowserProfile,
   exportBrowserProfilePackage,
   fetchBrowserProfileTrash,
+  getFocusedBrowserWorkspace,
   importBrowserProfilePackageWithOptions,
   prepareBrowserProfilePackageImport,
   permanentlyDeleteBrowserProfile,
@@ -211,6 +212,7 @@ export function BrowserListPage() {
     const ids = Array.from(selectedIds)
     if (ids.length === 0) return
     setBatchLoading(true)
+    const workspace = await getFocusedBrowserWorkspace()
     let success = 0, pending = 0, failed = 0, skipped = 0
     const pendingMessages: string[] = []
     const failureMessages: string[] = []
@@ -223,7 +225,7 @@ export function BrowserListPage() {
       updatePendingIds(setStartingIds, id, true)
       try {
         await warmupProfileProxyBeforeStart(profile)
-        const startedProfile = await startBrowserInstance(id)
+        const startedProfile = await startBrowserInstance(id, workspace)
         mergeProfileState(startedProfile)
         if (!startedProfile?.running) {
           failed++

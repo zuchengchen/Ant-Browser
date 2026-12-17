@@ -80,6 +80,7 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 	if err != nil {
 		return memoryLimitFailure(err)
 	}
+	input.workspace.trackStartupWindows(cmd.Process.Pid, monitor.Done())
 	defer func() {
 		if memoryLimitCleanup != nil {
 			memoryLimitCleanup()

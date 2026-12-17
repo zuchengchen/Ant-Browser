@@ -250,6 +250,54 @@ func profileWindowMarkerSupported() bool {
 	return strings.TrimSpace(os.Getenv("DISPLAY")) != ""
 }
 
+func profileWindowMarkerLinuxI3Socket(display *C.ant_marker_x11) string {
+	// Use the socket advertised by this X server so isolated displays never
+	// inherit a connection to the user's desktop through I3SOCK.
+	socket := C.ant_marker_i3socket(display)
+	if socket == nil {
+		return ""
+	}
+	defer C.free(unsafe.Pointer(socket))
+	return C.GoString(socket)
+}
+
+func browserWorkspaceLinuxSocket() string {
+	if !profileWindowMarkerSupported() {
+		return ""
+	}
+	display := C.ant_marker_open()
+	if display == nil {
+		return ""
+	}
+	defer C.ant_marker_close(display)
+	return profileWindowMarkerLinuxI3Socket(display)
+}
+
+func browserWorkspaceLinuxWindows(socket string, processIDs map[uint32]struct{}) []uint32 {
+	display := C.ant_marker_open()
+	if display == nil {
+		return nil
+	}
+	defer C.ant_marker_close(display)
+	if profileWindowMarkerLinuxI3Socket(display) != socket {
+		return nil
+	}
+	var count C.int
+	list := C.ant_marker_windows(display, &count)
+	if list == nil {
+		return nil
+	}
+	defer C.free(unsafe.Pointer(list))
+	var windows []uint32
+	for _, window := range unsafe.Slice(list, int(count)) {
+		pid := uint32(C.ant_marker_pid(display, window))
+		if _, matches := processIDs[pid]; matches && C.ant_marker_normal(display, window) != 0 {
+			windows = append(windows, uint32(window))
+		}
+	}
+	return windows
+}
+
 func focusKeyPouchBrowserWindow(pid int) bool {
 	display := C.ant_marker_open()
 	if display == nil {
@@ -295,13 +343,7 @@ func runProfileWindowMarker(app *App, marker *profileWindowMarker) {
 	}
 	defer C.ant_marker_close(display)
 
-	// Obtain i3's socket from this X server, never the inherited I3SOCK. This
-	// prevents an isolated/test display from modifying the user's real desktop.
-	i3Socket := ""
-	if socket := C.ant_marker_i3socket(display); socket != nil {
-		i3Socket = C.GoString(socket)
-		C.free(unsafe.Pointer(socket))
-	}
+	i3Socket := profileWindowMarkerLinuxI3Socket(display)
 	windows := make(map[C.xcb_window_t]profileWindowMarkerLinuxWindow)
 	processIDs := make(map[uint32]struct{})
 	nextProcessScan := time.Time{}
@@ -452,7 +494,10 @@ func profileWindowMarkerI3Request(socket string, messageType uint32, payload str
 }
 
 type profileWindowMarkerI3Node struct {
+	ID            uint64                      `json:"id"`
 	Window        uint32                      `json:"window"`
+	Type          string                      `json:"type"`
+	Name          string                      `json:"name"`
 	Border        string                      `json:"border"`
 	Width         int                         `json:"current_border_width"`
 	Nodes         []profileWindowMarkerI3Node `json:"nodes"`

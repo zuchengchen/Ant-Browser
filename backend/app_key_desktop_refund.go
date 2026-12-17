@@ -83,6 +83,7 @@ func (a *App) openDesktopRefund(ctx context.Context, store desktopProfileStore, 
 	if id <= 0 || a.browserMgr == nil || ctx.Err() != nil {
 		return errDesktopProfileChanged
 	}
+	workspace := captureBrowserWorkspace()
 	a.browserMgr.InitData()
 	req, err := a.readDesktopRefund(store, id)
 	if err != nil {
@@ -107,12 +108,13 @@ func (a *App) openDesktopRefund(ctx context.Context, store desktopProfileStore, 
 	_, err = a.startBrowserInstanceWithInput(browserStartInput{
 		ProfileID:   req.profileID,
 		desktopOpen: &desktopOpenTarget{batch: ctx, name: req.name, directory: req.directory},
+		workspace:   workspace,
 	})
 	if err != nil {
 		release()
 		return err
 	}
-	if reason := a.focusKeyPouchWindow(ctx, req.profileID, focus); reason != "" {
+	if reason := a.focusKeyPouchWindowInWorkspace(ctx, req.profileID, focus, workspace); reason != "" {
 		return desktopProfileFailure(reason)
 	}
 	a.notifyKeyPouchRuntime()

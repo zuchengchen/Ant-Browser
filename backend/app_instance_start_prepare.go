@@ -23,6 +23,7 @@ type browserStartInput struct {
 	TemporaryProxyID      string
 	TemporaryProxyConfig  string
 	RejectExistingRuntime bool
+	workspace             browserWorkspace
 	// Desktop opens wait for the window outside the manager lock. A
 	// cancelled batch may drop a queued start until the process is spawned.
 	desktopOpen *desktopOpenTarget

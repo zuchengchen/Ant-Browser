@@ -17,7 +17,7 @@ func requireDesktopProfileDenied(t *testing.T, c *Client, uid string) {
 	if s, err := c.Control("localLoginStatus", `{"id":"1"}`); err == nil || s != "" {
 		t.Fatal("unavailable vault disclosed local login status")
 	}
-	if batch, err := c.BeginOpenBatch(); batch != "" || !errors.Is(err, errSession) {
+	if batch, err := c.BeginOpenBatch(nil); batch != "" || !errors.Is(err, errSession) {
 		t.Fatal("unavailable vault accepted a batch")
 	}
 	if p, err := c.Profile(1); !errors.Is(err, errSession) || p != (Profile{}) {
@@ -309,15 +309,23 @@ func TestDesktopProfileLoginLockAndSiteIsolation(t *testing.T) {
 	if links, err := a.Links(); err != nil || len(links) != 0 {
 		t.Fatal("second user inherited first user's binding", err)
 	}
-	firstBatch, err := a.BeginOpenBatch()
+	type batchContextKey struct{}
+	firstBatch, err := a.BeginOpenBatch(func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, batchContextKey{}, "first")
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	secondBatch, err := a.BeginOpenBatch()
+	secondBatch, err := a.BeginOpenBatch(func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, batchContextKey{}, "second")
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	firstCtx, secondCtx := a.OpenBatchContext(firstBatch), a.OpenBatchContext(secondBatch)
+	if firstCtx.Value(batchContextKey{}) != "first" || secondCtx.Value(batchContextKey{}) != "second" {
+		t.Fatal("concurrent batches did not retain their own launch context")
+	}
 	a.CancelOpenBatch(firstBatch)
 	a.CancelOpenBatch(firstBatch)
 	if firstCtx.Err() == nil || a.OpenBatchContext(firstBatch) != nil || secondCtx.Err() != nil {

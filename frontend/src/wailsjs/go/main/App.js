@@ -362,6 +362,10 @@ export function BrowserExtensionSetEnabled(arg1, arg2) {
   return window['go']['main']['App']['BrowserExtensionSetEnabled'](arg1, arg2);
 }
 
+export function BrowserFocusedWorkspace() {
+  return window['go']['main']['App']['BrowserFocusedWorkspace']();
+}
+
 export function BrowserGetAllTags() {
   return window['go']['main']['App']['BrowserGetAllTags']();
 }
@@ -392,6 +396,10 @@ export function BrowserInstanceRestart(arg1) {
 
 export function BrowserInstanceStart(arg1) {
   return window['go']['main']['App']['BrowserInstanceStart'](arg1);
+}
+
+export function BrowserInstanceStartAtWorkspace(arg1, arg2, arg3) {
+  return window['go']['main']['App']['BrowserInstanceStartAtWorkspace'](arg1, arg2, arg3);
 }
 
 export function BrowserInstanceStartByCode(arg1) {

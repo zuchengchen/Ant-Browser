@@ -53,8 +53,13 @@ func (a *App) KeyDesktopOpen(id int64) error {
 	return a.applyDesktopProfile(a, id, desktopOpen, a.confirmDesktopProfile)
 }
 
+type desktopBatchWorkspaceKey struct{}
+
 func (a *App) KeyDesktopBeginBatch() (string, error) {
-	return a.keyDesktop().BeginOpenBatch()
+	workspace := captureBrowserWorkspace()
+	return a.keyDesktop().BeginOpenBatch(func(ctx context.Context) context.Context {
+		return context.WithValue(ctx, desktopBatchWorkspaceKey{}, workspace)
+	})
 }
 
 func (a *App) KeyDesktopOpenBatch(id int64, batch string) error {
@@ -102,6 +107,14 @@ type desktopOpenTarget struct {
 }
 
 func (a *App) applyDesktopProfileContext(batch context.Context, store desktopProfileStore, id int64, action desktopProfileAction, confirm func(context.Context, keyPouchOpenClaim) bool) error {
+	var workspace browserWorkspace
+	if action == desktopOpen {
+		var fromBatch bool
+		workspace, fromBatch = batch.Value(desktopBatchWorkspaceKey{}).(browserWorkspace)
+		if !fromBatch {
+			workspace = captureBrowserWorkspace()
+		}
+	}
 	var launch desktopLaunch
 	if err := a.prepareDesktopProfile(batch, store, id, action, confirm, &launch); err != nil || action != desktopOpen {
 		return err
@@ -109,19 +122,19 @@ func (a *App) applyDesktopProfileContext(batch context.Context, store desktopPro
 	// A full running-instance limit must not block another account's
 	// preparation, focusing a running window, stopping or changing sites.
 	release, _ := a.acquireInstanceLaunchSlotContext(batch, launch.profileID)
-	if err := a.startDesktopProfile(batch, store, launch); err != nil {
+	if err := a.startDesktopProfile(batch, store, launch, workspace); err != nil {
 		release()
 		return err
 	}
 	// The process owns its slot until it stops, even if focus fails.
-	if reason := a.focusKeyPouchWindow(launch.ctx, launch.profileID, keypouch.DesktopFocus); reason != "" {
+	if reason := a.focusKeyPouchWindowInWorkspace(launch.ctx, launch.profileID, keypouch.DesktopFocus, workspace); reason != "" {
 		return desktopProfileFailure(reason)
 	}
 	a.notifyKeyPouchRuntime()
 	return nil
 }
 
-func (a *App) startDesktopProfile(batch context.Context, store desktopProfileStore, launch desktopLaunch) error {
+func (a *App) startDesktopProfile(batch context.Context, store desktopProfileStore, launch desktopLaunch, workspace browserWorkspace) error {
 	a.keyPouchActionMu.Lock()
 	defer a.keyPouchActionMu.Unlock()
 	if batch.Err() != nil {
@@ -146,6 +159,7 @@ func (a *App) startDesktopProfile(batch context.Context, store desktopProfileSto
 	_, err = a.startBrowserInstanceWithInput(browserStartInput{
 		ProfileID:   launch.profileID,
 		desktopOpen: &desktopOpenTarget{batch: batch, name: rec.Email, directory: launch.directory},
+		workspace:   workspace,
 	})
 	if err != nil {
 		if errors.Is(err, errDesktopProfileChanged) {
