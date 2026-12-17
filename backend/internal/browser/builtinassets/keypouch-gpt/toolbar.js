@@ -28,6 +28,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   const permit = clicks.get(sender.tab.id)
   clicks.delete(sender.tab.id)
   if (!permit || permit.deadline < Date.now() || permit.windowId !== sender.tab.windowId) return reply(false)
+  permit.claimed = true
   if (permit.rebind) return reply({ rebind: true })
   if (permit.helpPage) return reply({ helpPage: permit.helpPage })
   const target = permit.passwordPage
@@ -100,9 +101,10 @@ async function showPicker(tab, { rebind = false } = {}) {
         clicks.set(tabId, permit)
         // An already open picker consumes the click immediately. A picker
         // still starting up will request it in its initial page load.
-        await chrome.runtime.sendMessage({ type: 'toolbar-click', tabId }).catch(() => {})
+        await chrome.runtime.sendMessage({ type: 'toolbar-click', tabId })
         return true
       } catch {
+        if (permit.claimed) return true
         clicks.delete(tabId)
         // The picker can close between enumeration and activation.
       }

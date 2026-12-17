@@ -22,8 +22,8 @@ test('the picker shows the packaged plugin version without website pairing contr
   const js = await readFile(new URL('accounts.js', assets), 'utf8')
   const css = await readFile(new URL('accounts.css', assets), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-  assert.equal(manifest.version, '1.4.49')
-  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-49.js')
+  assert.equal(manifest.version, '1.4.50')
+  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-50.js')
   assert.deepEqual(manifest.optional_host_permissions ?? [], [])
   assert.doesNotMatch(html, /id="(?:web-session|grant)"/)
   assert.match(html, /id="version"/)
@@ -164,6 +164,43 @@ test('extension messages cannot start a desktop login', async t => {
   const responses = await runtime.onMessage.emit({ type: 'keypouch-start-login', ticket: 'a'.repeat(32) }, sender,
     () => assert.fail('unexpected handoff'))
   assert.equal(responses.includes(true), false)
+})
+
+test('a failed notification to the existing picker only opens a replacement for an unused click', async t => {
+  for (const claimed of [false, true]) {
+    await t.test(claimed ? 'picker already claimed the click' : 'picker closed before delivery', async t => {
+      const created = [], updated = []
+      const existingID = 22, replacementID = 23
+      const take = async id => {
+        let permit
+        const sender = { id: runtime.id, frameId: 0, url: pickerURL, tab: { id, windowId: 2 } }
+        await runtime.onMessage.emit({ type: 'take-toolbar-click' }, sender, value => { permit = value })
+        return permit
+      }
+      const runtime = {
+        id: 'fixture', getURL: () => pickerURL, onMessage: event(),
+        getContexts: async () => [{ tabId: existingID }],
+        sendMessage: async message => {
+          assert.deepEqual(message, { type: 'toolbar-click', tabId: existingID })
+          if (claimed) assert.equal(await take(existingID), true)
+          throw new Error('receiver closed')
+        },
+      }
+      const tabs = {
+        onRemoved: event(),
+        create: async options => { created.push(options); return { id: replacementID } },
+        update: async (id, options) => updated.push({ id, ...options }),
+      }
+      const chrome = { runtime, tabs, action: { onClicked: event() } }
+      await loadToolbar(t, chrome)
+      await chrome.action.onClicked.emit({ windowId: 2, url: 'about:blank' })
+      assert.deepEqual(created, claimed ? [] : [{ windowId: 2, url: 'about:blank', active: false }])
+      assert.deepEqual(updated, claimed ? [] : [{ id: replacementID, url: pickerURL }])
+      assert.equal(await take(existingID), false)
+      assert.equal(await take(replacementID), !claimed)
+      assert.equal(await take(replacementID), false)
+    })
+  }
 })
 
 test('the toolbar distinguishes the selected Help Center tab, ordinary login and a rebind request', async t => {
@@ -442,17 +479,47 @@ test('a Help Center challenge keeps the assistant open with a link to the Help C
   assert.deepEqual(state.tabUpdates, [[helpTab.id, { active: true }]])
 })
 
-test('a toolbar click on an authenticated collection only checks that tab without a KeyPouch attempt', async t => {
+test('a toolbar click on an authenticated collection leaves an actionable account picker', async t => {
   const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
   const clicked = { helpPage: { tabId: helpTab.id, windowId: 2 } }
-  const { state } = await picker(t, { entry, clicked, helpTab })
+  const { state, element } = await picker(t, { entry, clicked, helpTab, pickerActive: false })
   assert.deepEqual(state.targets, [])
   assert.deepEqual(state.queries, [])
   assert.deepEqual(state.injections, [])
   assert.deepEqual(state.helpChecks, [helpTab.id])
   assert.deepEqual(state.helpActions, [])
-  assert.equal(state.storageReads, 0)
+  assert.equal(state.storageReads, 1)
+  assert.equal(element('bound').hidden, false)
+  assert.match(element('status').textContent, /帮助中心已经登录/)
+  assert.deepEqual(state.tabUpdates, [[23, { active: true }]])
+  assert.deepEqual(state.removedTabs, [])
+  const [row] = element('bound-account').children
+  const [login] = row.children
+  login.events.click()
+  await nextTurn()
+  assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
   assert.deepEqual(state.removedTabs, [23])
+})
+
+test('a direct Help Center challenge is shown whether found before or during login', async t => {
+  const clicked = { helpPage: { tabId: helpTab.id, windowId: 2 } }
+  for (const helpResults of [['challenge'], ['helpLogin', 'helpLogin', 'challenge']]) {
+    await t.test(helpResults[0], async t => {
+      const { state, element } = await picker(t, { entry: source, clicked, helpTab, helpResults, pickerActive: false })
+      assert.match(element('status').textContent, /人机验证/)
+      assert.equal(element('show-gpt').hidden, false)
+      assert.deepEqual(state.tabUpdates, [[23, { active: true }]])
+      assert.deepEqual(state.targets, [])
+      assert.deepEqual(state.removedTabs, [])
+    })
+  }
+})
+
+test('an inactive Help Center tab does not take focus back when its check completes', async t => {
+  const clicked = { helpPage: { tabId: helpTab.id, windowId: 2 } }
+  const { state, element } = await picker(t, { entry: source, clicked, helpTab: { ...helpTab, active: false }, pickerActive: false })
+  assert.match(element('status').textContent, /帮助中心已经登录/)
+  assert.deepEqual(state.tabUpdates, [])
 })
 
 test('a signed-out collection requests the instance account for that tab without a ChatGPT receipt', async t => {

@@ -1,6 +1,6 @@
 import { VaultError } from './vault.js'
 import { deviceLimitMessage, loginToChatGPT, verifyAfterChallenge } from './login.js'
-import { findOrOpenHelpTab } from './help.js'
+import { findOrOpenHelpTab, isHelpCollection } from './help.js'
 import { sendDesktopLoginResult } from './receipt.js'
 import { desktopGPTLogin, localKey, localVault } from './local.js'
 
@@ -59,9 +59,25 @@ async function visitHelp(target, signal, account, previous = '') {
   return result.status
 }
 
+async function showHelpPicker(target, signal, allowAuth = false) {
+  if (signal.aborted) return
+  try {
+    const [picker, source] = await Promise.all([chrome.tabs.getCurrent(), chrome.tabs.get(target.tabId)])
+    if (signal.aborted || picker?.windowId !== target.windowId || picker.incognito !== false ||
+      picker.active || picker.id === target.tabId || source.windowId !== target.windowId ||
+      source.incognito !== false || !source.active || source.pendingUrl) return
+    const url = new URL(source.url)
+    const auth = allowAuth && !url.username && !url.password && (url.origin === 'https://auth.openai.com' ||
+      url.origin === 'https://help.openai.com' && url.pathname.startsWith('/auth/'))
+    if (!isHelpCollection(url.href) && !auth) return
+    await chrome.tabs.update(picker.id, { active: true })
+  } catch { /* The user can close either tab before feedback is ready. */ }
+}
+
 async function connect(fromToolbar = false) {
   if (login || isRequestPage()) return
   const signal = newRead()
+  let helpTarget, helpAlreadySignedIn = false
   el('bound-account').replaceChildren()
   showSection(null, '正在读取实例账号…')
   try {
@@ -75,6 +91,7 @@ async function connect(fromToolbar = false) {
         toolbarRequest = undefined
         return showSection(null, '帮助中心标签页已更改，请回到原页重试。', true)
       }
+      helpTarget = target
       el('login-email').textContent = ''
       el('choose-again').hidden = true
       el('cancel').hidden = false
@@ -83,22 +100,30 @@ async function connect(fromToolbar = false) {
       el('cancel').hidden = true
       if (status !== 'loginRequired') {
         toolbarRequest = undefined
-        if (status === 'success') await chrome.tabs.remove(picker.id).catch(() => {})
-        return
+        if (status !== 'success') return
+        helpAlreadySignedIn = true
       }
     }
     const local = await localVault.account()
     if (signal.aborted) return
     if (!local) {
       toolbarRequest = undefined
-      showSection('connect', '当前实例没有 Ant 本机账号记录，请从 Ant 账号列表打开对应实例后重新检查。', true)
+      showSection('connect', (helpAlreadySignedIn ? '帮助中心已经登录。' : '') +
+        '当前实例没有 Ant 本机账号记录，请从 Ant 账号列表打开对应实例后重新检查。', true)
       return
     }
-    if (fromToolbar === true) return startLogin(local, localVault)
+    if (fromToolbar === true && !helpAlreadySignedIn) {
+      helpTarget = undefined
+      return startLogin(local, localVault)
+    }
     el('bound-account').replaceChildren(accountRow(local))
-    showSection('bound', '当前实例使用以下 Ant 本机账号。')
+    showSection('bound', helpAlreadySignedIn
+      ? '帮助中心已经登录。请点击记录旁的「登录」继续登录 ChatGPT。'
+      : '当前实例使用以下 Ant 本机账号。')
   } catch (error) {
     if (!signal.aborted) reportReadError(error)
+  } finally {
+    if (helpTarget) await showHelpPicker(helpTarget, signal)
   }
 }
 
@@ -295,6 +320,7 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
     login = undefined
     el('cancel').hidden = true
     el('choose-again').hidden = isRequestPage()
+    if (helpPage && !completed) await showHelpPicker(helpPage, signal, true)
   }
   if (completed && !keepNotice && !signal.aborted && Number.isInteger(pickerTabId)) {
     await chrome.tabs.remove(pickerTabId).catch(() => {})

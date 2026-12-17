@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-154` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-155` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 [KeyPouch 桌面客户端使用与恢复](docs/keypouch-desktop.md) · [功能核验清单](docs/keypouch-coverage.md)
 
@@ -255,7 +255,7 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 
 ### 在 Chromium 实例中登录 GPT
 
-「登录 GPT」1.4.49 只读取 Ant 提供的本机账号记录。插件不连接 KeyPouch，也不需要登录 KeyPouch 网页或复制授权码。ChatGPT 和 OpenAI 帮助中心仍需联网。已绑定账号的登录结果由 Ant 先保存在本机，再由后台同步到 KeyPouch。详见[插件写回](docs/keypouch-desktop.md#插件写回)。
+「登录 GPT」1.4.50 只读取 Ant 提供的本机账号记录。插件不连接 KeyPouch，也不需要登录 KeyPouch 网页或复制授权码。ChatGPT 和 OpenAI 帮助中心仍需联网。已绑定账号的登录结果由 Ant 先保存在本机，再由后台同步到 KeyPouch。详见[插件写回](docs/keypouch-desktop.md#插件写回)。
 
 在 Ant 的「账号列表」中点击 **退款**，即可在本机的 **GPT 登录实例** 中用该行账号登录，无需设备配对。可以在「系统设置 → 基础设置」中选择实例。未选择时会查找本机唯一的 `refund@gmail.com` 实例。按钮只启动登录，退款操作和「已退款」标记由你确认。
 
@@ -268,7 +268,7 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 
 如果会话过期，点击过期提示中的 **Log in** 后网站可能先退出。回到访客首页时，插件会再点一次 **Log in**。遇到 **Incorrect code. Please try again.** 时，插件立即停止，保留验证页，不重试或继续打开帮助中心。仅当本次提交的验证器动态码被拒绝时，才会向 Ant 报告 2FA 验证失败。
 
-只想登录帮助中心时，先打开书签 **ChatGPT 帮助**，再点工具栏 **登录 GPT**。插件只检查和处理当前帮助页。单独打开书签或恢复标签页不会触发自动登录。
+在书签 **ChatGPT 帮助** 打开的页面点工具栏 **登录 GPT**，插件会先检查当前帮助页。若帮助中心已经登录，插件会显示账号页，可以点记录旁的 **登录** 继续打开 ChatGPT。单独打开书签或恢复标签页不会触发自动登录。
 
 如果官网已登录本实例绑定的账号，需要重新登录时，在插件中点 **返回实例账号**，再点 **在 ChatGPT 官网重新登录**。插件会在独立的官网标签页通过账号菜单的 **Add account** 登录同一邮箱。OpenAI 要求身份验证器时，插件会自动填写并提交动态码。
 
