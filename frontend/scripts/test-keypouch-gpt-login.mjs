@@ -648,21 +648,77 @@ test('a ChatGPT session-expired page clicks Log in before continuing', async t =
   assert.deepEqual(b.clicks.map(click => click.kind), ['email', 'password'])
 })
 
-test('an incorrect authenticator code after submit is a rejected TOTP seed', async t => {
-  const b = browser(t, {
-    kind: 'password',
-    text: email,
-    next: {
-      kind: 'totp',
-      url: auth + '/mfa-challenge/fixture',
-      text: 'Check your authenticator app\nIncorrect code. Please try again.',
-    },
-  })
-  const outcome = await b.run()
-  assert.equal(outcome.status, 'failed', outcome.message)
-  assert.equal(outcome.verdict, 'totp_rejected')
-  assert.match(outcome.message, /未接受身份验证器动态码/)
-  assert.doesNotMatch(outcome.message, /已标记|已保存/)
+test('an expired session needs a separate Log in on the guest homepage after logout', async t => {
+  const home = 'https://chatgpt.com/'
+  const logout = home + 'auth/logout?logout_navigation=fixture'
+  for (const scenario of ['site redirects', 'logout stalls', 'expired prompt stays']) {
+    await t.test(scenario, async t => {
+      const actions = []
+      const guest = () => {
+        const page = b.navigate({ url: home })
+        page.main.append('button', { innerText: 'Log in', 'data-testid': 'login-button' }).onClick = () => {
+          actions.push('guest')
+          b.navigate({ kind: 'email', url: loginEntry, next: { kind: 'password', text: email, next: verified } })
+        }
+      }
+      const b = browser(t, {
+        url: home,
+        returnFromSignOut() {
+          actions.push('return home')
+          guest()
+        },
+      })
+      const host = scenario === 'site redirects' ? b.page.world.document.body : b.page.main
+      const dialog = host.append('div', { role: 'dialog', innerText: 'Your session has expired\nPlease log in again to continue' })
+      dialog.append('button', { innerText: 'Log in' }).onClick = () => {
+        actions.push('expired')
+        if (scenario === 'expired prompt stays') return
+        let polls = 0
+        b.navigate({ url: logout, onTabPoll() {
+          if (scenario === 'site redirects' && ++polls === 3) guest()
+        } })
+      }
+      const outcome = await b.run()
+      if (scenario === 'expired prompt stays') {
+        assert.equal(outcome.status, 'manual')
+        assert.deepEqual(actions, ['expired'])
+        assert.deepEqual(b.edits, [])
+        return
+      }
+      assert.deepEqual(actions, scenario === 'site redirects' ? ['expired', 'guest'] : ['expired', 'return home', 'guest'])
+      assert.equal(outcome.verdict, 'success', outcome.message)
+      assert.deepEqual(b.clicks.map(({ value }) => value), [email, password])
+      assert.deepEqual(b.urls, [home, logout, home, loginEntry, auth + '/log-in/password', settings, home])
+    })
+  }
+})
+
+test('Incorrect code stops login immediately and only a submitted authenticator code gets a 2FA receipt', async t => {
+  const message = 'Incorrect code. Please try again.'
+  for (const scenario of ['inline', 'alert', 'already visible', 'email verification']) {
+    await t.test(scenario, async t => {
+      const inbox = scenario === 'email verification'
+      const preexisting = inbox || scenario === 'already visible'
+      const url = auth + (inbox ? '/email-verification' : '/mfa-challenge/fixture')
+      const b = browser(t, {
+        kind: 'totp', url, text: email + '\n' + (inbox ? 'Check your inbox' : 'Check your authenticator app'),
+      })
+      const { main, form } = b.page
+      const showError = () => main.append('div', { role: scenario === 'alert' ? 'alert' : undefined, innerText: message })
+      if (preexisting) showError()
+      let submits = 0
+      form.querySelector('button').onClick = () => { submits++; showError() }
+      const outcome = await b.run({ ...account, attempt: 'a'.repeat(32) })
+      assert.equal(outcome.status, 'failed', outcome.message)
+      assert.equal(outcome.verdict, preexisting ? undefined : 'totp_rejected')
+      assert.equal(outcome.waitForIdentity, undefined)
+      assert.match(outcome.message, /已停止/)
+      assert.doesNotMatch(outcome.message, /已标记|已保存/)
+      assert.equal(submits, preexisting ? 0 : 1)
+      assert.equal(b.edits.length, preexisting ? 0 : 6)
+      assert.deepEqual(b.urls, [url])
+    })
+  }
 })
 
 test('an unexpected ChatGPT logout page recovers into a fresh password login', async t => {

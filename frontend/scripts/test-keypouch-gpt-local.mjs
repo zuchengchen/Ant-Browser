@@ -22,8 +22,8 @@ test('the picker shows the packaged plugin version without website pairing contr
   const js = await readFile(new URL('accounts.js', assets), 'utf8')
   const css = await readFile(new URL('accounts.css', assets), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-  assert.equal(manifest.version, '1.4.46')
-  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-46.js')
+  assert.equal(manifest.version, '1.4.47')
+  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-47.js')
   assert.deepEqual(manifest.optional_host_permissions ?? [], [])
   assert.doesNotMatch(html, /id="(?:web-session|grant)"/)
   assert.match(html, /id="version"/)
@@ -398,6 +398,20 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
   await nextTurn()
   assert.equal(state.targets.length, 2)
   assert.deepEqual(state.helpChecks, [helpTab.id])
+})
+
+test('a rejected code leaves the login tab available without opening Help or retrying', async t => {
+  for (const outcome of ['totpRejected', 'codeRejected']) {
+    await t.test(outcome, async t => {
+      const { state, element } = await picker(t, { entry: source, clicked: true, outcome })
+      assert.match(element('status').textContent, /已停止自动登录/)
+      assert.equal(element('cancel').hidden, true)
+      assert.equal(element('show-gpt').hidden, false)
+      assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
+      assert.deepEqual(state.helpChecks, [])
+      assert.deepEqual(state.removedTabs, [])
+    })
+  }
 })
 
 test('a successful toolbar login reuses the collection in the same window', async t => {

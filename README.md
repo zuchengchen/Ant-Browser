@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-150` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-151` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 [KeyPouch 桌面客户端使用与恢复](docs/keypouch-desktop.md) · [功能核验清单](docs/keypouch-coverage.md)
 
@@ -255,7 +255,7 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 
 ### 在 Chromium 实例中登录 GPT
 
-「登录 GPT」1.4.46 只读取 Ant 提供的本机账号记录。插件不连接 KeyPouch，也不需要登录 KeyPouch 网页或复制授权码。ChatGPT 和 OpenAI 帮助中心仍需联网。已绑定账号的登录结果由 Ant 先保存在本机，再由后台同步到 KeyPouch。详见[插件写回](docs/keypouch-desktop.md#插件写回)。
+「登录 GPT」1.4.47 只读取 Ant 提供的本机账号记录。插件不连接 KeyPouch，也不需要登录 KeyPouch 网页或复制授权码。ChatGPT 和 OpenAI 帮助中心仍需联网。已绑定账号的登录结果由 Ant 先保存在本机，再由后台同步到 KeyPouch。详见[插件写回](docs/keypouch-desktop.md#插件写回)。
 
 在 Ant 的「账号列表」中点击 **退款**，即可在本机的 **GPT 登录实例** 中用该行账号登录，无需设备配对。可以在「系统设置 → 基础设置」中选择实例。未选择时会查找本机唯一的 `refund@gmail.com` 实例。按钮只启动登录，退款操作和「已退款」标记由你确认。
 
@@ -265,6 +265,8 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 2. 在该实例的地址栏旁点 **登录 GPT**。扩展打开 ChatGPT 首页，点击 **Log in**。若首页弹出 Welcome back / 选择账号，会点击与所选记录相同的邮箱；没有匹配项时再点 **Log in to another account**。随后依次逐字输入邮箱和密码。若 OpenAI 打开 Check your inbox 邮箱验证码页，扩展会改用密码登录。网站要求验证器动态码时，扩展会在本机生成当期验证码并逐位输入。字符之间的停顿长短会变化，每一步都会等待页面就绪。若已有 ChatGPT 会话，扩展会核对登录邮箱。邮箱验证码、人机验证或第三方登录按页面提示手动完成。若本机账号列表或实例缓存带有 `邮箱|密码|令牌|客户端 ID` 原始信息，也可点工具栏「GPT 邮箱登录」：插件从本机读取该行，打开 ChatGPT、填入邮箱、到 Hotmail 接码页读取验证码，登录后提交新密码。插件会立即把密码写入已解锁的本机记录并更新实例缓存，再由本机自动同步到 KeyPouch。KeyPouch 确认后才继续设置 2FA。断网或暂停同步时，本机记录会保留修改，恢复同步后自动上传。
 
 从工具栏点击 **登录 GPT**，确认 ChatGPT 账号后，插件会在同一窗口复用或后台打开 [ChatGPT 帮助中心](https://help.openai.com/en/collections/3742473-chatgpt)。如果已经登录，插件会保留当前会话。如果未登录，插件会点击 **Login**，按 OpenAI 提示填写邮箱、密码和验证器动态码，返回帮助页后再确认登录状态。遇到人机验证或需要手动处理的步骤时，在插件进度页点击 **查看帮助中心标签页** 继续。
+
+如果会话过期，点击过期提示中的 **Log in** 后网站可能先退出。回到访客首页时，插件会再点一次 **Log in**。遇到 **Incorrect code. Please try again.** 时，插件立即停止，保留验证页，不重试或继续打开帮助中心。仅当本次提交的验证器动态码被拒绝时，才会向 Ant 报告 2FA 验证失败。
 
 只想登录帮助中心时，先打开书签 **ChatGPT 帮助**，再点工具栏 **登录 GPT**。插件只检查和处理当前帮助页。单独打开书签或恢复标签页不会触发自动登录。
 

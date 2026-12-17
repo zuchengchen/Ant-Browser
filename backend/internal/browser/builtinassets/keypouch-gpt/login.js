@@ -20,7 +20,8 @@ const messages = {
   challenge: ['manual', '请在登录标签页中完成人机验证。'],
   emailCode: ['manual', '请在登录标签页中完成邮箱或短信验证。'],
   authenticator: ['manual', '请在登录标签页中填写身份验证器验证码，或在 Ant 本机账号记录中检查 2FA 密钥。'],
-  totpRejected: ['failed', 'OpenAI 未接受身份验证器动态码。'],
+  codeRejected: ['failed', '验证码不正确，已停止自动登录。'],
+  totpRejected: ['failed', 'OpenAI 未接受身份验证器动态码，已停止自动登录。'],
   passwordRequired: ['manual', '这条记录没有登录密码，请在登录标签页中继续。'],
   passwordIdentity: ['manual', '未能确认密码页的邮箱，请在登录标签页核对账号后继续。'],
   passwordSubmitted: ['submitted', '已在 OpenAI 授权页提交密码，请在该页继续。'],
@@ -209,8 +210,11 @@ function loginPage(request) {
   const unsafePath = path => !/^\/log-in-or-create-account\/?$/.test(path)
     && /sign[-_]?up|regist(?:er|ration)|create[-_]?account|reset|forgot|recovery|enroll|setup|(?:change|new|update)[-_]?password/i.test(path)
   const logoutPage = chat && /^\/auth\/logout\/?$/.test(here.pathname)
+  const dialogs = chat ? shown(document, '[role="dialog"],[role="alertdialog"]') : []
+  const expiredPrompt = /your session has expired|please log in again to continue|会话已过期|请重新登录/i
+  const expiredDialog = dialogs.find(dialog => !dialog.closest(userContent) && expiredPrompt.test(dialog.innerText))
   const pageCopy = (document.querySelector('main') || document.body)?.innerText || ''
-  const sessionExpired = /your session has expired|please log in again to continue|会话已过期|请重新登录/i.test(pageCopy)
+  const sessionExpired = !!expiredDialog || expiredPrompt.test(pageCopy)
   const humanPrompt = /verify (?:that )?you are human|请完成人机验证|請完成人機驗證/i
 
   if (/just a moment|security verification|verify (?:that )?you are human|人机验证|人機驗證/i.test(document.title)
@@ -293,10 +297,10 @@ function loginPage(request) {
   }
 
   if (!chat && /passkey|webauthn|\/sso(?:\/|$)/i.test(here.pathname)) return 'external'
-  const dialogs = chat ? shown(document, '[role="dialog"],[role="alertdialog"]') : []
   const inboxDialog = dialogs.find(dialog => /check your (?:email|inbox)|enter the verification code we just sent/i.test(dialog.innerText || ''))
   const emailDialog = dialogs.find(dialog => shown(dialog, 'input[type="email"]').length)
-  const authScope = (request.useAccountSwitcher && emailDialog)
+  const authScope = expiredDialog
+    || (request.useAccountSwitcher && emailDialog)
     || inboxDialog
     || emailDialog
     || dialogs.find(dialog => shown(dialog, 'input[type="password"]').length)
@@ -333,6 +337,14 @@ function loginPage(request) {
   const text = chat ? '' : loginSurfaceText
   if (!chat && humanPrompt.test(text)) return 'challenge'
   const alerts = shown(authScope, '[role="alert"],[aria-live="assertive"],[data-error],.error-message')
+  const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
+  // Stop before any retry or password fallback. Only a code submitted in
+  // this document by this run can justify marking the local authenticator.
+  const wrongCode = /\b(?:incorrect|invalid|wrong)\s+code\b|验证码不正确|驗證碼不正確|代码不正确|驗證碼錯誤|验证码错误/i
+  if (wrongCode.test(loginSurfaceText) || alerts.some(el => !el.closest(userContent) && wrongCode.test(el.innerText))) {
+    const mfa = !chat && (authenticator.test(text) || /^\/(?:mfa-challenge|mfa\/totp)(?:\/|$)/i.test(here.pathname))
+    return mfa && guard.submitted.has('totp') ? 'totpRejected' : 'codeRejected'
+  }
   const invalidCredential = /^(?:(?:incorrect|invalid|wrong) (?:email(?: address)? (?:or|and) password|username or password|password|credentials)|(?:your |the )?password (?:is (?:incorrect|invalid|wrong)|isn['’]t correct)|(?:邮箱或密码|电子邮件或密码|账号或密码|密码)(?:不正确|错误|有误)|(?:電子郵件或密碼|密碼)(?:不正確|錯誤))[.!。！]?$/i
   if (!chat && alerts.some(el => !el.closest(userContent) && invalidCredential.test(el.innerText.trim()))) return 'credentialRejected'
   const passwordTimedOut = !chat && /^\/log-in\/password\/?$/.test(here.pathname)
@@ -343,7 +355,9 @@ function loginPage(request) {
 
   let stage, field, button, slots
   if (sessionExpired && (button = findLogin())) {
-    stage = 'login'
+    // This click can just end the expired session via /auth/logout. The
+    // guest homepage still needs its own Log in click, once per attempt.
+    stage = 'expiredLogin'
   } else if (passwordTimedOut) {
     const retry = controls.filter(el => el.matches('button,a,input[type="submit"]') && /^Try again$/i.test(label(el)))
     if (password || emailField || retry.length > 1) return 'passwordTimeout'
@@ -524,10 +538,6 @@ function loginPage(request) {
     if ((el.name === 'intent' || el.name === '__intent__') && String(el.value || '').toLowerCase() === 'password') return true
     return captions.some(caption => passwordOptionLabel.test(caption))
   }) : []
-  const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
-  if ((authenticator.test(text) || /\/mfa-challenge(?:\/|$)/i.test(here.pathname))
-    && /incorrect code|invalid code|wrong code|验证码不正确|驗證碼不正確|代码不正确|驗證碼錯誤|验证码错误/i.test(text)
-    && guard.submitted.has('totp') && request.stage !== 'totp') return 'totpRejected'
   if (stage) {
     if (button && !enabled(button)) return 'waiting'
   } else if (emailVerification && signupCopy) {
@@ -1115,7 +1125,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
         if ((!url || url === 'about:blank') && tab.status === 'loading') continue
         return result('external')
       }
-      const openedLogin = submitted.has('login') || submitted.has('addAccount')
+      const openedLogin = submitted.has('expiredLogin') || submitted.has('login') || submitted.has('addAccount')
         || reauthenticateSameAccount && submitted.has('email')
       // Add account can start loading the email page while the old homepage
       // still handles injections. Leave that navigation to ChatGPT.
@@ -1290,7 +1300,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       submitted.set(stage, Date.now())
       if (stage === 'cancelCapacity') capacityDocument = documentId
       if (stage === 'confirmSignOut') signOutDocument = documentId
-      if (reauthenticateSameAccount && ['login', 'addAccount', 'email', 'selectAccount'].includes(stage)) reauthEntryDocument ??= documentId
+      if (reauthenticateSameAccount && ['expiredLogin', 'login', 'addAccount', 'email', 'selectAccount'].includes(stage)) reauthEntryDocument ??= documentId
       let outcome
       try { outcome = (await executeLoginScript(tabId, { documentIds: [documentId] }, action)).result }
       catch { continue }
