@@ -634,6 +634,20 @@ test('returning home after logout reopens Add account once without repeating log
   }
 })
 
+test('a ChatGPT session-expired page clicks Log in before continuing', async t => {
+  const b = browser(t, {
+    url: 'https://chatgpt.com/c/fixture-chat',
+    heading: 'Your session has expired',
+    text: 'Your session has expired\nPlease log in again to continue',
+  })
+  b.page.main.append('button', { innerText: 'Log in', 'data-testid': 'login-button' }).onClick = () => {
+    b.navigate({ kind: 'email', url: loginEntry, next: { kind: 'password', text: email, next: verified } })
+  }
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success', outcome.message)
+  assert.deepEqual(b.clicks.map(click => click.kind), ['email', 'password'])
+})
+
 test('an incorrect authenticator code after submit is a rejected TOTP seed', async t => {
   const b = browser(t, {
     kind: 'password',

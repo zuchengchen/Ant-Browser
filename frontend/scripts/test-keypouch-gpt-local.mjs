@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFile } from 'node:fs/promises'
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import test from 'node:test'
 import vm from 'node:vm'
@@ -15,6 +16,18 @@ test('desktop handoff and toolbar apply the same record identity checks', () => 
 })
 
 const assets = new URL('../../backend/internal/browser/builtinassets/keypouch-gpt/', import.meta.url)
+
+test('the picker shows the packaged plugin version', async () => {
+  const html = await readFile(new URL('accounts.html', assets), 'utf8')
+  const js = await readFile(new URL('accounts.js', assets), 'utf8')
+  const css = await readFile(new URL('accounts.css', assets), 'utf8')
+  const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
+  assert.equal(manifest.version, '1.4.45')
+  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-45.js')
+  assert.match(html, /id="version"/)
+  assert.match(js, /getManifest\?\.\(\)\?\.version/)
+  assert.match(css, /#version/)
+})
 const source = { recordId: 16, site: 'https://key.test', email: 'first@example.test', password: ' fixture ', totpSecret: 'test-only-value' }
 const pickerURL = 'chrome-extension://fixture/accounts.html'
 const passwordURL = 'https://auth.openai.com/log-in/password'

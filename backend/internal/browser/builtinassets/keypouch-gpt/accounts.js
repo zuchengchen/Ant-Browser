@@ -7,6 +7,8 @@ import { desktopGPTLogin, localKey, localVault, requestedGPTLogin } from './loca
 
 const el = id => document.getElementById(id)
 const search = el('query')
+const versionLabel = el('version')
+if (versionLabel) versionLabel.textContent = chrome.runtime.getManifest?.()?.version || ''
 let site = ''
 let offset = 0
 let searchTimer

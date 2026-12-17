@@ -209,6 +209,8 @@ function loginPage(request) {
   const unsafePath = path => !/^\/log-in-or-create-account\/?$/.test(path)
     && /sign[-_]?up|regist(?:er|ration)|create[-_]?account|reset|forgot|recovery|enroll|setup|(?:change|new|update)[-_]?password/i.test(path)
   const logoutPage = chat && /^\/auth\/logout\/?$/.test(here.pathname)
+  const pageCopy = (document.querySelector('main') || document.body)?.innerText || ''
+  const sessionExpired = /your session has expired|please log in again to continue|会话已过期|请重新登录/i.test(pageCopy)
   const humanPrompt = /verify (?:that )?you are human|请完成人机验证|請完成人機驗證/i
 
   if (/just a moment|security verification|verify (?:that )?you are human|人机验证|人機驗證/i.test(document.title)
@@ -221,7 +223,7 @@ function loginPage(request) {
   }
   if (unsafePath(here.pathname)) return 'unknown'
   if (logoutPage) return 'returnFromSignOut'
-  if (chat && !settings && !request.receiptOnly && !/^\/(?:auth\/login\/?|auth\/login-or-create-account\/?)?$/.test(here.pathname)) return 'unknown'
+  if (chat && !settings && !request.receiptOnly && !sessionExpired && !/^\/(?:auth\/login\/?|auth\/login-or-create-account\/?)?$/.test(here.pathname)) return 'unknown'
   // A redirect observed by tabs.get may have just committed a different
   // document. Wait for its next inspection with the usual account checks.
   if (!request.email) return 'waiting'
@@ -307,7 +309,7 @@ function loginPage(request) {
   const password = fields.find(el => el.type === 'password')
   const findControl = pattern => controls.find(el => enabled(el) && pattern.test(label(el)))
   const findLogin = () => controls.find(el => enabled(el) && el.getAttribute('data-testid') === 'login-button')
-    || findControl(/^(?:Log in|Login|Sign in|登录|登入|登錄)$/i)
+    || findControl(/^(?:Log in(?: again)?|Login|Sign in(?: again)?|登录|重新登录|登入|登錄)$/i)
   const profileTrigger = el => /^(?:Account menu|Open (?:the )?profile menu|个人资料菜单|账户菜单|帳戶選單)$/i.test(el.getAttribute('aria-label') || label(el))
     || ['profile-button', 'accounts-profile-button'].includes(el.getAttribute('data-testid'))
   const profileMenu = chat && controls.find(el => enabled(el) && profileTrigger(el))
@@ -335,12 +337,14 @@ function loginPage(request) {
   if (!chat && alerts.some(el => !el.closest(userContent) && invalidCredential.test(el.innerText.trim()))) return 'credentialRejected'
   const passwordTimedOut = !chat && /^\/log-in\/password\/?$/.test(here.pathname)
     && /^\s*Oops, an error occurred!\s*$/im.test(text) && /^\s*Operation timed out[.!]?\s*$/im.test(text)
-  if (alerts.some(el => /incorrect|invalid|too many|expired|wrong|unable to|不正确|不正確|无效|無效|错误|錯誤|过期|過期|次数过多/i.test(el.innerText)
+  if (!sessionExpired && alerts.some(el => /incorrect|invalid|too many|expired|wrong|unable to|不正确|不正確|无效|無效|错误|錯誤|过期|過期|次数过多/i.test(el.innerText)
     || !passwordTimedOut && /try again/i.test(el.innerText))) return 'rejected'
   if (shown(authScope, '[aria-busy="true"],[role="progressbar"]').length) return 'waiting'
 
   let stage, field, button, slots
-  if (passwordTimedOut) {
+  if (sessionExpired && (button = findLogin())) {
+    stage = 'login'
+  } else if (passwordTimedOut) {
     const retry = controls.filter(el => el.matches('button,a,input[type="submit"]') && /^Try again$/i.test(label(el)))
     if (password || emailField || retry.length > 1) return 'passwordTimeout'
     if (!retry[0] || !enabled(retry[0])) {
