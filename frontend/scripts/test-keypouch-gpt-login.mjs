@@ -1765,7 +1765,7 @@ test('background input inserts one character at a time with Unicode, whitespace 
     assert.deepEqual(entries.map(edit => edit.value), [...value].map((_, i, chars) => chars.slice(0, i + 1).join('')))
     assert.ok(entries.every(edit => edit.inputType === 'insertText' && edit.focused))
     const intervals = entries.slice(1).map((edit, i) => edit.at - entries[i].at)
-    const [minimum, maximum] = kind === 'totp' ? [15, 25] : [25, 45]
+    const [minimum, maximum] = kind === 'totp' ? [15, 25] : [6, 12]
     assert.ok(intervals.every(n => n >= minimum && n <= maximum))
     assert.ok(new Set(intervals).size > 1)
     assert.ok(at - entries.at(-1).at >= 180 && at - entries.at(-1).at <= 240)
@@ -1876,6 +1876,8 @@ test('a worker that never replies to the first email wait keeps login bounded', 
         assert.deepEqual(b.clicks, [])
       } else {
         assert.equal(outcome.status, 'success', outcome.message)
+        assert.ok(waits > 1, 'a single timeout must not disable the input worker for the rest of the login')
+        assert.ok(b.delays.every(ms => ms === 400))
         assert.deepEqual(b.clicks.map(click => click.value), [email, password])
         assert.deepEqual(b.edits.filter(edit => edit.kind === 'email').map(edit => edit.data), [...email])
       }
@@ -1883,22 +1885,28 @@ test('a worker that never replies to the first email wait keeps login bounded', 
   }
 })
 
-test('an unavailable input worker falls back to a local pause and continues in the pinned page', async t => {
-  const b = browser(t, { kind: 'email', hidden: true, background: true, next: { kind: 'password', text: email, next: verified } })
-  const sendMessage = globalThis.chrome.runtime.sendMessage
-  let unavailable = false
-  globalThis.chrome.runtime.sendMessage = message => {
-    if (message.type !== 'keypouch-login-delay' || unavailable) return sendMessage(message)
-    unavailable = true
-    return Promise.resolve(undefined)
+test('a missing worker never puts each character on a throttled background timer', async t => {
+  for (const persistent of [false, true]) {
+    await t.test(persistent ? 'offline for both fields' : 'recovers on the next character', async t => {
+      const b = browser(t, { kind: 'email', hidden: true, background: true, next: { kind: 'password', text: email, next: verified } })
+      const sendMessage = globalThis.chrome.runtime.sendMessage
+      let attempts = 0
+      globalThis.chrome.runtime.sendMessage = message => {
+        if (message.type === 'keypouch-login-delay' && (++attempts === 1 || persistent)) return Promise.resolve(undefined)
+        return sendMessage(message)
+      }
+      assert.equal((await b.run()).status, 'success')
+      assert.deepEqual(b.clicks.map(click => click.value), [email, password])
+      assert.deepEqual(b.edits.map(edit => edit.data), [...email, ...password])
+      assert.ok(b.delays.every(ms => ms >= 180), 'only page checks and form validation may use local timers')
+      if (persistent) {
+        assert.ok(attempts < email.length, 'keep failed waits bounded')
+        assert.equal(b.delays.filter(ms => ms >= 180 && ms <= 240).length, 2)
+      } else {
+        assert.ok(b.workerDelays.some(ms => ms <= 12))
+      }
+    })
   }
-
-  const outcome = await b.run()
-  assert.equal(outcome.status, 'success', outcome.message)
-  assert.ok(unavailable)
-  assert.ok(b.delays.some(milliseconds => milliseconds >= 25 && milliseconds <= 45))
-  assert.deepEqual(b.clicks.map(click => click.value), [email, password])
-  assert.deepEqual(b.edits.filter(edit => edit.kind === 'email').map(edit => edit.data), [...email])
 })
 
 test('cancelling the background picker wakes a pinned document wait without another edit', async t => {

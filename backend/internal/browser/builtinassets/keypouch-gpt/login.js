@@ -1009,7 +1009,7 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
   }
   let interrupted = false, documentId, confirmedEmail = false, currentCode
   let signOutDocument, logoutPageSince, capacityDocument
-  let typing, delay = 0, workerCanTimeInput = true
+  let typing, delay = 0, textGap = false, workerFailures = 0
   let redirectDeadline = 0, redirectRetryUntil = 0, redirectPause, settingsRetry = 0
   let passwordRetries = 0, passwordRetryAfter = 0, retrySequence = 0, confirmedRetry = 0, pendingRetry
   let retryStages = passwordRetryStages, restartDocumentId
@@ -1071,7 +1071,8 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
         redirectDeadline = 0
         delay = 0
       }
-      if (delay && typing && workerCanTimeInput) {
+      if (!typing) workerFailures = 0
+      if (delay && typing && workerFailures < 2) {
         // The surrounding AbortSignal lives in the extension. Ending the run
         // also cancels the document's pending timer through the existing guard.
         const waitLimit = AbortSignal.timeout(delay + 300)
@@ -1091,18 +1092,23 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
           const outcome = await Promise.race([wait, aborted, workerTimeout])
           if (stopped()) return stoppedResult()
           if (outcome === 'delayFallback' || outcome === 'unavailable') {
-            // Chrome may not start the worker for an unpacked extension loaded on demand.
-            // The next inspection still checks the same document and its input guard.
-            workerCanTimeInput = false
-            if (outcome === 'unavailable') await pause(signal, delay)
-          } else if (Object.hasOwn(messages, outcome)) return result(outcome)
+            // Retry transient worker failures, but bound them per field. A hidden
+            // picker timer can take a second per character. The async document
+            // inspection still runs before each edit, even without a timed gap.
+            workerFailures++
+            if (outcome === 'unavailable' && !textGap) await pause(signal, delay)
+          } else {
+            workerFailures = 0
+            if (Object.hasOwn(messages, outcome)) return result(outcome)
+          }
           if (outcome === 'changed' && typing && !typing.codeEntered) return result('interrupted')
         } finally {
           signal?.removeEventListener('abort', onAbort)
           waitLimit.removeEventListener('abort', onWaitLimit)
         }
-      } else if (delay) await pause(signal, delay)
+      } else if (delay && !textGap) await pause(signal, delay)
       delay = 400
+      textGap = false
       if (stopped()) return stoppedResult()
       if (Date.now() >= deadline || !help && redirectDeadline && Date.now() >= redirectDeadline) continue
       const tab = await chrome.tabs.get(tabId)
@@ -1321,7 +1327,8 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
           } else if (stage === 'totp') {
             delay = 15 + Math.floor(Math.random() * 11)
           } else {
-            delay = 25 + Math.floor(Math.random() * 21)
+            textGap = true
+            delay = 6 + Math.floor(Math.random() * 7)
           }
         }
       }
