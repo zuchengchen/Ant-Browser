@@ -345,7 +345,6 @@ func (a *App) updateDesktopProfile(launch *desktopLaunch, claim keyPouchOpenClai
 	}
 	gpt := localGPTCredential{Site: rec.Site, RecordID: rec.ID, Email: rec.Email, Password: rec.Password, TOTPSecret: rec.TOTPSecret, RawInfo: rec.RawInfo}
 	if old != nil && old.Email == rec.Email {
-		gpt.LoginBinding = old.LoginBinding
 		gpt = keepPendingLocalGPTSecrets(old, gpt)
 	}
 	// Plain usernames can use an Ant instance. They cannot be passed to the

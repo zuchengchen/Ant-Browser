@@ -169,3 +169,26 @@ func TestGPTLoginResultRejectsStaleAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestGPTLoginRejectsLegacyWebsiteActionsBeforeNetwork(t *testing.T) {
+	c, _, _ := loginFixture(t)
+	c.status.State = "paused"
+	const opens = "/api/records/1/ant-instance-opens"
+	const grants = "/api/records/1/gpt-plugin-grants"
+	for _, tc := range []struct {
+		method, route, body string
+		status              int
+	}{
+		{"POST", opens, `{"device_id":"test","login_gpt":true}`, 400},
+		{"POST", opens + "?legacy=true", `{"LOGIN_GPT":true}`, 400},
+		{"POST", opens, `{"login_gpt":"true"}`, 400},
+		{"POST", grants, `{"code":"obsolete"}`, 405},
+		{"POST", opens, `{"device_id":"test","credential_sync":true}`, offline.Status},
+		{"GET", grants, "", offline.Status},
+		{"DELETE", grants, `{"id":"obsolete"}`, offline.Status},
+	} {
+		if got := c.Request(tc.method, tc.route, tc.body); got.Status != tc.status {
+			t.Errorf("%s %s got %d, want %d", tc.method, tc.route, got.Status, tc.status)
+		}
+	}
+}

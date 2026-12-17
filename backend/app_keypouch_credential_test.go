@@ -38,7 +38,7 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 			Email          string `json:"email"`
 		}
 		if r.Method != "POST" || r.URL.Path != route+"credentials" || r.Header.Get("X-Ant-Signature") == "" ||
-			json.NewDecoder(r.Body).Decode(&request) != nil || request.LoginReporting != claim.LoginReporting || request.Profile != id || request.ID != claim.RecordID || request.Email != email {
+			json.NewDecoder(r.Body).Decode(&request) != nil || request.LoginReporting || request.Profile != id || request.ID != claim.RecordID || request.Email != email {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
@@ -56,7 +56,7 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 	check := func(password, seed string) {
 		t.Helper()
 		c, err := app.readLocalGPTCredential(id)
-		if err != nil || c == nil || c.RecordID != claim.RecordID || c.Site != server.URL || c.Email != email || c.Password != password || c.TOTPSecret != seed || claim.LoginReporting && response["login_binding"] == binding && (c.LoginBinding != binding || c.PortableCopy().LoginBinding != "") {
+		if err != nil || c == nil || c.RecordID != claim.RecordID || c.Site != server.URL || c.Email != email || c.Password != password || c.TOTPSecret != seed || c.LoginBinding != "" {
 			t.Fatal("stored credential did not match the expected snapshot")
 		}
 		if raw, _ := response["raw_info"].(string); raw != "" && c.RawInfo != raw {
@@ -66,7 +66,6 @@ func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T
 	for _, fields := range [][2]string{{"test pass", "test seed"}, {" changed password ", "changed seed"}} {
 		response = map[string]any{"record_id": 42, "email": email, "password": fields[0], "totp_secret": fields[1], "raw_info": email + "|mailbox|token|client"}
 		if fields[0] == " changed password " {
-			claim.LoginReporting = true
 			response["login_binding"] = binding
 		}
 		if err := refresh(); err != nil {
@@ -172,7 +171,6 @@ func TestKeyPouchCredentialRefreshKeepsLocalRawInfo(t *testing.T) {
 
 func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 	const extID = "abcdefghijklmnopabcdefghijklmnop"
-	const ticket = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 	for _, tc := range []struct {
 		name, mismatch                                 string
 		launch, rejectLaunch, loadLater, busy, desktop bool
@@ -197,10 +195,8 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			if tc.launch {
 				page = "chrome-extension://" + extID + "/" + gptRequestPage
 			}
-			sample := localGPTCredential{RecordID: 17, Site: "https://vault.example.test", Email: "a@example.test", Password: "synthetic", TOTPSecret: "seed", LoginAttempt: "d" + strings.Repeat("e", 31)}
-			if tc.desktop {
-				sample.LoginBinding = ticket + "." + strings.Repeat("b", 43)
-			}
+			sample := testLocalGPTCredential()
+			sample.RawInfo = "synthetic mailbox data"
 			var applied, closed, activated, issued atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if r.URL.Path == "/json/version" {
@@ -292,35 +288,32 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 							t.Error("missing pinned extension storage object or handoff argument")
 							return
 						}
+						if len(args) != 1 {
+							t.Error("expected only the local account")
+							return
+						}
 						if tc.launch {
-							if len(args) != 2 {
-								t.Error("missing request ticket or one-time account")
-								return
-							}
-							arg, _ := args[0].(map[string]any)
 							source, _ := command.Params["functionDeclaration"].(string)
-							if len(arg) != 1 || arg["value"] != ticket ||
-								!strings.Contains(source, "startRequestedLogin(ticket, record)") || strings.Contains(source, "antLocalGPT") {
+							if !strings.Contains(source, "startDesktopLogin(record)") || strings.Contains(source, "ticket") || strings.Contains(source, "antLocalGPT") {
 								t.Error("expected an isolated login function pinned to the verified request tab")
 								return
 							}
-						} else if len(args) != 1 {
-							t.Error("missing persistent extension account")
-							return
 						}
-						arg, _ := args[len(args)-1].(map[string]any)
+						arg, _ := args[0].(map[string]any)
 						fields, _ := arg["value"].(map[string]any)
 						if fields["email"] != sample.Email || fields["password"] != sample.Password || fields["totpSecret"] != sample.TOTPSecret ||
-							tc.launch && fields["loginAttempt"] != sample.LoginAttempt {
+							fields["site"] != sample.Site || fields["recordId"] != float64(sample.RecordID) {
 							t.Error("unexpected extension snapshot")
 							return
 						}
-						if tc.desktop && (fields["desktopLogin"] == nil || fields["loginBinding"] != nil || fields["loginAttempt"] != nil) {
-							t.Error("desktop handoff must exclude old paired receipts")
-							return
+						for _, name := range []string{"ticket", "loginBinding", "loginAttempt", "rawInfo"} {
+							if _, sent := fields[name]; sent {
+								t.Errorf("unexpected %s in GPT handoff", name)
+								return
+							}
 						}
-						if !tc.desktop && fields["desktopLogin"] != nil {
-							t.Error("unexpected grant in a web or legacy delivery")
+						if (fields["desktopLogin"] != nil) != tc.desktop {
+							t.Error("unexpected desktop grant state")
 							return
 						}
 						applied.Add(1)
@@ -340,7 +333,7 @@ func TestGPTHandoffChecksProfileAndUnpackedExtension(t *testing.T) {
 			port := server.Listener.Addr().(*net.TCPAddr).Port
 			var err error
 			if tc.launch {
-				err = launchGPTSession(ctx, port, profileDir, ext, ticket, func() (localGPTCredential, error) {
+				err = launchGPTSession(ctx, port, profileDir, ext, func() (localGPTCredential, error) {
 					return sample, nil
 				})
 			} else if tc.desktop {

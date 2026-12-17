@@ -28,21 +28,18 @@ type LocalGPTCredential struct {
 	Password            string `json:"password"`
 	TOTPSecret          string `json:"totp_secret"`
 	RawInfo             string `json:"raw_info,omitempty"`
-	LoginBinding        string `json:"login_binding,omitempty"`
+	LoginBinding        string `json:"login_binding,omitempty"` // Retained only for reading old snapshots.
 	LoginSecretsPending bool   `json:"login_secrets_pending,omitempty"`
-	LoginAttempt        string `json:"-"`
 }
 
 // A clone or an imported copy may log in locally but cannot report for the original device.
 func (c LocalGPTCredential) PortableCopy() LocalGPTCredential {
 	c.LoginBinding = ""
-	c.LoginAttempt = ""
 	c.LoginSecretsPending = false
 	return c
 }
 
 var loginBindingPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{32}\.[A-Za-z0-9_-]{43}$`)
-var gptReceiptTokenPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{32}$`)
 
 func (c LocalGPTCredential) Validate() error {
 	if c.LoginBinding != "" && !loginBindingPattern.MatchString(c.LoginBinding) {

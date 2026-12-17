@@ -297,8 +297,8 @@ export const api = {
   antPairing: (id: string) => request<AntPairing>("GET", `/api/ant/pairings/${encodeURIComponent(id)}`),
   antConfirm: (pair: AntPairing) => request<AntDevice>("POST", `/api/ant/pairings/${encodeURIComponent(pair.pair_id)}/confirm`, { fingerprint: pair.fingerprint }),
   antRevoke: (id: string) => request<void>("DELETE", `/api/ant/devices/${encodeURIComponent(id)}`),
-  antCreateOpenInstance: (id: number, device_id: string, loginGPT: boolean, signal?: AbortSignal) => request<AntInstanceTicket>(
-    "POST", `/api/records/${id}/ant-instance-opens`, { device_id, credential_sync: true, ...(loginGPT && { login_gpt: true }) }, false, { signal },
+  antCreateOpenInstance: (id: number, device_id: string, signal?: AbortSignal) => request<AntInstanceTicket>(
+    "POST", `/api/records/${id}/ant-instance-opens`, { device_id, credential_sync: true }, false, { signal },
   ),
   antInstanceOpen: (id: number, device: string, signal?: AbortSignal) => request<{ instance: AntInstanceTicket | null }>("GET", `/api/records/${id}/ant-instance-opens?device_id=${encodeURIComponent(device)}`, undefined, false, { signal }),
 
@@ -346,8 +346,6 @@ export const api = {
   recordInfoBatchStatus: (group: number | "deleted") => request<RecordInfoProgress>("GET", groupRefreshPath(group)),
   gptPluginGrants: (recordId: number, signal: AbortSignal) =>
     request<GPTPluginGrants>("GET", `/api/records/${recordId}/gpt-plugin-grants`, undefined, false, { signal }),
-  authorizeGPTPlugin: (recordId: number, code: string, signal: AbortSignal) =>
-    request<GPTPluginGrants>("POST", `/api/records/${recordId}/gpt-plugin-grants`, { code }, false, { signal }),
   revokeGPTPlugin: (recordId: number, id: string, signal: AbortSignal) =>
     request<GPTPluginGrants>("DELETE", `/api/records/${recordId}/gpt-plugin-grants`, { id }, false, { signal }),
   testRecordAPI: (id: number, field_id: number, version: number, deleted: boolean) =>

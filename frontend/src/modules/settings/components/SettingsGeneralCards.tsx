@@ -47,7 +47,7 @@ export function SettingsBasicCard({
         </FormItem>
         <FormItem
           label={<label htmlFor="keypouch-gpt-login-profile">GPT 登录实例</label>}
-          hint="账号列表的「退款」和 KeyPouch 网页的 GPT 登录使用此实例。未选择时，「退款」会查找本机的 refund@gmail.com 实例。"
+          hint="账号列表的「退款」使用此实例登录。未选择时，Ant 会查找本机的 refund@gmail.com 实例。"
           error={gptLoginProfile.error}
         >
           <Select

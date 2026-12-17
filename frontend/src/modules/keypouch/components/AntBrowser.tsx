@@ -2,7 +2,7 @@
 import { desktop, siteKey } from "../desktop";
 import { useEffect, useRef, useState } from "preact/hooks";
 import { api, ApiError, errMsg, type AntDevice, type AntInstanceTicket, type AntPairing } from "../api";
-import { antDeviceKey, antFailureReason, antLink, rememberAntDevice, type AntIntent } from "../antRuntime";
+import { antDeviceKey, antFailureReason, antLink, rememberAntDevice } from "../antRuntime";
 import { BatchAntOpen, type AntBatchRecord } from "./BatchAntOpen";
 import { Modal } from "./ui";
 
@@ -11,15 +11,9 @@ type Target =
   | { recordId: number; batchRecords?: never }
   | { recordId?: never; batchRecords: AntBatchRecord[] };
 
-const actions = {
-  "create-open": {
-    title: "创建并打开 Ant 实例", device: "在此设备创建并打开",
-    confirm: "短码一致，确认并打开", continue: "继续创建并打开", retry: "重试创建并打开",
-  },
-  "login-gpt": {
-    title: "在 Ant 登录 GPT", device: "在此设备登录 GPT",
-    confirm: "短码一致，确认并登录 GPT", continue: "继续登录 GPT", retry: "重试登录 GPT",
-  },
+const labels = {
+  title: "创建并打开 Ant 实例", device: "在此设备创建并打开",
+  confirm: "短码一致，确认并打开", continue: "继续创建并打开", retry: "重试创建并打开",
 };
 
 const states: Record<AntInstanceTicket["status"], string> = {
@@ -30,14 +24,9 @@ const states: Record<AntInstanceTicket["status"], string> = {
   expired: "创建并打开请求已过期",
   invalidated: "创建并打开请求已失效",
 };
-const loginStates: Partial<typeof states> = {
-  claimed: "正在打开已配置的 GPT 登录实例",
-  failed: "未能启动 GPT 登录",
-  expired: "GPT 登录请求已过期",
-  invalidated: "GPT 登录请求已失效",
-};
-export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, batchRecords }: Target & {
-  userId: number; canLoginGPT?: boolean; outlookMailboxUsed?: boolean;
+
+export function AntBrowser({ userId, recordId, outlookMailboxUsed, batchRecords }: Target & {
+  userId: number; outlookMailboxUsed?: boolean;
 }) {
   const deviceKey = antDeviceKey(userId);
   const pairKey = recordId === undefined ? null : siteKey(`keymemo-ant-create-open-pair-${userId}-${recordId}`);
@@ -46,7 +35,6 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
   const [devices, setDevices] = useState<AntDevice[]>([]);
   const [choice, setChoice] = useState(device);
   const [pair, setPair] = useState<AntPairing | null>(null);
-  const [intent, setIntent] = useState<AntIntent>("create-open");
   const [ticket, setTicket] = useState<AntInstanceTicket | null>(null);
   const [runtime, setRuntime] = useState<{ ticket: string; state: "open" | "closed" } | null>(null);
   const [dialog, setDialog] = useState<Dialog>({ step: "closed" });
@@ -60,7 +48,6 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
   const revision = useRef(0);
   const status = ticket?.device_id === device ? ticket : null;
   const working = status?.status === "pending" || status?.status === "claimed";
-  const labels = actions[intent];
 
   const run = async (task: () => Promise<void>) => {
     if (locked.current) return;
@@ -86,10 +73,11 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
     const list = await api.antDevices();
     if (active.current) showDevices(list);
   };
-  const create = async (id: string, action: AntIntent) => {
+  const create = async (id: string) => {
     if (!id || recordId === undefined) return;
-    const next = await api.antCreateOpenInstance(recordId, id, action === "login-gpt");
+    const next = await api.antCreateOpenInstance(recordId, id);
     if (!active.current) return;
+    if (next.gpt_login) throw new Error("旧版 GPT 登录请求已停用。");
     revision.current++;
     rememberAntDevice(userId, id);
     sessionStorage.setItem(recordKey, String(recordId));
@@ -98,79 +86,78 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
     setTicket(next);
     setDialog({ step: "ticket", ticket: next.ticket });
     setOffline(false);
-    await desktop().KeyDesktopLink(antLink(action, next.ticket));
+    await desktop().KeyDesktopLink(antLink("create-open", next.ticket));
   };
-  const openOnDevice = async (target: AntDevice, action: AntIntent) => {
+  const openOnDevice = async (target: AntDevice) => {
     if (batchRecords) {
       rememberAntDevice(userId, target.device_id);
       setDialog({ step: "batch", device: target });
     } else {
-      await create(target.device_id, action);
+      await create(target.device_id);
     }
   };
-  const rememberPair = (p: AntPairing, action: AntIntent) => {
+  const rememberPair = (p: AntPairing) => {
     if (!pairKey) return;
-    sessionStorage.setItem(pairKey, action === "login-gpt" ? `login-gpt:${p.pair_id}` : p.pair_id);
+    sessionStorage.setItem(pairKey, p.pair_id);
     sessionStorage.setItem(recordKey, String(recordId));
   };
-  const beginPair = async (action: AntIntent) => {
+  const beginPair = async () => {
     const p = await api.antPair();
     if (!active.current) return;
-    rememberPair(p, action);
+    rememberPair(p);
     setPair(p);
     setDialog({ step: "pair" });
     await desktop().KeyDesktopLink(antLink("pair", p.pair_id));
   };
-  const finishPair = async (p: AntPairing, action: AntIntent) => {
+  const finishPair = async (p: AntPairing) => {
     const d = p.confirmed ? p : await api.antConfirm(p);
     if (!active.current) return;
-    // Keep the intent through a failed network response, including after confirmation.
-    await openOnDevice(d, action);
+    await openOnDevice(d);
     if (active.current) {
       if (pairKey) sessionStorage.removeItem(pairKey);
       setPair(null);
     }
   };
-  const resumePair = async (saved: string, action: AntIntent) => {
+  const resumePair = async (saved: string) => {
+    // Discard legacy login requests without falling through to create-open.
+    if (saved.startsWith("login-gpt:")) {
+      if (pairKey) sessionStorage.removeItem(pairKey);
+      setDialog({ step: "closed" });
+      return true;
+    }
     let p: AntPairing;
     try {
-      p = await api.antPairing(saved.replace(/^login-gpt:/, ""));
+      p = await api.antPairing(saved);
     } catch (e) {
       if (!(e instanceof ApiError && e.status === 404)) throw e;
       if (active.current && pairKey) sessionStorage.removeItem(pairKey);
       return false;
     }
     if (active.current) {
-      rememberPair(p, action);
+      rememberPair(p);
       setPair(p);
       setDialog({ step: "pair" });
-      if (p.confirmed) await finishPair(p, action);
+      if (p.confirmed) await finishPair(p);
     }
     return true;
   };
-  const open = async (action: AntIntent) => {
-    setIntent(action);
+  const open = async () => {
     setDialog({ step: "launch" });
     const saved = pairKey && sessionStorage.getItem(pairKey);
-    if (saved && await resumePair(saved, action)) return;
+    if (saved && await resumePair(saved)) return;
     if (!active.current) return;
     const list = await api.antDevices();
     if (!active.current) return;
     const rememberedId = localStorage.getItem(deviceKey);
     const remembered = list.find((d) => d.device_id === rememberedId);
-    if (remembered) await openOnDevice(remembered, action);
-    else if (!list.length) await beginPair(action);
+    if (remembered) await openOnDevice(remembered);
+    else if (!list.length) await beginPair();
     else showDevices(list);
   };
-  const start = (action: AntIntent) => run(() => open(action));
   useEffect(() => {
     active.current = true;
     const saved = pairKey && sessionStorage.getItem(pairKey);
-    if (saved) {
-      const action = saved.startsWith("login-gpt:") ? "login-gpt" : "create-open";
-      setIntent(action);
-      void run(async () => { await resumePair(saved, action); });
-    }
+    if (saved) void run(async () => { await resumePair(saved); });
     return () => {
       active.current = false;
     };
@@ -205,8 +192,15 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
       try {
         const { instance } = await api.antInstanceOpen(recordId, device, req.signal);
         if (!alive || current !== req || revision.current !== ver) return;
-        setTicket(instance);
         setOffline(false);
+        if (instance?.gpt_login) {
+          setTicket(null);
+          clearRuntime();
+          setDialog((shown) => shown.step === "ticket" ? { step: "closed" } : shown);
+          delay = 30000;
+          return;
+        }
+        setTicket(instance);
         const live = instance?.runtime;
         const remaining = (live?.valid_for_ms ?? 0) - (performance.now() - started);
         window.clearTimeout(expiry);
@@ -218,9 +212,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
           clearRuntime();
         }
         if (instance?.status === "opened") {
-          const complete = instance.gpt_login
-            ? instance.gpt_login === "started"
-            : live?.state === "open" && remaining > 0 && instance.credential_status !== "failed";
+          const complete = live?.state === "open" && remaining > 0 && instance.credential_status !== "failed";
           if (complete) {
             setDialog((shown) =>
               shown.step === "ticket" && shown.ticket === instance.ticket ? { step: "closed" } : shown,
@@ -296,43 +288,25 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
   const liveState = status?.status === "opened" && runtime?.ticket === status.ticket && !offline ? runtime.state : undefined;
   const instanceStatus = status && (
     <p role="status" data-testid="ant-instance-status">
-      {liveState === "open" ? "Ant 实例已打开" : liveState === "closed" ? "Ant 实例已关闭" :
-        (status.gpt_login ? loginStates[status.status] : undefined) ?? states[status.status]}
-      {status.reason && ` · ${status.gpt_login && status.reason === "profile_unavailable" ?
-        "请在本机 Ant 设置中选择可用的「GPT 登录实例」。" : antFailureReason(status.reason)}`}
+      {liveState === "open" ? "Ant 实例已打开" : liveState === "closed" ? "Ant 实例已关闭" : states[status.status]}
+      {status.reason && ` · ${antFailureReason(status.reason)}`}
     </p>
   );
-  const receipts = status?.status === "opened" && (
-    <>
-      {status.credential_sync && (
-        <p role="status" class={status.credential_status === "failed" ? "err" : "muted"} data-testid="ant-credential-status">
-          {status.credential_status === "synced" ? (status.gpt_login ? "已取得本次 GPT 登录凭据" : "本次 GPT 凭据已同步") :
-            status.credential_status === "failed" ? (status.gpt_login ? "GPT 凭据同步失败，请重试登录。" : "GPT 凭据同步失败，请重新创建并打开。") :
-              "桌面端未确认本次 GPT 凭据同步。"}
-        </p>
-      )}
-      {status.gpt_login && status.credential_status === "synced" && (
-        <p role="status" class={status.gpt_login === "failed" ? "err" : "muted"} data-testid="ant-gpt-login-status">
-          {status.gpt_login === "started" ? "已交给 Ant 登录 GPT，请在设置的登录实例中查看进度。" :
-            status.gpt_login === "failed" ? "Ant 未能启动 GPT 登录。请确认目标实例已启用「登录 GPT」扩展，再重新打开实例并重试。" :
-              "等待 Ant 启动 GPT 登录。"}
-        </p>
-      )}
-    </>
+  const receipts = status?.status === "opened" && status.credential_sync && (
+    <p role="status" class={status.credential_status === "failed" ? "err" : "muted"} data-testid="ant-credential-status">
+      {status.credential_status === "synced" ? "本次 GPT 凭据已同步" :
+        status.credential_status === "failed" ? "GPT 凭据同步失败，请重新创建并打开。" :
+          "桌面端未确认本次 GPT 凭据同步。"}
+    </p>
   );
   return (
     <>
       <section class="ant-browser" data-testid="ant-browser" aria-label="Ant Browser">
         <div class="ant-controls ant-browser-actions">
-          <button type="button" data-testid="ant-create-paired-instance" title="需联网。将此记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码地址同步到所选实例" disabled={busy} onClick={() => start("create-open")}>
+          <button type="button" data-testid="ant-create-paired-instance" title="需联网。将此记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码地址同步到所选实例" disabled={busy} onClick={() => run(open)}>
             通过配对设备打开
           </button>
           {mode === "closed" && instanceStatus}
-          {canLoginGPT && (
-            <button type="button" data-testid="ant-login-gpt" title="需联网。在本机 Ant 设置的「GPT 登录实例」中使用这条记录登录" disabled={busy} onClick={() => start("login-gpt")}>
-              在 Ant 登录 GPT
-            </button>
-          )}
         </div>
         {mode === "closed" && receipts}
         {mode === "closed" && !status?.credential_sync && <p class="muted">打开时会将本记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码地址同步到所选实例。</p>}
@@ -353,7 +327,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
             </p>
           )}
           {mode === "launch" && (error
-            ? <button disabled={busy} onClick={() => start(intent)}>{labels.retry}</button>
+            ? <button disabled={busy} onClick={() => run(open)}>{labels.retry}</button>
             : <p role="status">正在连接 Ant Browser…</p>)}
           {mode === "device" && (
             <>
@@ -378,7 +352,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
                     ))}
                   </select>
                   <div class="ant-controls">
-                    <button disabled={busy || !chosenDevice} onClick={() => chosenDevice && run(() => openOnDevice(chosenDevice, intent))}>
+                    <button disabled={busy || !chosenDevice} onClick={() => chosenDevice && run(() => openOnDevice(chosenDevice))}>
                       {batchRecords ? "在此设备批量打开" : labels.device}
                     </button>
                     <button class="small" disabled={busy || !choice} onClick={() => setRevoking(true)}>
@@ -407,7 +381,7 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
                   确认撤销此设备
                 </button>
               )}
-              <button disabled={busy} onClick={() => run(() => beginPair(intent))}>
+              <button disabled={busy} onClick={() => run(beginPair)}>
                 配对这台电脑
               </button>
             </>
@@ -417,12 +391,11 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
               {pair.fingerprint ? (
                 <>
                   <p>{batchRecords ? `核对本机 Ant Browser 显示的短码。确认后将在这台设备上依次打开所选的 ${batchRecords.length} 条记录，并同步各自的登录凭据。` :
-                    intent === "login-gpt" ? "核对本机 Ant Browser 显示的短码。确认后会在本机 Ant 设置的「GPT 登录实例」中使用这条记录登录。" :
                     "核对本机 Ant Browser 显示的短码。确认并打开后，此实例可保存该记录的 GPT 邮箱、密码、2FA 种子，以及 Outlook 邮箱、密码和接码地址。"}</p>
                   <p>
                     <strong data-testid="ant-fingerprint">{pair.fingerprint}</strong> · {pair.label}
                   </p>
-                  <button disabled={busy} onClick={() => run(() => finishPair(pair, intent))}>
+                  <button disabled={busy} onClick={() => run(() => finishPair(pair))}>
                     {pair.confirmed ? labels.continue : labels.confirm}
                   </button>
                 </>
@@ -442,19 +415,15 @@ export function AntBrowser({ userId, recordId, canLoginGPT, outlookMailboxUsed, 
               {receipts}
               {status?.status === "opened" && !liveState && <p class="muted">上次打开成功，等待桌面端回报当前状态。</p>}
               {status?.status === "pending" && (
-                <p class="muted">
-                  {status.gpt_login
-                    ? "请使用 Ant 1.9.4-30 或更新版本，并在本机 Ant 设置中选择「GPT 登录实例」。升级后重启 Ant 和目标实例，再点击下方链接重试。"
-                    : `请使用支持「${labels.title}」的新版 Ant Browser。`}
-                </p>
+                <p class="muted">请使用支持「{labels.title}」的新版 Ant Browser。</p>
               )}
               {working && status && (
-                <button type="button" class="link" data-testid="ant-create-link" onClick={() => run(() => desktop().KeyDesktopLink(antLink(status.gpt_login ? "login-gpt" : "create-open", status.ticket)))}>
+                <button type="button" class="link" data-testid="ant-create-link" onClick={() => run(() => desktop().KeyDesktopLink(antLink("create-open", status.ticket)))}>
                   重新打开本机 Ant Browser
                 </button>
               )}
-              {!working && (status?.status !== "opened" || status.credential_status === "failed" || status.gpt_login === "failed") && (
-                <button disabled={busy} onClick={() => run(() => create(device, intent))}>
+              {!working && (status?.status !== "opened" || status.credential_status === "failed") && (
+                <button disabled={busy} onClick={() => run(() => create(device))}>
                   {labels.retry}
                 </button>
               )}

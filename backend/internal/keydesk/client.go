@@ -418,6 +418,19 @@ func (c *Client) Request(method, route, body string) Reply {
 		return Reply{409, `{"error":"recovery","message":"请先到同步中心核对网站恢复范围"}`}
 	}
 	if onlinePath.MatchString(u.Path) {
+		// Older webviews may still request a website login or a new plugin
+		// authorization. Only viewing and revoking legacy grants is supported.
+		if strings.HasSuffix(u.Path, "/gpt-plugin-grants") && method != "GET" && method != "DELETE" {
+			return Reply{405, `{"error":"local_only","message":"登录 GPT 仅使用 Ant 本机账号，无需网站授权"}`}
+		}
+		if method == "POST" && strings.HasSuffix(u.Path, "/ant-instance-opens") {
+			var request struct {
+				LoginGPT bool `json:"login_gpt"`
+			}
+			if json.Unmarshal([]byte(body), &request) != nil || request.LoginGPT {
+				return Reply{400, `{"error":"local_only","message":"请从 Ant 本机账号列表打开实例并登录 GPT"}`}
+			}
+		}
 		if c.status.State == "paused" {
 			return offline
 		}

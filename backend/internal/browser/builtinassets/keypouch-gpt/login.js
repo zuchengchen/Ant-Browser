@@ -19,8 +19,8 @@ const messages = {
   sessionEnded: ['manual', 'OpenAI 登录会话已结束，请在 ChatGPT 账号菜单中重新添加账号。'],
   challenge: ['manual', '请在登录标签页中完成人机验证。'],
   emailCode: ['manual', '请在登录标签页中完成邮箱或短信验证。'],
-  authenticator: ['manual', '请在登录标签页中填写身份验证器验证码，或在 KeyPouch 检查 2FA 密钥。'],
-  totpRejected: ['failed', 'OpenAI 未接受身份验证器动态码，本机 2FA 已标记为失效。'],
+  authenticator: ['manual', '请在登录标签页中填写身份验证器验证码，或在 Ant 本机账号记录中检查 2FA 密钥。'],
+  totpRejected: ['failed', 'OpenAI 未接受身份验证器动态码。'],
   passwordRequired: ['manual', '这条记录没有登录密码，请在登录标签页中继续。'],
   passwordIdentity: ['manual', '未能确认密码页的邮箱，请在登录标签页核对账号后继续。'],
   passwordSubmitted: ['submitted', '已在 OpenAI 授权页提交密码，请在该页继续。'],
@@ -51,7 +51,7 @@ function result(reason) {
   return { status, message }
 }
 
-// KeyPouch uses Base32, HMAC-SHA1, six digits and a 30-second time step.
+// Local authenticator seeds use Base32, HMAC-SHA1, six digits and a 30-second time step.
 // Derive each code in the extension page. Only that code goes to the form.
 async function authenticatorCode(secret, now) {
   const data = []

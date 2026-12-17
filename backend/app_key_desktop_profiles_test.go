@@ -275,13 +275,14 @@ func TestKeyDesktopProtectsPendingSecretsAndConflicts(t *testing.T) {
 	if err := run(); err != nil {
 		t.Fatal(err)
 	}
+	g.LoginBinding = "" // Refresh drops obsolete website receipt bindings.
 	original := *r
 	r.Email, r.GroupName = "renamed@example.invalid", "do not append"
 	if err := run(); err == nil {
 		t.Fatal("renamed while password was still pending")
 	}
 	if got, err := a.readLocalGPTCredential(id); err != nil || got == nil || *got != *g {
-		t.Fatal("lost unacknowledged password, seed or login binding")
+		t.Fatal("lost pending login secrets or retained the legacy website binding")
 	}
 	if a.browserMgr.Profiles[id].ProfileName != original.Email || ugCompatCount(t, a, "SELECT count(*) FROM browser_groups WHERE group_name=?", r.GroupName) != 0 {
 		t.Fatal("renamed or changed membership on conflict")

@@ -2,7 +2,7 @@
 import { openSyncCenter } from "../navigation";
 import { desktop, listen } from "../desktop";
 import { AntBrowser } from "./AntBrowser";
-import { GPTPluginAccess, isPluginEmail } from "./GPTPluginGrants";
+import { GPTPluginAccess } from "./GPTPluginGrants";
 import type { ComponentChildren } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
@@ -1253,8 +1253,7 @@ export function RecordPanel(props: {
             </section>
           )}
           {props.antUserId && !rec.deleted_at && (
-            <AntBrowser userId={props.antUserId} recordId={rec.id} canLoginGPT={isPluginEmail(rec.username.trim())}
-              outlookMailboxUsed={rec.outlook_mailbox_used === true} />
+            <AntBrowser userId={props.antUserId} recordId={rec.id} outlookMailboxUsed={rec.outlook_mailbox_used === true} />
           )}
           <div class="actions export-actions">
             <button class="primary" data-testid="edit-record-bottom" disabled={busy} onClick={startEdit}>

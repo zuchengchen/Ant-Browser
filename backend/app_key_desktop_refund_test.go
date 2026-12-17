@@ -95,8 +95,8 @@ func TestKeyDesktopRefundUsesSelectedRecordOnceWithoutPairing(t *testing.T) {
 	}
 	select {
 	case got := <-probe.requested:
-		if got.ticket != "" || got.attempt != "" || got.record != store.rec.ID || got.email != store.rec.Email {
-			t.Fatal("desktop login sent a ticket or the wrong account")
+		if got.record != store.rec.ID || got.email != store.rec.Email {
+			t.Fatal("desktop login sent the wrong account")
 		}
 	default:
 		t.Fatal("no one-time login in the refund instance")

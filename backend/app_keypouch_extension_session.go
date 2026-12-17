@@ -56,8 +56,6 @@ func installGPTSessionWithReport(ctx context.Context, port int, profileDir, exte
 			if issue != nil {
 				if report := issue(strings.TrimSuffix(root, "/")); report != nil {
 					fields["desktopLogin"] = report
-					delete(fields, "loginBinding")
-					delete(fields, "loginAttempt")
 				}
 			}
 			args = []map[string]any{{"value": fields}}
@@ -70,28 +68,20 @@ func installGPTSessionWithReport(ctx context.Context, port int, profileDir, exte
 }
 
 func gptCredentialFields(credential localGPTCredential) map[string]any {
-	fields := map[string]any{
+	return map[string]any{
 		"site": credential.Site, "recordId": credential.RecordID, "email": credential.Email,
-		"password": credential.Password, "totpSecret": credential.TOTPSecret, "rawInfo": credential.RawInfo,
+		"password": credential.Password, "totpSecret": credential.TOTPSecret,
 	}
-	if credential.LoginBinding != "" {
-		fields["loginBinding"] = credential.LoginBinding
-	}
-	if credential.LoginAttempt != "" {
-		fields["loginAttempt"] = credential.LoginAttempt
-	}
-	return fields
 }
 
-// A desktop request has no web ticket. Resolve its account only after the
-// browser directory and the exact extension document have been verified.
-func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, ticket string, load func() (localGPTCredential, error)) error {
+// Resolve the local account only after verifying the browser directory and extension document.
+func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir string, load func() (localGPTCredential, error)) error {
 	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, gptRequestPage, false, true, nil, func(page gptSessionCall, objectID, _ string) error {
 		credential, err := load()
 		if err != nil {
 			return err
 		}
-		launch := `async function (ticket, record) {
+		launch := `async function (record) {
 			try {
 				const url = new URL(location.href)
 				if (!url.searchParams.has('keypouch-login') && url.hash !== '#keypouch-login') {
@@ -99,11 +89,10 @@ func launchGPTSession(ctx context.Context, port int, profileDir, extensionDir, t
 					history.replaceState(null, '', url.pathname + url.search + url.hash)
 				}
 			} catch {}
-			const {startRequestedLogin, startDesktopLogin} = await import(chrome.runtime.getURL('accounts.js'))
-			if (ticket === '') return await startDesktopLogin(record)
-			return await startRequestedLogin(ticket, record)
+			const {startDesktopLogin} = await import(chrome.runtime.getURL('accounts.js'))
+			return await startDesktopLogin(record)
 		}`
-		args := []map[string]any{{"value": ticket}, {"value": gptCredentialFields(credential)}}
+		args := []map[string]any{{"value": gptCredentialFields(credential)}}
 		switch extensionHandoffValue(page, objectID, launch, args) {
 		case true:
 			return nil

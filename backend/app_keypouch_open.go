@@ -26,7 +26,6 @@ type keyPouchOpenClaim struct {
 	GroupID               int64  `json:"group_id"`
 	GroupName             string `json:"group_name"`
 	CredentialSync        bool   `json:"credential_sync"`
-	LoginReporting        bool   `json:"login_reporting"`
 	OpenOutlook           bool   `json:"open_outlook,omitempty"`
 	OutlookCredentials    bool   `json:"outlook_credentials,omitempty"`
 	OutlookCredentialSync *bool  `json:"outlook_credential_sync,omitempty"`

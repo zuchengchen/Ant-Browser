@@ -81,6 +81,9 @@ func HandleKeyPouchLink(a *App, raw string, focusWindow func(int) bool) {
 }
 
 func (a *App) handleKeyPouchAction(ctx context.Context, action, ticket string, focusWindow func(int) bool) error {
+	if action == "login-gpt" {
+		return errors.New("KeyPouch 网页的 GPT 登录链接已停用。请在 Ant 中选择本机账号并发起登录。")
+	}
 	a.keyPouchActionMu.Lock()
 	defer a.keyPouchActionMu.Unlock()
 	if ctx.Err() != nil || a.browserMgr == nil {
@@ -112,7 +115,7 @@ func (a *App) pairKeyPouch(ctx context.Context, site, ticket string) error {
 	}
 	choice, err := keyPouchDialog(ctx, runtime.MessageDialogOptions{
 		Type: runtime.QuestionDialog, Title: "配对 KeyPouch",
-		Message: "允许 " + origin.Host + " 与这台电脑配对吗？从网页打开实例或登录 GPT 时，Ant 可接收该记录的登录凭据，并回报实例状态。",
+		Message: "允许 " + origin.Host + " 与这台电脑配对吗？从网页打开实例时，Ant 可接收该记录的登录凭据，并回报实例状态。",
 		Buttons: []string{"Yes", "No"}, DefaultButton: "No", CancelButton: "No",
 	})
 	if err != nil || !strings.EqualFold(choice, "Yes") {
@@ -165,9 +168,6 @@ func (a *App) openKeyPouchRecord(ctx context.Context, site, action, ticket strin
 	if outlookSync != nil && action != "create-open" || claim.OutlookCredentials && !claim.OpenOutlook ||
 		claim.OutlookCredentials && claim.OutlookCredentialSync != nil && !*claim.OutlookCredentialSync {
 		return errors.New("KeyPouch 返回的 Outlook 凭据请求无效")
-	}
-	if action == "login-gpt" {
-		return a.openKeyPouchGPTRecord(ctx, d, site, path, ticket, claim, focusWindow)
 	}
 	id, reason := a.keyPouchOpenProfile(ctx, site, claim, d)
 	if reason != "" {

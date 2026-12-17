@@ -17,13 +17,15 @@ test('desktop handoff and toolbar apply the same record identity checks', () => 
 
 const assets = new URL('../../backend/internal/browser/builtinassets/keypouch-gpt/', import.meta.url)
 
-test('the picker shows the packaged plugin version', async () => {
+test('the picker shows the packaged plugin version without website pairing controls', async () => {
   const html = await readFile(new URL('accounts.html', assets), 'utf8')
   const js = await readFile(new URL('accounts.js', assets), 'utf8')
   const css = await readFile(new URL('accounts.css', assets), 'utf8')
   const manifest = JSON.parse(await readFile(new URL('manifest.json', assets), 'utf8'))
-  assert.equal(manifest.version, '1.4.45')
-  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-45.js')
+  assert.equal(manifest.version, '1.4.46')
+  assert.equal(manifest.background.service_worker, 'toolbar-v1-4-46.js')
+  assert.deepEqual(manifest.optional_host_permissions ?? [], [])
+  assert.doesNotMatch(html, /id="(?:web-session|grant)"/)
   assert.match(html, /id="version"/)
   assert.match(js, /getManifest\?\.\(\)\?\.version/)
   assert.match(css, /#version/)
@@ -34,6 +36,7 @@ const passwordURL = 'https://auth.openai.com/log-in/password'
 const helpURL = 'https://help.openai.com/en/collections/3742473-chatgpt'
 const helpTab = { id: 42, windowId: 2, active: true, incognito: false, url: helpURL, status: 'complete' }
 const record = { id: source.recordId, site: source.site, email: source.email }
+const receiptURL = 'http://127.0.0.1:22222/gpt-login/receipt'
 
 function event() {
   const handlers = new Set()
@@ -53,13 +56,26 @@ function replaceGlobal(t, key, value) {
   })
 }
 
+function guardRequests(t, onFetch) {
+  let unexpected = 0
+  replaceGlobal(t, 'fetch', async (url, init) => {
+    if (url === receiptURL && onFetch) return onFetch(url, init)
+    unexpected++
+    throw new Error('unexpected request outside the mocked desktop receipt')
+  })
+  // An error may be caught by the UI, so check attempted requests independently.
+  t.after(() => assert.equal(unexpected, 0, 'unexpected network request'))
+}
+
 async function loadToolbar(t, chrome) {
+  guardRequests(t)
   chrome.storage ??= { onChanged: event() }
   replaceGlobal(t, 'chrome', chrome)
   await import(new URL('toolbar.js?case=' + crypto.randomUUID(), assets))
 }
 
 test('local metadata hides secrets, and each login reads a complete fresh snapshot of the same site and record', async t => {
+  guardRequests(t)
   let entry = source
   replaceGlobal(t, 'chrome', { storage: { session: { get: async key => ({ [key]: entry }) } } })
   const record = await localVault.account()
@@ -82,6 +98,7 @@ test('local metadata hides secrets, and each login reads a complete fresh snapsh
 })
 
 test('absent local storage, malformed snapshots and read failures are distinguished without exposing input', async t => {
+  guardRequests(t)
   const session = { get: async () => ({}) }
   replaceGlobal(t, 'chrome', { storage: { session } })
   assert.equal(await localVault.account(), null)
@@ -98,7 +115,7 @@ test('a bound password-page login retrieves only the selected password without a
   let entry = { recordId: source.recordId, email: source.email, site: source.site, password: source.password,
     get totpSecret() { assert.fail('unexpected TOTP access') }, get loginBinding() { assert.fail('unexpected login receipt') } }
   replaceGlobal(t, 'chrome', { storage: { session: { get: async () => ({ [localKey]: entry }) } } })
-  t.mock.method(globalThis, 'fetch', () => assert.fail('unexpected request'))
+  guardRequests(t)
   assert.deepEqual(await localVault.passwordRecord(), record)
   const signal = new AbortController().signal
   assert.deepEqual(await localVault.passwordLogin(record, signal), { email: source.email, password: source.password })
@@ -276,6 +293,7 @@ function uiElement() {
 }
 
 async function picker(t, options = {}) {
+  guardRequests(t, options.onFetch)
   const controls = new Map()
   const element = key => {
     if (!controls.has(key)) controls.set(key, uiElement())
@@ -285,7 +303,7 @@ async function picker(t, options = {}) {
     sendMessage: async () => { const clicked = state.clicked; state.clicked = false; return clicked },
   }
   const state = {
-    entry: options.entry, clicked: options.clicked ?? false, keyReads: 0, storageReads: 0, permissionChecks: 0,
+    entry: options.entry, clicked: options.clicked ?? false, storageReads: 0, permissionChecks: 0,
     targets: [], tabUpdates: [], removedTabs: [], injections: [], storageEvents: event(), runtime,
     queries: [], helpTab: options.helpTab, helpChecks: [], helpActions: [],
     targetURL: options.targetURL || 'https://chatgpt.com/', targetWindowId: options.targetWindowId ?? 2,
@@ -299,7 +317,10 @@ async function picker(t, options = {}) {
       state.storageReads++
       return { [localKey]: state.entry }
     } }, onChanged: state.storageEvents },
-    permissions: { contains: async () => { state.permissionChecks++; return false } },
+    permissions: {
+      contains: async () => { state.permissionChecks++; return false },
+      request: async () => { state.permissionChecks++; return false },
+    },
     tabs: { getCurrent: async () => state.missingCurrentTab ? undefined : ({ id: 23, windowId: 2, incognito: false, active: state.pickerActive }),
       get: async id => id === state.helpTab?.id ? state.helpTab : ({ id, windowId: state.targetWindowId, incognito: false, url: state.targetURL }),
       query: async query => {
@@ -341,11 +362,7 @@ async function picker(t, options = {}) {
     : { hash: options.requestPage ? '#keypouch-login' : '', search: '', href: options.requestPage ? 'chrome-extension://fixture/accounts.html#keypouch-login' : 'chrome-extension://fixture/accounts.html' })
   replaceGlobal(t, 'window', { addEventListener() {} })
   replaceGlobal(t, 'navigator', { locks: { request: (_name, _options, task) => task(options.busy ? null : {}) } })
-  replaceGlobal(t, 'fetch', async (url, init) => {
-    state.keyReads++
-    if (options.onFetch) return options.onFetch(url, init)
-    return { ok: true, json: async () => url.endsWith('/local-login-attempt') ? { attempt: options.attempt } : { site: source.site } }
-  })
+  t.after(() => assert.equal(state.permissionChecks, 0, 'unexpected website permission check'))
   const accounts = await import(new URL('accounts.js?case=' + crypto.randomUUID(), assets))
   await nextTurn()
   return { state, element, accounts }
@@ -354,10 +371,8 @@ async function picker(t, options = {}) {
 test('restoring or reloading the accounts page just shows local metadata. A toolbar click in its own tab starts exactly one login', async t => {
   const { state, element, accounts } = await picker(t, { entry: source })
   assert.equal(state.targets.length, 0)
-  assert.equal(accounts.startRequestedLogin('b'.repeat(32), source), false)
   assert.equal(accounts.startDesktopLogin(source), false)
   assert.equal(element('bound').hidden, false)
-  assert.equal(element('web-session').hidden, true)
   const [accountRow] = element('bound-account').children
   const [button] = accountRow.children
   const [label] = button.children
@@ -374,8 +389,6 @@ test('restoring or reloading the accounts page just shows local metadata. A tool
   ])
   assert.deepEqual(state.queries.map(query => query.windowId), [2])
   assert.deepEqual(state.helpChecks, [helpTab.id])
-  assert.equal(state.keyReads, 0)
-  assert.equal(state.permissionChecks, 0)
   assert(state.injections.every(action => !action.reauthenticateSameAccount))
   assert(!state.injections.some(action => action.desktopRefund))
   assert.match(element('status').textContent, /帮助/)
@@ -425,7 +438,6 @@ test('a toolbar click on an authenticated collection only checks that tab withou
   assert.deepEqual(state.helpChecks, [helpTab.id])
   assert.deepEqual(state.helpActions, [])
   assert.equal(state.storageReads, 0)
-  assert.equal(state.keyReads, 0)
   assert.deepEqual(state.removedTabs, [23])
 })
 
@@ -438,7 +450,6 @@ test('a signed-out collection requests the instance account for that tab without
   assert.deepEqual(state.targets, [])
   assert.deepEqual(state.helpActions, ['helpLogin'])
   assert.deepEqual(state.injections, [])
-  assert.equal(state.keyReads, 0)
   assert.deepEqual(state.removedTabs, [23])
 })
 
@@ -450,7 +461,6 @@ test('a Help Center tab that moved or navigated before the click was consumed ca
       assert.deepEqual(state.targets, [])
       assert.deepEqual(state.helpChecks, [])
       assert.deepEqual(state.injections, [])
-      assert.equal(state.keyReads, 0)
     })
   }
 })
@@ -483,46 +493,42 @@ test('only an explicit trusted click on the locally bound account opens a fresh 
   assert.deepEqual(state.tabUpdates, [])
 })
 
-test('a desktop request still starts when the request marker is a query string or appears after the picker module loads', async t => {
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
-  const late = await picker(t, { entry: source })
-  assert.equal(late.accounts.startRequestedLogin(ticket, entry), false)
-  globalThis.location.hash = '#keypouch-login'
-  assert.equal(await late.accounts.startRequestedLogin(ticket, entry), true)
-  const queried = await picker(t, { entry: source, requestPageSearch: '?keypouch-login=1' })
-  assert.equal(await queried.accounts.startRequestedLogin(ticket, entry), true)
-  assert.equal(queried.state.targets.length, 1)
-})
-
-test('a dedicated page consumes the requested account once and leaves the saved account alone', async t => {
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, recordId: 178, email: 'requested@example.test', loginBinding: ticket + '.' + 'c'.repeat(43) }
-  const { state, element, accounts } = await picker(t, {
-    requestPage: true, entry: source, attempt: 'a'.repeat(32),
-    rebindEmail: { email: 'rebind@example.test', at: Date.now() },
+test('an explicit desktop request accepts a query marker or a marker added after the picker loads', async t => {
+  await t.test('late hash', async t => {
+    const { accounts } = await picker(t, { entry: source })
+    assert.equal(accounts.startDesktopLogin(source), false)
+    globalThis.location.hash = '#keypouch-login'
+    assert.equal(await accounts.startDesktopLogin(source), true)
   })
-  assert.equal(state.targets.length, 0)
-  assert.equal(state.storageReads, 0)
-  await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
-  assert.equal(state.targets.length, 0)
-  assert.throws(() => accounts.startRequestedLogin('d'.repeat(32), entry), { code: 'login_request' })
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
-  assert.equal(state.targets.length, 1)
-  assert.equal(element('login-email').textContent, entry.email)
-  assert.equal(state.keyReads, 1)
-  assert.equal(state.storageReads, 0)
-  assert.equal(state.entry, source)
-  await nextTurn()
-  assert(state.injections.some(action => action.useAccountSwitcher))
-  assert(!state.injections.some(action => action.desktopRefund))
-  assert.deepEqual(state.removedTabs, [23])
-  assert.deepEqual(state.queries, [])
-  assert.equal(accounts.startRequestedLogin(ticket, entry), false)
-  assert.equal(state.targets.length, 1)
+  await t.test('query', async t => {
+    const { accounts, state } = await picker(t, { entry: source, requestPageSearch: '?keypouch-login=1' })
+    assert.equal(await accounts.startDesktopLogin(source), true)
+    assert.equal(state.targets.length, 1)
+  })
 })
 
-test('the local refund account can be read once and carries no remote login receipt', async () => {
+test('legacy request markers alone cannot start a login or expose a website handoff', async t => {
+  const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
+  const local = await import(new URL('local.js', assets))
+  assert.equal(local.requestedGPTLogin, undefined)
+  for (const marker of [{ requestPage: true }, { requestPageSearch: '?keypouch-login=1' }]) {
+    await t.test(marker.requestPage ? 'hash' : 'query', async t => {
+      const { state, element, accounts } = await picker(t, { ...marker, entry, clicked: true })
+      assert.equal(accounts.startRequestedLogin, undefined)
+      await state.runtime.onMessage.emit({ type: 'toolbar-click', tabId: 23 }, { id: 'fixture' })
+      await nextTurn()
+      assert.deepEqual(state.targets, [])
+      assert.deepEqual(state.injections, [])
+      assert.deepEqual(state.removedTabs, [])
+      assert.equal(state.storageReads, 0)
+      assert.match(element('status').textContent, /本机/)
+      assert.doesNotMatch(element('status').textContent, /授权|配对/)
+    })
+  }
+})
+
+test('the local refund account can be read once and carries no remote login receipt', async t => {
+  guardRequests(t)
   const { record, vault } = desktopGPTLogin(source)
   const signal = new AbortController().signal
   assert.deepEqual(await vault.login(record, signal), {
@@ -537,9 +543,7 @@ test('a refund uses the selected desktop account without pairing, receipts or ch
     requestPageSearch: '?keypouch-login=1', entry: source,
     rebindEmail: { email: 'rebind@example.test', at: Date.now() },
   })
-  const ticket = 'b'.repeat(32)
-  const signed = { ...entry, loginBinding: ticket + '.' + 'c'.repeat(43) }
-  assert.throws(() => accounts.startRequestedLogin(ticket, entry), { code: 'login_request' })
+  const signed = { ...entry, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
   assert.throws(() => accounts.startDesktopLogin(signed), { code: 'login_request' })
   assert.throws(() => accounts.startDesktopLogin({ ...entry, desktopLogin: { port: 1234, grant: 'c'.repeat(64) } }), { code: 'login_request' })
   assert.throws(() => accounts.startDesktopLogin({ ...entry, loginAttempt: 'a'.repeat(32) }), { code: 'login_request' })
@@ -550,10 +554,7 @@ test('a refund uses the selected desktop account without pairing, receipts or ch
   assert(state.injections.some(action => action.useAccountSwitcher && action.desktopRefund))
   assert.deepEqual(state.removedTabs, [23])
   assert.equal(accounts.startDesktopLogin(source), false)
-  assert.equal(accounts.startRequestedLogin(ticket, signed), false)
   assert.deepEqual(state.targets, [{ windowId: 2, url: 'https://chatgpt.com/', active: false }])
-  assert.equal(state.keyReads, 0)
-  assert.equal(state.permissionChecks, 0)
   assert.equal(state.storageReads, 0)
   assert.equal(state.entry, source)
 })
@@ -563,19 +564,8 @@ test('a local refund leaves the running login in control of the instance', async
   assert.equal(await accounts.startDesktopLogin(source), 'busy')
   assert.match(element('status').textContent, /另一个窗口正在登录 GPT/)
   assert.deepEqual(state.targets, [])
-  assert.equal(state.keyReads, 0)
-  assert.equal(state.storageReads, 0)
-})
-
-test('a desktop handoff reports a busy instance and shows why no login tab was opened', async t => {
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
-  const { state, element, accounts } = await picker(t, { requestPage: true, busy: true })
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), 'busy')
-  assert.match(element('status').textContent, /另一个窗口正在登录 GPT/)
-  assert.deepEqual(state.targets, [])
   assert.deepEqual(state.removedTabs, [])
-  assert.equal(state.keyReads, 0)
+  assert.equal(state.storageReads, 0)
 })
 
 test('a password-page click uses the existing OpenAI tab and makes no KeyPouch receipt or network request', async t => {
@@ -585,8 +575,6 @@ test('a password-page click uses the existing OpenAI tab and makes no KeyPouch r
   assert.equal(element('login-email').textContent, source.email)
   assert.match(element('status').textContent, /邮箱与所选账号不同/)
   assert.equal(state.storageReads, 1)
-  assert.equal(state.keyReads, 0)
-  assert.equal(state.permissionChecks, 0)
   assert.deepEqual(state.targets, [])
   assert.deepEqual(state.queries, [])
   assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
@@ -611,39 +599,14 @@ test('an unavailable password record or moved source window hands control back w
       assert.deepEqual(state.tabUpdates, refocused ? [[38, { active: true }]] : [])
       assert.deepEqual(state.targets, [])
       assert.deepEqual(state.injections, [])
-      assert.equal(state.keyReads, 0)
-      assert.equal(state.permissionChecks, 0)
     })
   }
 })
 
-test('a valid desktop request still starts when KeyPouch does not issue a receipt', async t => {
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
-  const { state, element, accounts } = await picker(t, { requestPage: true, entry: source })
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
-  assert.equal(state.targets.length, 1)
-  assert.equal(state.keyReads, 1)
-  assert.equal(state.storageReads, 0)
-  assert.equal(element('login-email').textContent, entry.email)
-})
-
-test('a desktop-provided login attempt starts without calling KeyPouch from the instance', async t => {
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, recordId: 178, email: 'requested@example.test', loginBinding: ticket + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
-  const { state, element, accounts } = await picker(t, { requestPage: true, entry: source, attempt: 'z'.repeat(32) })
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
-  assert.equal(state.targets.length, 1)
-  assert.equal(element('login-email').textContent, entry.email)
-  assert.equal(state.keyReads, 0)
-})
-
-test('a requested login still opens ChatGPT when the request tab has no window id', async t => {
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43), loginAttempt: 'a'.repeat(32) }
+test('a desktop login still opens ChatGPT when the request tab has no window id', async t => {
   const { state, accounts } = await picker(t, { requestPage: true, entry: source })
   state.missingCurrentTab = true
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
+  assert.equal(await accounts.startDesktopLogin(source), true)
   assert.deepEqual(state.targets, [{ url: 'https://chatgpt.com/', active: false }])
 })
 
@@ -658,18 +621,16 @@ test('a background login result leaves the current tab selected until the user o
   assert.deepEqual(state.tabUpdates, [[38, { active: true }]])
 })
 
-test('the picker offers a same-tab retry without consuming the KeyPouch request twice', async t => {
+test('the picker offers a same-tab retry without consuming the desktop request twice', async t => {
   let now = 0
   t.mock.method(Date, 'now', () => now)
   t.mock.method(globalThis, 'setTimeout', (fn, delay) => { now += delay; return setImmediate(fn) })
   t.mock.method(globalThis, 'clearTimeout', clearImmediate)
-  const ticket = 'b'.repeat(32)
-  const entry = { ...source, loginBinding: ticket + '.' + 'c'.repeat(43) }
   const { state, element, accounts } = await picker(t, {
-    requestPage: true, attempt: 'a'.repeat(32),
+    requestPage: true,
     targetURL: 'https://auth.openai.com/oauth/authorize', outcome: 'signInRedirect',
   })
-  assert.equal(await accounts.startRequestedLogin(ticket, entry), true)
+  assert.equal(await accounts.startDesktopLogin(source), true)
   for (let turn = 0; element('retry-redirect').hidden && turn < 50; turn++) await nextTurn()
   assert.equal(element('retry-redirect').hidden, false)
   assert.equal(element('show-gpt').hidden, false)
@@ -681,17 +642,22 @@ test('the picker offers a same-tab retry without consuming the KeyPouch request 
   await nextTurn()
   assert.equal(element('retry-redirect').hidden, true)
   assert.equal(element('status').textContent, '已确认此实例登录的是所选 ChatGPT 账号。')
+  assert.equal(accounts.startDesktopLogin(source), false)
   assert.equal(state.targets.length, 1)
-  assert.equal(state.keyReads, 1)
   assert.deepEqual(state.tabUpdates, [])
 })
 
-test('an unsynced toolbar action keeps the existing KeyPouch connection flow', async t => {
-  const { state, element } = await picker(t, { clicked: true })
-  assert.equal(state.targets.length, 0)
-  assert.equal(state.keyReads, 1)
-  assert.equal(state.permissionChecks, 1)
-  assert.equal(element('grant').hidden, false)
+test('missing local records explain what is missing without website authorization or selection', async t => {
+  for (const clicked of [false, true]) {
+    await t.test(clicked ? 'toolbar click' : 'page restored', async t => {
+      const { state, element } = await picker(t, { clicked })
+      assert.deepEqual(state.targets, [])
+      assert.deepEqual(state.injections, [])
+      assert.deepEqual(state.removedTabs, [])
+      assert.match(element('status').textContent, /本机/)
+      assert.doesNotMatch(element('status').textContent, /授权|选择|配对/)
+    })
+  }
 })
 
 test('refreshing or clearing this instance during an in-flight login stops the old attempt before the next submission', async t => {
@@ -707,80 +673,90 @@ test('refreshing or clearing this instance during an in-flight login stops the o
   assert(state.injections.every(action => !action.stage && !('value' in action)))
   assert.equal(element('status').textContent, '实例凭据已变更，请重新点击「登录 GPT」。')
   assert.equal(state.targets.length, 1)
-  assert.equal(state.keyReads, 0)
 })
 
-test('a synchronized original can report a single outcome without exposing its password, seed or session', async t => {
-  const { sendLoginResult } = await import('../../backend/internal/browser/builtinassets/keypouch-gpt/receipt.js')
-  const token = 'a'.repeat(32)
-  const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
-  replaceGlobal(t, 'chrome', { storage: { session: { get: async key => ({ [key]: entry }) } } })
-  const calls = []
-  t.mock.method(globalThis, 'fetch', async (url, request) => {
-    calls.push({ url, body: JSON.parse(request.body) })
-    assert.equal(request.credentials, 'omit')
-    assert.equal(request.redirect, 'error')
-    return new Response(JSON.stringify(url.endsWith('/local-login-attempt') ? { attempt: token } : {}))
-  })
-  const signal = new AbortController().signal
-  const record = await localVault.account()
-  const credentials = await localVault.login(record, signal)
-  assert.equal(credentials.attempt, token)
-  assert.equal(await sendLoginResult(record.site, token, record.email, undefined, signal), undefined)
-  assert.equal(await sendLoginResult(record.site, token, record.email, 'success', signal), true)
-  assert.deepEqual(calls, [
-    { url: source.site + '/api/gpt-plugin/local-login-attempt', body: { binding: entry.loginBinding } },
-    { url: source.site + '/api/gpt-plugin/login-result', body: { attempt: token, email: source.email, result: 'success' } },
-  ])
+test('without a desktop grant neither a fresh nor a legacy record contacts the website for a result', async t => {
+  const legacy = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
+  for (const [name, entry] of [
+    ['no binding', source],
+    ['legacy binding', legacy],
+    ['legacy binding and attempt', { ...legacy, loginAttempt: 'a'.repeat(32) }],
+  ]) {
+    await t.test(name, async t => {
+      const { state, element } = await picker(t, { entry, clicked: true, outcome: 'password', afterPassword: 'success' })
+      const credentials = await localVault.login(await localVault.account(), new AbortController().signal)
+      assert.equal(credentials.attempt, undefined)
+      assert.equal(credentials.loginAttempt, undefined)
+      assert.equal(credentials.loginBinding, undefined)
+      await waitForPicker(() => state.helpChecks.length, 'missing Help Center check after simulated success')
+      assert(state.injections.some(action => action.stage === 'password'))
+      assert.deepEqual(state.helpChecks, [helpTab.id])
+      assert.doesNotMatch(element('status').textContent, /同步|回填|已保存登录结果/)
+    })
+  }
 })
 
-async function waitForReceiptNotice(element) {
+async function waitForPicker(ready, message) {
   for (let i = 0; i < 100; i++) {
-    if (/回填|保存登录结果/.test(element('status').textContent)) return
+    if (ready()) return
     await new Promise(resolve => setTimeout(resolve, 40))
   }
-  assert.fail('missing terminal receipt message')
+  assert.fail(message)
+}
+
+function waitForReceiptNotice(element) {
+  return waitForPicker(() => /回填|保存登录结果|本机已标记 2FA/.test(element('status').textContent), 'missing terminal receipt message')
 }
 
 test('a login under the new email never uses the old email to claim or submit a result', async t => {
   const rebindEmail = { email: 'updated@example.test', at: Date.now() }
   const entry = { ...source, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
   const { state, element } = await picker(t, { entry, clicked: { rebind: true }, rebindEmail,
-    outcome: 'password', afterPassword: 'success', attempt: 'a'.repeat(32) })
+    outcome: 'password', afterPassword: 'success' })
   await waitForReceiptNotice(element)
   assert(state.injections.some(action => action.email === rebindEmail.email))
   assert(state.injections.some(action => action.stage === 'password'))
-  assert.equal(state.keyReads, 0)
   assert.match(element('status').textContent, /未回填到原记录/)
 })
 
 test('a current desktop login saves the verified address to the local queue via only its scoped grant', async t => {
   const binding = { port: 22222, grant: 'c'.repeat(64) }
   const attempt = 'a'.repeat(32)
-  const entry = { ...source, email: 'updated@example.test', desktopLogin: binding, loginBinding: 'b'.repeat(32) + '.' + 'c'.repeat(43) }
-  for (const [label, outcome, expected, reply, message] of [
-    ['accepted', 'success', 'success', { localSaved: true, supported: true }, /等待 KeyPouch 同步/],
-    ['rejected', 'credentialRejected', 'rejected', { localSaved: true, supported: true }, /等待 KeyPouch 同步/],
-    ['old server', 'success', 'success', { localSaved: true }, /尚未确认支持安全回填/],
-    ['conflict', 'success', 'success', null, /本机未确认保存登录结果/],
+  const loginBinding = 'b'.repeat(32) + '.' + 'c'.repeat(43)
+  const saved = { localSaved: true, supported: true }
+  const savedMessage = /本机已保存登录结果，Ant 将在后台同步/
+  for (const [label, outcome, expected, reply, message, extra] of [
+    ['accepted', 'success', 'success', saved, savedMessage],
+    ['accepted with legacy binding', 'success', 'success', saved, savedMessage, { loginBinding }],
+    ['rejected', 'credentialRejected', 'rejected', saved, savedMessage, { loginBinding }],
+    ['TOTP locally marked', 'totpRejected', 'totp_rejected', { localSaved: true }, /本机已标记 2FA 验证失败/],
+    ['TOTP unconfirmed', 'totpRejected', 'totp_rejected', {}, /本机未确认保存登录结果/],
+    ['old server', 'success', 'success', { localSaved: true }, /本机已保存登录结果，后台同步尚未确认支持/],
+    ['unconfirmed', 'success', 'success', { supported: true }, /本机未确认保存登录结果/],
+    ['conflict', 'success', 'success', null, /本机未确认保存登录结果/, { loginBinding, loginAttempt: 'z'.repeat(32) }],
   ]) {
     await t.test(label, async t => {
+      const entry = { ...source, email: 'updated@example.test', desktopLogin: binding, ...extra }
       const calls = []
       const onFetch = async (url, init) => {
-        calls.push({ url, credentials: init.credentials, redirect: init.redirect, body: JSON.parse(init.body) })
+        const { method, credentials, redirect, cache, referrerPolicy } = init
+        calls.push({ url, method, credentials, redirect, cache, referrerPolicy, body: JSON.parse(init.body) })
         if (calls.length === 1) return new Response(JSON.stringify({ attempt }))
         return reply ? new Response(JSON.stringify(reply)) : new Response('', { status: 409 })
       }
       const { state, element } = await picker(t, { entry, clicked: { rebind: true },
         rebindEmail: { email: entry.email, at: Date.now() }, outcome: 'password', afterPassword: outcome, onFetch })
       await waitForReceiptNotice(element)
-      const base = { url: 'http://127.0.0.1:22222/gpt-login/receipt', credentials: 'omit', redirect: 'error' }
+      const base = { url: receiptURL, method: 'POST', credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' }
       const identify = { grant: binding.grant, email: entry.email }
       assert.deepEqual(calls, [{ ...base, body: identify }, { ...base, body: { ...identify, attempt, result: expected } }])
       assert.match(element('status').textContent, message)
-      if (!reply?.supported) assert.deepEqual(state.removedTabs, [])
+      if (!reply?.localSaved) assert.doesNotMatch(element('status').textContent, /已标记|已保存登录结果/)
+      if (expected === 'totp_rejected') assert.doesNotMatch(element('status').textContent, /同步/)
+      if (!reply?.supported || !reply.localSaved) assert.deepEqual(state.removedTabs, [])
       assert(!JSON.stringify(state.injections).includes(binding.grant))
       assert(!JSON.stringify(state.injections).includes(attempt))
+      assert(!JSON.stringify(state.injections).includes(loginBinding))
     })
   }
 })
@@ -814,7 +790,7 @@ test('missing desktop confirmation never falls back to a stale paired login or h
       }
       const { state, element } = await picker(t, { entry, clicked: true, outcome: 'password', afterPassword: 'success', onFetch })
       await waitForReceiptNotice(element)
-      assert.deepEqual(calls, unavailable ? [] : ['http://127.0.0.1:22222/gpt-login/receipt'])
+      assert.deepEqual(calls, unavailable ? [] : [receiptURL])
       assert.match(element('status').textContent, /本机未确认保存登录结果/)
       assert.equal(state.removedTabs.length, 0)
     })

@@ -1,12 +1,10 @@
 import { accountEmail, normalizeVaultSite, VaultError } from './vault.js'
-
-import { desktopLoginAttempt, localLoginAttempt, receiptToken } from './receipt.js'
+import { desktopLoginAttempt } from './receipt.js'
 
 export const localKey = 'antLocalGPT'
 
-// The desktop writes one complete snapshot to this extension's trusted,
-// in-memory storage on startup or sync. An absent entry allows legacy login.
-// A broken entry is an error; falling back could select a different account.
+// Only Ant supplies the instance snapshot, held in trusted session storage.
+// Missing or invalid data must never trigger a website lookup.
 async function snapshot(passwordOnly = false) {
   let entry
   try {
@@ -68,38 +66,20 @@ export const localVault = {
   },
   async login(record, signal, report = true) {
     const entry = await selectedSnapshot(record, signal)
-    // A local grant is exclusive. A stale/locked desktop must not redirect
-    // this attempt to a web binding from an earlier credential snapshot.
     if (report && 'desktopLogin' in entry) {
       const attempt = await desktopLoginAttempt(entry.desktopLogin, entry.email, signal)
       signal.throwIfAborted()
       return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret,
         desktopLogin: entry.desktopLogin, attempt }
     }
-    const attempt = report && await localLoginAttempt(entry, signal)
-    signal.throwIfAborted()
-    return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret, ...(attempt && { attempt }) }
+    return { email: entry.email, password: entry.password, totpSecret: entry.totpSecret }
   },
 }
 
-export function requestedGPTLogin(ticket, value) {
-  const entry = validateLocalRecord(value)
-  if (!receiptToken(ticket) || typeof entry.loginBinding !== 'string' || !entry.loginBinding.startsWith(ticket + '.')) {
-    throw new VaultError('login_request')
-  }
-  const presetAttempt = receiptToken(value.loginAttempt)
-  return oneTimeGPTLogin(entry, (current, signal) => presetAttempt || localLoginAttempt(current, signal))
-}
-
+// A desktop request consumes one local record without changing the instance snapshot.
 export function desktopGPTLogin(value) {
-  const entry = validateLocalRecord(value)
+  let entry = validateLocalRecord(value)
   if ('loginBinding' in entry || 'loginAttempt' in entry || 'desktopLogin' in entry) throw new VaultError('login_request')
-  return oneTimeGPTLogin(entry)
-}
-
-// Each request owns its account for this tab only. Keep the instance's
-// saved account untouched and claim receipts only for signed web requests.
-function oneTimeGPTLogin(entry, getAttempt) {
   return {
     record: accountSummary(entry),
     vault: {
@@ -108,9 +88,7 @@ function oneTimeGPTLogin(entry, getAttempt) {
         entry = null
         signal.throwIfAborted()
         if (!current) throw new VaultError('login_request')
-        const attempt = await getAttempt?.(current, signal)
-        signal.throwIfAborted()
-        return { email: current.email, password: current.password, totpSecret: current.totpSecret, ...(attempt && { attempt }) }
+        return { email: current.email, password: current.password, totpSecret: current.totpSecret }
       },
     },
   }

@@ -18,8 +18,8 @@ function load(name, imports = {}, window, document) {
   const exports = {}
   const expose = name === 'main.tsx' ? '\nexports.Shell = Shell'
     : name === 'components/RecordPanel.tsx' ? '\nexports.LocalLoginNotice = LocalLoginNotice' : ''
-  compileFunction(source + expose, ['exports', 'require', 'window', 'document', 'sessionStorage'], { filename: file.pathname })(
-    exports, key => imports[key] ?? {}, window, document, window?.sessionStorage)
+  compileFunction(source + expose, ['exports', 'require', 'window', 'document', 'sessionStorage', 'localStorage'], { filename: file.pathname })(
+    exports, key => imports[key] ?? {}, window, document, window?.sessionStorage, window?.localStorage)
   return exports
 }
 
@@ -35,6 +35,36 @@ function probeRoot(t) {
   })
   return root
 }
+
+test('account details discard an old website login pairing without opening an instance', async t => {
+  const root = probeRoot(t)
+  const key = 'keymemo-ant-create-open-pair-12-7'
+  const saved = new Map([[key, 'login-gpt:obsolete']])
+  const window = {
+    sessionStorage: { getItem: name => saved.get(name), removeItem: name => saved.delete(name) },
+    localStorage: { getItem: () => null },
+  }
+  const calls = []
+  const api = new Proxy({}, { get: (_, action) => async () => { calls.push(action); throw Error('unexpected request') } })
+  const controls = new Set()
+  const jsx = (_, props) => { if (props['data-testid']) controls.add(props['data-testid']) }
+  const desktop = { siteKey: name => name, desktop: () => ({ KeyDesktopLink: link => calls.push(link) }) }
+  const { AntBrowser } = load('components/AntBrowser.tsx', {
+    'preact/hooks': hooks, 'preact/jsx-runtime': { jsx, jsxs: jsx },
+    '../api': { api, errMsg: () => 'failed', ApiError: Error }, '../desktop': desktop,
+    '../antRuntime': load('antRuntime', { './desktop': desktop }),
+  }, window)
+  function Probe() {
+    AntBrowser({ userId: 12, recordId: 7, canLoginGPT: true })
+    return null
+  }
+  act(() => render(h(Probe), root))
+  await act(settle)
+  assert.equal(saved.has(key), false)
+  assert.deepEqual(calls, [])
+  assert(controls.has('ant-create-paired-instance'))
+  assert(!controls.has('ant-login-gpt'))
+})
 
 test('batched desktop events refresh saved credentials and the current user without replacing a draft', async t => {
   const root = probeRoot(t)

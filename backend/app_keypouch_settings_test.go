@@ -3,7 +3,6 @@ package backend
 import (
 	"archive/zip"
 	"bytes"
-	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -11,12 +10,13 @@ import (
 	"strings"
 	"testing"
 
+	"ant-chrome/backend/internal/browser"
 	"ant-chrome/backend/internal/config"
 	"ant-chrome/backend/internal/database"
 	"ant-chrome/backend/internal/keypouch"
 )
 
-func TestKeyPouchExtensionSiteTracksSettingsAndRestart(t *testing.T) {
+func TestKeyPouchSettingsStayOutsideGPTLoginExtension(t *testing.T) {
 	app := newKeyPouchSettingsTestApp(t)
 	db, err := database.NewDB(filepath.Join(app.appRoot, "test.db"))
 	if err != nil {
@@ -34,62 +34,55 @@ func TestKeyPouchExtensionSiteTracksSettingsAndRestart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	siteFile := app.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory, "site.json"))
-	wantSite := func(want string) {
+	dir := app.resolveAppPath(filepath.Join("data", keyPouchExtensionDirectory))
+	siteFile := filepath.Join(dir, "site.json")
+	check := func(a *App, want string) {
 		t.Helper()
-		data, err := os.ReadFile(siteFile)
-		var settings map[string]string
-		if err != nil || json.Unmarshal(data, &settings) != nil || len(settings) != 1 || settings["site"] != want {
-			t.Fatalf("extension site = %q (%v), want %q", data, err, want)
+		if got := a.keyPouchSite(); got != want {
+			t.Fatalf("desktop site = %q, want %q", got, want)
+		}
+		if _, err := os.Lstat(siteFile); !os.IsNotExist(err) {
+			t.Fatalf("unexpected GPT extension site file, stat error = %v", err)
+		}
+		if err := browser.VerifyKeyPouchGPTFiles(dir); err != nil {
+			t.Fatalf("GPT extension installation changed: %v", err)
 		}
 	}
 	start(app)
-	wantSite("https://fallback.example.test")
+	const fallback = "https://fallback.example.test"
+	check(app, fallback)
 	const saved = "https://chosen.example.test"
 	if _, err := app.SaveKeyPouchSettings(saved + "/"); err != nil {
 		t.Fatal(err)
 	}
-	wantSite(saved)
+	check(app, saved)
 	if _, err := app.SaveKeyPouchSettings("https://user@invalid.example.test"); err == nil {
 		t.Fatal("invalid origin accepted")
 	}
-	wantSite(saved)
-	if err := os.Remove(siteFile); err != nil {
+	check(app, saved)
+
+	// A blocked legacy path should have no effect on desktop settings.
+	if err := os.Mkdir(siteFile, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := app.SaveKeyPouchSettings(""); err != nil || app.keyPouchSite() != fallback {
+		t.Fatalf("could not clear desktop settings: %v", err)
+	}
+	if _, err := app.SaveKeyPouchSettings(saved); err != nil {
 		t.Fatal(err)
 	}
 	restarted := NewApp(app.appRoot)
 	start(restarted)
-	wantSite(saved)
+	check(restarted, saved)
 	if err := restarted.ResetManagedSettings(); err != nil {
 		t.Fatal(err)
 	}
-	wantSite("https://fallback.example.test")
-
-	// An unwritable extension config must not commit a site change or block the rest of Ant.
-	if err := os.Remove(siteFile); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Mkdir(siteFile, 0700); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := restarted.SaveKeyPouchSettings(saved); err == nil || restarted.keyPouchSite() != "https://fallback.example.test" {
-		t.Fatalf("unwritable extension allowed an inconsistent save: %v", err)
-	}
-	start(restarted)
-	if !restarted.browserMgr.KeyPouchSiteUnavailable.Load() {
-		t.Fatal("failed configuration did not suspend this extension")
-	}
-	if err := os.Remove(siteFile); err != nil {
-		t.Fatal(err)
-	}
+	check(restarted, fallback)
 	t.Setenv("ANT_KEYPOUCH_URL", "")
 	if _, err := restarted.SaveKeyPouchSettings(""); err != nil {
 		t.Fatal(err)
 	}
-	wantSite("")
-	if restarted.browserMgr.KeyPouchSiteUnavailable.Load() {
-		t.Fatal("repair did not resume loading the extension")
-	}
+	check(restarted, "")
 }
 
 func TestBackupOmitsLocalKeyPouchExtensionSite(t *testing.T) {

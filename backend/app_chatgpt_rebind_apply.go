@@ -267,7 +267,7 @@ func (a *App) applyChatGPTRebindApplied(ctx context.Context, applied chatGPTRebi
 		if oldGPT != nil && !strings.EqualFold(oldGPT.Email, applied.To) {
 			next := *oldGPT
 			next.Email = applied.To
-			next.LoginBinding, next.LoginAttempt = "", ""
+			next.LoginBinding = ""
 			if err := next.Validate(); err != nil {
 				rollback()
 				return err

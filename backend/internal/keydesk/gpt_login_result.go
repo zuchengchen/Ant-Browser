@@ -32,8 +32,8 @@ func gptFingerprint(c keypouch.LocalGPTCredential) [32]byte {
 	return sha256.Sum256([]byte(encode([]any{c.Site, c.RecordID, c.Email, c.Password, c.TOTPSecret})))
 }
 
-// A nil grant without error means the original paired-device path owns the
-// receipt. A conflicting local binding must never fall through to that path.
+// Without a linked local record no receipt can be issued. A conflict or a
+// locked vault must not turn into a fallback to an older website binding.
 func (c *Client) GPTLoginGrant(ctx context.Context, profile string, delivered keypouch.LocalGPTCredential) (*GPTLoginGrant, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()

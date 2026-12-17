@@ -26,10 +26,10 @@ function OpenRecord({ record, deviceId, onResult }: {
       try {
         const receipt = issued
           ? (await api.antInstanceOpen(id, deviceId, request.signal)).instance
-          : await api.antCreateOpenInstance(id, deviceId, false, request.signal);
+          : await api.antCreateOpenInstance(id, deviceId, request.signal);
         if (!alive) return;
         setOffline(false);
-        if (!receipt || receipt.device_id !== deviceId || (issued && receipt.ticket !== issued)) {
+        if (!receipt || receipt.gpt_login || receipt.device_id !== deviceId || (issued && receipt.ticket !== issued)) {
           onResult({ id, status: "failed", message: "本次打开请求已失效" });
           return;
         }

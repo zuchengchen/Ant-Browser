@@ -661,7 +661,8 @@ test('an incorrect authenticator code after submit is a rejected TOTP seed', asy
   const outcome = await b.run()
   assert.equal(outcome.status, 'failed', outcome.message)
   assert.equal(outcome.verdict, 'totp_rejected')
-  assert.match(outcome.message, /2FA 已标记为失效/)
+  assert.match(outcome.message, /未接受身份验证器动态码/)
+  assert.doesNotMatch(outcome.message, /已标记|已保存/)
 })
 
 test('an unexpected ChatGPT logout page recovers into a fresh password login', async t => {
@@ -1015,7 +1016,7 @@ test('redirects cannot authorize the next password, change origins or restart an
   assert.ok(!b.calls.some(call => call.url === loginWith && (call.value || call.hasEmail)))
 })
 
-test('a paired account requests a fresh code only for its authenticator challenge', async t => {
+test('a verification code is needed only for an authenticator challenge', async t => {
   const selected = { email, password }
   const b = browser(t, { kind: 'password', text: email, next: {
     kind: 'totp', url: auth + '/mfa/totp', text: 'Enter the code from your authenticator app', next: verified,
@@ -2189,7 +2190,7 @@ test('the entire displayed Unicode address must match before any password reache
   assert.equal(b.clicks.length, 1)
 })
 
-test('missing or invalid KeyPouch TOTP seeds leave the authenticator input for the user', async t => {
+test('missing or invalid local TOTP seeds leave the authenticator input for the user', async t => {
   const challenge = { kind: 'totp', url: auth + '/mfa/totp', text: email + '\nEnter your authenticator code' }
   const b = browser(t, challenge)
   for (const seed of ['', 'not a valid 2fa seed 🌱']) {

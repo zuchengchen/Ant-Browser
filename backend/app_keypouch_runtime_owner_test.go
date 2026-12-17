@@ -85,8 +85,8 @@ type retainedGPTDebug struct {
 }
 
 type receivedGPTRequest struct {
-	ticket, email, attempt string
-	record                 int64
+	email  string
+	record int64
 }
 
 func testRetainedGPTDebug(t *testing.T, profileDir, extension string) *retainedGPTDebug {
@@ -182,20 +182,16 @@ func testRetainedCredentialDebug(t *testing.T, profileDir, extension, extensionI
 					email, _ := record["email"].(string)
 					probe.email.Store(email)
 					probe.writes.Add(1)
-				case len(args) == 2 && strings.Contains(f, "startRequestedLogin"):
-					ticketArg, _ := args[0].(map[string]any)
-					recordArg, _ := args[1].(map[string]any)
-					ticket, _ := ticketArg["value"].(string)
+				case len(args) == 1 && strings.Contains(f, "startDesktopLogin(record)"):
+					recordArg, _ := args[0].(map[string]any)
 					record, _ := recordArg["value"].(map[string]any)
-					if ticket == "" && (!strings.Contains(f, "if (ticket === '') return await startDesktopLogin(record)") ||
-						record["loginBinding"] != nil || record["loginAttempt"] != nil || record["password"] == nil || record["totpSecret"] == nil) {
+					if record["loginBinding"] != nil || record["loginAttempt"] != nil || record["password"] == nil || record["totpSecret"] == nil {
 						t.Error("unexpected local login handoff")
 					}
 					email, _ := record["email"].(string)
-					attempt, _ := record["loginAttempt"].(string)
 					id, _ := record["recordId"].(float64)
 					select {
-					case probe.requested <- receivedGPTRequest{ticket, email, attempt, int64(id)}:
+					case probe.requested <- receivedGPTRequest{email, int64(id)}:
 					default:
 						t.Error("unexpected extra GPT requests")
 					}

@@ -501,11 +501,6 @@ func replaceBuiltinExtensionFiles(sourceDir, targetDir string) error {
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
-		// KeyPouch suspends the extension when its configured site cannot be written.
-		// Leave a directory at the settings path intact for that check.
-		if err == nil && site.IsDir() && sourceDir == "builtinassets/keypouch-gpt" {
-			return errors.New("登录 GPT 插件的 site.json 是目录，无法保留站点配置")
-		}
 		if err == nil && site.Mode().IsRegular() && site.Size() <= 4096 {
 			data, err := os.ReadFile(siteFile)
 			if err != nil {

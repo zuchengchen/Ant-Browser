@@ -5,11 +5,8 @@ import { desktop, siteKey } from "./desktop";
 const EMPTY: ReadonlySet<number> = new Set();
 export const antDeviceKey = (userId: number) => siteKey(`keymemo-ant-device-${userId}`);
 
-export type AntIntent = "create-open" | "login-gpt";
-
-export function antLink(action: AntIntent | "pair", id: string) {
-  const command = action === "login-gpt" ? "login-gpt-in-instance" : action;
-  return `ant-browser://keypouch/${command}/${encodeURIComponent(id)}`;
+export function antLink(action: "create-open" | "pair", id: string) {
+  return `ant-browser://keypouch/${action}/${encodeURIComponent(id)}`;
 }
 
 const failureReasons: Record<string, string> = {

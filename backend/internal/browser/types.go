@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os/exec"
 	"sync"
-	"sync/atomic"
 	"time"
 )
 
@@ -187,8 +186,6 @@ type Manager struct {
 	BookmarkDAO                     BookmarkDAO
 	GroupDAO                        GroupDAO
 	ExtensionDAO                    ExtensionDAO
-	// Suppress the login extension while its local site file could be stale.
-	KeyPouchSiteUnavailable atomic.Bool
 }
 
 // XrayBridge Xray 桥接进程

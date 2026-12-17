@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
-	"runtime"
 	"slices"
 	"testing"
 )
@@ -31,9 +30,6 @@ func TestGPTCredentialDestinationMatchesBundledExtension(t *testing.T) {
 	if err := writeBuiltinExtensionFiles("builtinassets/keypouch-gpt", dir); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "site.json"), []byte(`{"site":"https://vault.example.test"}`), 0600); err != nil {
-		t.Fatal(err)
-	}
 	if err := VerifyKeyPouchGPTFiles(dir); err != nil {
 		t.Fatal(err)
 	}
@@ -45,7 +41,7 @@ func TestGPTCredentialDestinationMatchesBundledExtension(t *testing.T) {
 	}
 }
 
-func TestSyncRepairsKeyPouchGPTWithLeftoverScript(t *testing.T) {
+func TestSyncRepairsKeyPouchGPTWithLegacyFiles(t *testing.T) {
 	manager := newIsolationManager(t)
 	if err := manager.SyncBuiltinExtensions(); err != nil {
 		t.Fatal(err)
@@ -53,16 +49,6 @@ func TestSyncRepairsKeyPouchGPTWithLeftoverScript(t *testing.T) {
 	extension, err := manager.ExtensionDAO.Get(KeyPouchGPTExtensionID)
 	if err != nil {
 		t.Fatal(err)
-	}
-	site := filepath.Join(extension.InstallDir, "site.json")
-	settings := []byte(`{"site":"https://vault.example.test"}`)
-	if err := os.WriteFile(site, settings, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if runtime.GOOS != "windows" {
-		if err := os.Chmod(site, 0o600); err != nil {
-			t.Fatal(err)
-		}
 	}
 	if err := manager.ExtensionDAO.SetDefaultInstall(KeyPouchGPTExtensionID, false); err != nil {
 		t.Fatal(err)
@@ -73,32 +59,22 @@ func TestSyncRepairsKeyPouchGPTWithLeftoverScript(t *testing.T) {
 	if err := VerifyKeyPouchGPTFiles(extension.InstallDir); err != nil {
 		t.Fatalf("fresh extension failed credential verification: %v", err)
 	}
-	leftover := filepath.Join(extension.InstallDir, "toolbar-older-build.js")
-	if err := os.WriteFile(leftover, []byte("// previous build"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if VerifyKeyPouchGPTFiles(extension.InstallDir) == nil {
-		t.Fatal("credential verification accepted a leftover script")
-	}
-	if err := manager.SyncBuiltinExtensions(); err != nil {
-		t.Fatal(err)
-	}
-	if err := VerifyKeyPouchGPTFiles(extension.InstallDir); err != nil {
-		t.Fatalf("repaired extension failed credential verification: %v", err)
-	}
-	if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
-		t.Fatalf("leftover script was not removed: %v", err)
-	}
-	if got, err := os.ReadFile(site); err != nil || !slices.Equal(got, settings) {
-		t.Fatalf("KeyPouch site changed after repair: %q, %v", got, err)
-	}
-	if runtime.GOOS != "windows" {
-		info, err := os.Stat(site)
-		if err != nil {
+	for _, name := range []string{"site.json", "toolbar-older-build.js"} {
+		leftover := filepath.Join(extension.InstallDir, name)
+		if err := os.WriteFile(leftover, []byte("previous build"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if perm := info.Mode().Perm(); perm != 0o600 {
-			t.Fatalf("KeyPouch site permissions after repair = %o, want 600", perm)
+		if VerifyKeyPouchGPTFiles(extension.InstallDir) == nil {
+			t.Fatalf("verification accepted leftover %s", name)
+		}
+		if err := manager.SyncBuiltinExtensions(); err != nil {
+			t.Fatal(err)
+		}
+		if err := VerifyKeyPouchGPTFiles(extension.InstallDir); err != nil {
+			t.Fatalf("verification after repairing %s: %v", name, err)
+		}
+		if _, err := os.Lstat(leftover); !os.IsNotExist(err) {
+			t.Fatalf("leftover %s was not removed: %v", name, err)
 		}
 	}
 	repaired, err := manager.ExtensionDAO.Get(KeyPouchGPTExtensionID)

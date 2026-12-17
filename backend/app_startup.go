@@ -232,9 +232,6 @@ func (a *App) startupInitManagers(cfg *config.Config, db *database.DB) error {
 	if err := a.browserMgr.InstallDefaultExtensionsToConfiguredProfiles(); err != nil {
 		logger.New("Browser").Error("把最新内置插件写入全部实例失败", logger.F("error", err))
 	}
-	if err := a.syncKeyPouchExtensionSite(a.keyPouchSite()); err != nil {
-		logger.New("Browser").Error("初始化「登录 GPT」插件的站点失败", logger.F("error", err))
-	}
 	a.keyPouchActionMu.Unlock()
 	if err := a.syncSavedMofaExtensionSite(); err != nil {
 		logger.New("Browser").Error("初始化 MOFA 插件地址失败", logger.F("error", err))
