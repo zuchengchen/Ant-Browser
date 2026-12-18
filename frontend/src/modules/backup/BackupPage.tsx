@@ -476,7 +476,7 @@ export function BackupPage() {
             status={exportProgress.phase === 'error' ? 'error' : exportProgress.phase === 'warning' ? 'warning' : exportProgress.phase === 'done' ? 'success' : 'normal'}
             showInfo={false}
           />
-          {exportProgress.phase === 'uploading' && exportProgress.totalBytes && exportProgress.totalBytes > 0 && (
+          {exportProgress.phase === 'uploading' && (exportProgress.totalBytes ?? 0) > 0 && (
             <div className="flex items-center justify-between gap-3 text-xs text-[var(--color-text-muted)]">
               <span>
                 已上传 {formatBackupBytes(exportProgress.bytesTransferred)} / {formatBackupBytes(exportProgress.totalBytes)}

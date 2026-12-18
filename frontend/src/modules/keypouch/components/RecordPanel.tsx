@@ -3,7 +3,7 @@ import { openSyncCenter } from "../navigation";
 import { desktop, listen } from "../desktop";
 import { AntBrowser } from "./AntBrowser";
 import { GPTPluginAccess } from "./GPTPluginGrants";
-import type { ComponentChildren } from "preact";
+import type { ComponentChildren, VNode } from "preact";
 import { useEffect, useRef, useState } from "preact/hooks";
 import {
   api,
@@ -999,7 +999,7 @@ export function RecordPanel(props: {
     </div>
   );
 
-  const detailField = (f: Field, actions?: ComponentChildren) => {
+  const detailField = (f: Field, actions?: VNode | null) => {
     const v = rec?.fields[String(f.id)];
     const link = f.role === BILLING_INVOICE_ROLE ? invoiceLink(v) : undefined;
     return (
@@ -1024,9 +1024,10 @@ export function RecordPanel(props: {
     );
   };
 
+  const renderField = (field: Field) => editing ? editField(field) : detailField(field);
+
   const renderRow = (row: Field[]) => {
     const first = row[0];
-    const renderField = editing ? editField : detailField;
     if (first === expiryField) {
       const deadline = showGrace ? graceDeadline(fields, panelValues) : "";
       return (
@@ -1070,7 +1071,7 @@ export function RecordPanel(props: {
             <dt>账号盈利</dt>
             <dd class={profitClass(accountProfit)} data-testid={editing ? "input-account-profit" : "view-account-profit"}>{fmtProfit(accountProfit) || "—"}</dd>
           </dl>
-          {row.map(editing ? editField : detailField)}
+          {row.map(renderField)}
         </div>;
         return row.length ? renderRow(row) : null;
       });

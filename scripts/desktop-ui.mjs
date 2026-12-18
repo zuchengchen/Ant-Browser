@@ -371,6 +371,8 @@ check('恢复草稿默认显示全部敏感字段，可单项或统一隐藏，�
   await click('toggle-editor-secrets')
   await checkEditorVisibility(true)
   assert.equal(await id('input-password').inputValue(), secret)
+  await id('field-额度').fill('0')
+  await id('field-Amount charged').fill('0')
   await transfer('desktop-to-web', id('save-record-top'), webRow())
   await visible(id('record-view'))
   assert.equal(await id('view-field-智商情况').innerText(), '未知')
@@ -380,6 +382,23 @@ check('恢复草稿默认显示全部敏感字段，可单项或统一隐藏，�
   await textIncludes(id('view-password'), '••••')
   await textIncludes(id('view-totp-secret'), '••••')
   await textIncludes(id('totp-code'), '••••••')
+})
+check('详情分组没有额外数字，保留实际零值和备注操作', async () => {
+  const detail = id('record-view')
+  const billing = detail.getByRole('region', {name:'账单信息'})
+  for (const name of ['日期', '发票', '卡号后4位', '卡过期时间', '邮编']) {
+    assert.equal(await billing.getByTestId(`view-field-${name}`).innerText(), '—', name)
+  }
+  assert.equal(await billing.getByTestId('view-field-Amount charged').innerText(), '0')
+  assert.equal(await id('view-field-额度').innerText(), '0%')
+  const groupedFields = detail.locator('.record-section .field-row > dl[data-field-role]')
+  assert.equal(await groupedFields.locator('dd.note-actions').count(), 0)
+  assert.deepEqual(await groupedFields.evaluateAll(fields => fields.flatMap(field =>
+    Array.from(field.childNodes)
+      .filter(node => node.nodeType === Node.TEXT_NODE && node.textContent.trim() !== '')
+      .map(node => node.textContent.trim())
+  )), [])
+  await visible(detail.locator('dl[data-field-role="notes"] dd.note-actions').getByTestId('use-outlook-mailbox'))
   await assertNoSecret()
   await click('panel-close')
 })
