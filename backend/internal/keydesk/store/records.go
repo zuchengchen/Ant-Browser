@@ -691,8 +691,8 @@ func (s *Store) UpdateRecord(ctx context.Context, userID, id, version int64, in 
 	return s.view(r, true), nil
 }
 
-// AppendSettledPrefix marks the current username prefix without saving any other fields.
-// Records whose prefix already contains the marker are left unchanged.
+// AppendSettledPrefix marks the username prefix and sets the bound key refresh
+// field together. Retrying an applied mark leaves its version and history intact.
 func (s *Store) AppendSettledPrefix(ctx context.Context, userID, id int64) (Record, bool, error) {
 	const marker = "已结算"
 	s.wmu.Lock()
@@ -706,15 +706,41 @@ func (s *Store) AppendSettledPrefix(ctx context.Context, userID, id int64) (Reco
 	if err != nil {
 		return Record{}, false, err
 	}
-	if strings.Contains(old.prefix, marker) {
+	prefix, fieldsJSON := old.prefix, old.fieldsJSON
+	var changes []Change
+	if !strings.Contains(prefix, marker) {
+		prefix += marker
+		changes = append(changes, Change{Field: "prefix", Label: "用户名前缀", Old: old.prefix, New: prefix})
+	}
+	for _, f := range s.fields.all() {
+		if f.Role != "key_refreshed" || f.Archived || f.Type != FieldSelect || !contains(f.Options, "是") {
+			continue
+		}
+		key := strconv.FormatInt(f.ID, 10)
+		previous := old.fields[key]
+		if previous == "是" {
+			break
+		}
+		if old.fields == nil {
+			old.fields = make(map[string]any)
+		}
+		old.fields[key] = "是"
+		data, err := json.Marshal(old.fields)
+		if err != nil {
+			return Record{}, false, err
+		}
+		fieldsJSON = string(data)
+		changes = append(changes, Change{Field: key, Label: f.Name, Old: previous, New: "是"})
+		break
+	}
+	if len(changes) == 0 {
 		return s.view(old, true), false, nil
 	}
-	prefix := old.prefix + marker
-	if _, err := tx.ExecContext(ctx, `UPDATE record SET prefix = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`,
-		prefix, userID, now(), id); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE record SET prefix = ?, fields = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`,
+		prefix, fieldsJSON, userID, now(), id); err != nil {
 		return Record{}, false, err
 	}
-	return s.commitRecordChange(ctx, tx, userID, id, Change{Field: "prefix", Label: "用户名前缀", Old: old.prefix, New: prefix}, true)
+	return s.commitRecordChange(ctx, tx, userID, id, true, changes...)
 }
 
 func (s *Store) SetRecordLoggedIn(ctx context.Context, userID, id, version int64, loggedIn bool) (Record, bool, error) {
@@ -753,15 +779,15 @@ func (s *Store) setRecordFlag(ctx context.Context, userID, id, version int64, co
 		value, userID, now(), id); err != nil {
 		return Record{}, false, err
 	}
-	return s.commitRecordChange(ctx, tx, userID, id, Change{Field: column, Label: label, Old: previous, New: value}, false)
+	return s.commitRecordChange(ctx, tx, userID, id, false, Change{Field: column, Label: label, Old: previous, New: value})
 }
 
-func (s *Store) commitRecordChange(ctx context.Context, tx *sql.Tx, userID, id int64, change Change, full bool) (Record, bool, error) {
+func (s *Store) commitRecordChange(ctx context.Context, tx *sql.Tx, userID, id int64, full bool, changes ...Change) (Record, bool, error) {
 	r, err := s.getRaw(ctx, tx, id)
 	if err != nil {
 		return Record{}, false, err
 	}
-	if err := addHistory(ctx, tx, &id, userID, "update", []Change{change}); err != nil {
+	if err := addHistory(ctx, tx, &id, userID, "update", changes); err != nil {
 		return Record{}, false, err
 	}
 	entry, err := s.indexRecord(ctx, tx, id, r.meta(), r.fields)

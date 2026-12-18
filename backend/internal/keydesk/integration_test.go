@@ -565,9 +565,19 @@ func desktopBrowser(t *testing.T) {
 		need(t, count >= 3, "尺寸 %dx%d 缺少列表、详情或批量弹窗截图", size[0], size[1])
 	}
 	d.synced()
+	fields := decodeTest[[]store.Field](t, s.web.get(t, "/api/fields"))
+	refreshField := slices.IndexFunc(fields, func(field store.Field) bool {
+		return field.Role == "key_refreshed" && !field.Archived
+	})
+	need(t, refreshField >= 0, "缺少 key是否已刷 字段")
+	refreshKey := strconv.FormatInt(fields[refreshField].ID, 10)
 	eventually(t, "第二客户端收到网页和桌面修改", func() bool {
 		rows := decodeTest[struct{ Items []store.Record }](t, b.api.get(t, "/api/records")).Items
-		return len(rows) == 1 && rows[0].Prefix == "试用已结算" && rows[0].Version == s.web.read(t, rows[0].ID).Version
+		if len(rows) != 1 || rows[0].Prefix != "试用已结算" || rows[0].Fields[refreshKey] != "是" {
+			return false
+		}
+		webRecord := s.web.read(t, rows[0].ID)
+		return rows[0].Version == webRecord.Version && webRecord.Fields[refreshKey] == "是"
 	})
 	need(t, d.Status().Conflicts == 0, "正常编辑产生冲突")
 }

@@ -368,6 +368,9 @@ export function RecordPanel(props: {
   useEffect(() => cancelCopy, []);
 
   const refreshedField = fields.find((f) => f.role === "key_refreshed" && !f.archived);
+  const refreshedKey = refreshedField?.type === "select" && refreshedField.options.includes("是")
+    ? String(refreshedField.id)
+    : undefined;
   const refreshedAmount = fields.find((f) => f.role === "key_refreshed_amount" && !f.archived);
   const subscriptionField = fields.find((f) => f.role === SUBSCRIPTION_ROLE && !f.archived);
   const subscription = rec && subscriptionField ? String(rec.fields[String(subscriptionField.id)] ?? "").trim() : "";
@@ -562,8 +565,12 @@ export function RecordPanel(props: {
     if (busyRef.current) return;
     if (mode === "edit") {
       const current = formRef.current;
-      if (!current.prefix.includes(SETTLED_PREFIX)) {
-        setForm({ ...current, prefix: current.prefix + SETTLED_PREFIX });
+      const prefix = current.prefix.includes(SETTLED_PREFIX) ? current.prefix : current.prefix + SETTLED_PREFIX;
+      const nextFields = refreshedKey && current.fields[refreshedKey] !== "是"
+        ? { ...current.fields, [refreshedKey]: "是" }
+        : current.fields;
+      if (prefix !== current.prefix || nextFields !== current.fields) {
+        setForm({ ...current, prefix, fields: nextFields });
       }
       return;
     }
@@ -575,7 +582,9 @@ export function RecordPanel(props: {
       if (!mounted.current) return;
       setRec((current) => current && current.version > updated.version ? current : updated);
       props.onSaved(updated);
-      toast("「已结算」前缀已保存");
+      toast(refreshedKey && updated.fields[refreshedKey] === "是"
+        ? "已保存结算标记，key是否已刷为「是」"
+        : "「已结算」前缀已保存");
     } catch (e) {
       if (mounted.current) setError(errMsg(e));
     } finally {
@@ -1112,9 +1121,10 @@ export function RecordPanel(props: {
   const username = rec ? renderUsername(rec) : "";
   const title = props.id === null ? "新建记录" : rec ? username || "（无用户名）" : "加载中…";
   const formDisabled = busy || !!duplicateConfirmation;
+  const settledPrefixTitle = "添加「已结算」前缀" + (refreshedKey ? "并将 key是否已刷设为「是」" : "");
   const settledPrefixButton = (position: "top" | "bottom") => (
     <button type="button" class={position === "top" ? "small" : undefined} data-testid={`settled-prefix-${position}`}
-      title={mode === "view" ? "在用户名前缀末尾添加「已结算」并立即保存" : "在用户名前缀末尾添加「已结算」"}
+      title={mode === "view" ? settledPrefixTitle + "，立即保存" : settledPrefixTitle}
       disabled={formDisabled} onClick={appendSettledPrefix}>
       {SETTLED_PREFIX}
     </button>
