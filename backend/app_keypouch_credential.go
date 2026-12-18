@@ -268,6 +268,14 @@ func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile,
 	if setupErr := a.publishChatGPTEmailSetupLocked(ctx, p, paths, credential); setupErr != nil {
 		logger.New("KeyPouch").Warn("GPT 邮箱登录凭据未写入扩展", logger.F("error", setupErr.Error()))
 	}
+	return a.transferGPTCredentialLocked(ctx, p, paths, credential, false)
+}
+
+func (a *App) ensureGPTCredentialLocked(ctx context.Context, p *BrowserProfile, paths []string, credential *localGPTCredential) error {
+	return a.transferGPTCredentialLocked(ctx, p, paths, credential, true)
+}
+
+func (a *App) transferGPTCredentialLocked(ctx context.Context, p *BrowserProfile, paths []string, credential *localGPTCredential, preserveCurrent bool) error {
 	dir, err := a.keyPouchGPTExtensionLocked(p, paths)
 	if err != nil {
 		return err
@@ -281,7 +289,7 @@ func (a *App) publishGPTCredentialLocked(ctx context.Context, p *BrowserProfile,
 	issue := func(origin string) any {
 		return a.issueGPTLoginLocked(ctx, p.ProfileId, p.DebugPort, origin, *credential)
 	}
-	return installGPTSessionWithReport(ctx, p.DebugPort, profileDir, dir, credential, issue)
+	return transferGPTSession(ctx, p.DebugPort, profileDir, dir, credential, issue, preserveCurrent)
 }
 
 func (a *App) keyPouchGPTExtensionLocked(p *BrowserProfile, paths []string) (string, error) {

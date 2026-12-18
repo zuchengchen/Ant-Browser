@@ -227,62 +227,22 @@ func openDeferredStartTargets(debugPort int, plan deferredStartTargetsPlan) erro
 	return openBrowserStartTargets(debugPort, plan.targets)
 }
 
-func (a *App) setProfileRuntimeWarning(profileId string, debugPort int, warning string) (*BrowserProfile, bool) {
-	return a.setProfileRuntimeWarningForMonitor(profileId, debugPort, warning, nil)
-}
-
-func (a *App) setProfileRuntimeWarningForMonitor(profileId string, debugPort int, warning string, monitor *browserProcessMonitor) (*BrowserProfile, bool) {
-	if a == nil || a.browserMgr == nil {
-		return nil, false
-	}
-
-	a.browserMgr.Mutex.Lock()
-	defer a.browserMgr.Mutex.Unlock()
-	if !a.browserProcessMonitorIsCurrentLocked(profileId, monitor) {
-		return nil, false
-	}
-
-	profile, exists := a.browserMgr.Profiles[profileId]
-	if !exists || profile == nil || !profile.Running || profile.DebugPort != debugPort {
-		return nil, false
-	}
-
-	if profile.RuntimeWarning == warning && profile.LastError == "" {
-		return copyBrowserProfileSnapshot(profile), false
-	}
-	profile.RuntimeWarning = warning
-	profile.LastError = ""
-	return copyBrowserProfileSnapshot(profile), true
-}
-
-func (a *App) finalizeDeferredStartTargets(profileId string, debugPort int) (*BrowserProfile, bool) {
-	return a.finalizeDeferredStartTargetsForMonitor(profileId, debugPort, nil)
-}
-
-func (a *App) finalizeDeferredStartTargetsForMonitor(profileId string, debugPort int, monitor *browserProcessMonitor) (*BrowserProfile, bool) {
-	if !a.browserProcessMonitorIsCurrent(profileId, monitor) {
-		return nil, false
-	}
-	plan := a.consumeDeferredStartTargets(profileId)
+// Startup pages may provide the first existing tab for background handoffs.
+// Open them while this process still owns the current profile and debug port.
+func (a *App) openDeferredStartTargetsLocked(profile *BrowserProfile, plan deferredStartTargetsPlan) {
 	if len(plan.targets) == 0 {
-		return nil, false
-	}
-	if !a.browserProcessMonitorIsCurrent(profileId, monitor) {
-		return nil, false
+		return
 	}
 
-	if err := openDeferredStartTargets(debugPort, plan); err != nil {
+	if err := openDeferredStartTargets(profile.DebugPort, plan); err != nil {
 		warning := deferredStartTargetsWarning(plan.targets, err)
-		snapshot, changed := a.setProfileRuntimeWarningForMonitor(profileId, debugPort, warning, monitor)
+		a.appendProfileRuntimeWarningLocked(profile.ProfileId, profile, warning)
 		logger.New("Browser").Warn("浏览器已就绪，但启动页延后打开失败",
-			logger.F("profile_id", profileId),
-			logger.F("debug_port", debugPort),
+			logger.F("profile_id", profile.ProfileId),
+			logger.F("debug_port", profile.DebugPort),
 			logger.F("target_count", len(plan.targets)),
 			logger.F("error", err.Error()),
 			logger.F("warning", warning),
 		)
-		return snapshot, changed
 	}
-
-	return nil, false
 }

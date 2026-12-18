@@ -97,7 +97,7 @@ async function connect(fromToolbar = false) {
     if (!local) {
       toolbarRequest = undefined
       showSection('connect', (helpAlreadySignedIn ? '帮助中心已经登录。' : '') +
-        '当前实例没有 Ant 本机账号记录，请从 Ant 账号列表打开对应实例后重新检查。', true)
+        '插件尚未收到本机账号。请在 Ant 账号列表点击「打开本机实例」或「切到本机实例」，此页收到账号后会自动更新。', true)
       return
     }
     if (fromToolbar === true && !helpAlreadySignedIn) {

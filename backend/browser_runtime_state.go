@@ -159,6 +159,7 @@ func (a *App) markProfileDebugReadyLocked(profile *BrowserProfile, debugPort int
 	profile.DebugReady = true
 	profile.RuntimeWarning = ""
 	profile.LastError = ""
+	a.openDeferredStartTargetsLocked(profile, a.consumeDeferredStartTargets(profile.ProfileId))
 	// Slow launches may reach the debugging port after the synchronous startup
 	// window. Newer kernels may need the same unpacked-extension load at this point.
 	monitor := a.browserProcessMonitors[profile.ProfileId]
@@ -243,10 +244,6 @@ func (a *App) waitBrowserDebugReadyAsync(profileId string, debugPort int, timeou
 		return
 	}
 
-	if warningSnapshot, warningChanged := a.finalizeDeferredStartTargetsForMonitor(profileId, debugPort, monitor); warningSnapshot != nil {
-		snapshot = warningSnapshot
-		changed = changed || warningChanged
-	}
 	if !changed {
 		return
 	}

@@ -330,6 +330,47 @@ func TestKeyDesktopRefusesOtherCredential(t *testing.T) {
 	}
 }
 
+func TestKeyDesktopWarmOpenRetriesGPTAfterDebugReady(t *testing.T) {
+	a, s := desktopProfileFixture(t)
+	ctx := context.Background()
+	var launch desktopLaunch
+	if err := a.prepareDesktopProfile(ctx, s, s.rec.ID, desktopOpen, nil, &launch); err != nil {
+		t.Fatal(err)
+	}
+	debug := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		_, _ = w.Write([]byte("[]"))
+	}))
+	defer debug.Close()
+	p := a.browserMgr.Profiles[launch.profileID]
+	p.Running, p.DebugPort = true, debug.Listener.Addr().(*net.TCPAddr).Port
+	const existing = "其他启动提示"
+	p.RuntimeWarning = existing
+	if reused, err := a.startDesktopProfile(ctx, s, launch, browserWorkspace{}); err != nil || reused.DebugPort != 0 || p.RuntimeWarning != existing {
+		t.Fatal("pending browser should leave credential delivery to the readiness path", err, reused, p.RuntimeWarning)
+	}
+
+	p.DebugReady = true
+	// The fixture has no installed built-in: opening the live browser should
+	// succeed and surface the failed GPT repair as a single runtime warning.
+	for i := 0; i < 2; i++ {
+		before := p.RuntimeWarning
+		reused, err := a.startDesktopProfile(ctx, s, launch, browserWorkspace{})
+		if err != nil || reused.DebugPort != p.DebugPort || p.RuntimeWarning != before {
+			t.Fatal("expected a successful reuse before repairing GPT", err, reused, p.RuntimeWarning)
+		}
+		replaced := reused
+		replaced.PID++
+		a.republishDesktopGPT(ctx, s, launch, replaced)
+		if p.RuntimeWarning != before {
+			t.Fatal("credential repair touched a different runtime")
+		}
+		a.republishDesktopGPT(ctx, s, launch, reused)
+		if want := joinBrowserStartWarnings(existing, gptSessionStartupWarning); p.RuntimeWarning != want {
+			t.Fatalf("warm open warning = %q, want %q", p.RuntimeWarning, want)
+		}
+	}
+}
+
 func TestKeyDesktopRuntimeAndLocalActions(t *testing.T) {
 	a, s := desktopProfileFixture(t)
 	if err := a.applyDesktopProfile(s, s.rec.ID, desktopCreate, nil); err != nil {

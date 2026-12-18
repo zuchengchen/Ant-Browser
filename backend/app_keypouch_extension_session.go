@@ -40,6 +40,10 @@ func installGPTSession(ctx context.Context, port int, profileDir, extensionDir s
 }
 
 func installGPTSessionWithReport(ctx context.Context, port int, profileDir, extensionDir string, credential *localGPTCredential, issue func(origin string) any) error {
+	return transferGPTSession(ctx, port, profileDir, extensionDir, credential, issue, false)
+}
+
+func transferGPTSession(ctx context.Context, port int, profileDir, extensionDir string, credential *localGPTCredential, issue func(origin string) any, preserveCurrent bool) error {
 	write := `async function () { await this.remove('antLocalGPT'); return true }`
 	args := []map[string]any{}
 	if credential != nil {
@@ -53,6 +57,21 @@ func installGPTSessionWithReport(ctx context.Context, port int, profileDir, exte
 	return withBuiltinExtensionPage(ctx, port, profileDir, extensionDir, "handoff.html", credential == nil, nil, nil, func(page gptSessionCall, objectID, root string) error {
 		if credential != nil {
 			fields := gptCredentialFields(*credential)
+			if preserveCurrent {
+				// Compare within the verified extension document. A matching session
+				// may have a login in progress using its existing receipt grant.
+				matches := `async function (record) {
+					const {antLocalGPT: current} = await this.get('antLocalGPT')
+					return !!current && Object.keys(record).every(key => current[key] === record[key])
+				}`
+				switch extensionHandoffValue(page, objectID, matches, []map[string]any{{"value": fields}}) {
+				case true:
+					return nil
+				case false:
+				default:
+					return errGPTSessionWrite
+				}
+			}
 			if issue != nil {
 				if report := issue(strings.TrimSuffix(root, "/")); report != nil {
 					fields["desktopLogin"] = report
@@ -65,6 +84,27 @@ func installGPTSessionWithReport(ctx context.Context, port int, profileDir, exte
 		}
 		return nil
 	})
+}
+
+// On i3 creating the first tab would tile and focus a new window. A debugger
+// can appear before Chromium has restored its first page, so allow that page
+// to arrive without creating a window ourselves.
+func waitForHandoffPage(ctx context.Context, port int) error {
+	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(40 * time.Millisecond)
+	defer tick.Stop()
+	for ctx.Err() == nil {
+		pages, err := keyPouchPageIDs(ctx, port)
+		if err == nil && len(pages) > 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+		case <-tick.C:
+		}
+	}
+	return errBackgroundWindowRequiresOpen
 }
 
 func gptCredentialFields(credential localGPTCredential) map[string]any {
@@ -170,38 +210,41 @@ func loadUnpackedGPTExtension(browser gptSessionCall, dir string) (string, error
 func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensionDir, pagePath string, allowUnloaded bool, retained *gptSessionTarget, checkExtension func(id string) (bool, error), apply func(page gptSessionCall, objectID, extensionRoot string) error) error {
 	version, err := waitBrowserDebugVersion(ctx, port)
 	if err != nil {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（等待调试接口）", errGPTCredentialTarget)
 	}
 	// Never follow a remote debugger URL supplied by the process on this port.
 	addr := "127.0.0.1:" + strconv.Itoa(port)
 	u, err := url.Parse(version.WebSocketDebuggerUrl)
 	if err != nil || u.Scheme != "ws" || u.Host != addr || u.User != nil || u.RawQuery != "" || u.Fragment != "" ||
 		!strings.HasPrefix(u.Path, "/devtools/browser/") {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（验证调试地址）", errGPTCredentialTarget)
 	}
 	browser, closeBrowser, err := chatGPTCDP(ctx, chatGPTPageTarget{Socket: u.String()})
 	if err != nil {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（连接浏览器调试接口）", errGPTCredentialTarget)
 	}
 	defer closeBrowser()
 	pages, err := keyPouchPageIDs(ctx, port)
 	if err != nil {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（读取实例标签页）", errGPTCredentialTarget)
 	}
 	params := map[string]any{"url": "chrome://version/", "background": true}
 	if len(pages) == 0 {
 		if backgroundTaskRequiresExistingWindow() {
-			return errBackgroundWindowRequiresOpen
+			if err := waitForHandoffPage(ctx, port); err != nil {
+				return err
+			}
+		} else {
+			// A first tab creates a window. Keep it minimized so it cannot
+			// cover the current window even on a WM that leaves focus alone.
+			params["newWindow"] = true
+			params["windowState"] = "minimized"
 		}
-		// A first tab creates a window. Keep it minimized so it cannot
-		// cover the current window even on a WM that leaves focus alone.
-		params["newWindow"] = true
-		params["windowState"] = "minimized"
 	}
 	tab, err := browser("Target.createTarget", params)
 	id, _ := tab["targetId"].(string)
 	if err != nil || id == "" {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（创建后台交接标签页）", errGPTCredentialTarget)
 	}
 	keepTab := false
 	defer func() {
@@ -223,13 +266,13 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 	}()
 	page, closePage, err := chatGPTCDP(ctx, chatGPTPageTarget{Socket: "ws://" + addr + "/devtools/page/" + url.PathEscape(id)})
 	if err != nil {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（连接后台交接标签页）", errGPTCredentialTarget)
 	}
 	defer closePage()
 	current, err := waitGPTSessionValue(ctx, page, `location.href === 'chrome://version/' && document.getElementById('profile_path')?.textContent || null`, true)
 	path, _ := current["value"].(string)
 	if err != nil || !filepath.IsAbs(path) || !sameGPTDirectory(profileDir, filepath.Dir(path)) {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（核对浏览器数据目录）", errGPTCredentialTarget)
 	}
 	extensions, listErr := browser(cdpMethodExtensionsGet, nil)
 	extensionsList := extensions["extensions"]
@@ -242,7 +285,7 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		}
 	}
 	if _, ok := extensionsList.([]any); !ok {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（读取内置扩展清单）", errGPTCredentialTarget)
 	}
 	extID := gptExtensionAt(extensionsList, extensionDir)
 	if extID != "" && checkExtension != nil {
@@ -277,12 +320,12 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 		}
 	}
 	if extID == "" {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（定位内置扩展）", errGPTCredentialTarget)
 	}
 	extensionRoot := "chrome-extension://" + extID + "/"
 	handoff := extensionRoot + pagePath
 	if err := navigateGPTSession(page, handoff); err != nil {
-		return err
+		return fmt.Errorf("%w（打开扩展交接页）", err)
 	}
 	// Tie the command to this exact extension document. A navigation
 	// between inspection and delivery invalidates objectId.
@@ -293,7 +336,7 @@ func withBuiltinExtensionPage(ctx context.Context, port int, profileDir, extensi
 	storage, err := waitGPTSessionValue(ctx, page, expr, false)
 	objectID, _ := storage["objectId"].(string)
 	if err != nil || objectID == "" {
-		return errGPTCredentialTarget
+		return fmt.Errorf("%w（等待扩展会话存储）", errGPTCredentialTarget)
 	}
 	err = apply(page, objectID, extensionRoot)
 	if retained != nil && err == nil {

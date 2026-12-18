@@ -32,10 +32,6 @@ func (a *App) waitBrowserProcess(profileId string, monitor *browserProcessMonito
 
 	if wasRunning && debugPort > 0 {
 		snapshot, changed := a.waitForBrowserDebugReadyForMonitor(profileId, debugPort, browserLauncherDetachGraceWindow, monitor)
-		if warningSnapshot, warningChanged := a.finalizeDeferredStartTargetsForMonitor(profileId, debugPort, monitor); warningSnapshot != nil {
-			snapshot = warningSnapshot
-			changed = changed || warningChanged
-		}
 		if snapshot != nil && changed {
 			if !a.browserProcessMonitorIsCurrent(profileId, monitor) {
 				return

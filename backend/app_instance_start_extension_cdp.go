@@ -29,13 +29,16 @@ const (
 
 	// extensionLoadBudget 是补齐插件的总时间预算。单个 CDP 调用在本机通常几十毫秒，
 	// 这里留足余量但避免个别插件卡住时把启动流程拖到几十秒。
-	extensionLoadBudget = 6 * time.Second
+	extensionLoadBudget      = 6 * time.Second
+	gptSessionStartupWarning = "GPT 登录凭据尚未就绪，请检查实例的内置扩展后重试"
 )
 
 func (a *App) loadProfileExtensionsLocked(profile *BrowserProfile, paths []string) {
 	warning, err := a.prepareProfileExtensionsLocked(context.Background(), profile, paths, false)
 	if err != nil {
-		warning = joinBrowserStartWarnings(warning, "GPT 登录凭据尚未就绪，请检查实例的内置扩展后重试")
+		logger.New("Browser").Warn("启动实例时无法准备 GPT 插件会话",
+			logger.F("profile_id", profile.ProfileId), logger.F("error", err.Error()))
+		warning = joinBrowserStartWarnings(warning, gptSessionStartupWarning)
 	}
 	a.appendProfileRuntimeWarningLocked(profile.ProfileId, profile, warning)
 }

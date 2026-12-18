@@ -18,6 +18,36 @@ import (
 	"github.com/gorilla/websocket"
 )
 
+func TestWaitForHandoffPageAllowsRestoredTabToAppear(t *testing.T) {
+	var polls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/json/list" {
+			t.Errorf("unexpected handoff probe %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		if polls.Add(1) == 1 {
+			_, _ = w.Write([]byte(`[{"id":"worker","type":"service_worker"}]`))
+			return
+		}
+		_, _ = w.Write([]byte(`[{"id":"restored","type":"page"}]`))
+	}))
+	defer server.Close()
+	port := server.Listener.Addr().(*net.TCPAddr).Port
+	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	defer cancel()
+	if err := waitForHandoffPage(ctx, port); err != nil {
+		t.Fatal(err)
+	}
+	if polls.Load() != 2 {
+		t.Fatalf("polled %d times, want two", polls.Load())
+	}
+	cancel()
+	if err := waitForHandoffPage(ctx, port); !errors.Is(err, errBackgroundWindowRequiresOpen) {
+		t.Fatalf("cancelled wait returned %v", err)
+	}
+}
+
 func TestKeyPouchCredentialRefreshBindsRecordAndClearsRemovedFields(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	app, _ := startPersistenceTestApp(t)

@@ -110,21 +110,7 @@ func (a *App) startBrowserProfileWithPlan(input browserStartInput, plan *browser
 				a.bindProfileProxyBridge(input.ProfileID, plan.acquiredProxyBridge)
 				plan.releaseProxyBridge = false
 			}
-			if len(plan.deferredStartTargets) > 0 {
-				deferredPlan := deferredStartTargetsPlan{targets: plan.deferredStartTargets, newTabs: plan.deferredStartNewTabs}
-				if err := openDeferredStartTargets(stableDebugPort, deferredPlan); err != nil {
-					warning := joinBrowserStartWarnings(profile.RuntimeWarning, deferredStartTargetsWarning(plan.deferredStartTargets, err))
-					profile.RuntimeWarning = warning
-					profile.LastError = ""
-					log.Warn("浏览器已就绪，但启动页延后打开失败",
-						logger.F("profile_id", input.ProfileID),
-						logger.F("debug_port", stableDebugPort),
-						logger.F("target_count", len(plan.deferredStartTargets)),
-						logger.F("error", err.Error()),
-						logger.F("warning", warning),
-					)
-				}
-			}
+			a.openDeferredStartTargetsLocked(profile, deferredStartTargetsPlan{targets: plan.deferredStartTargets, newTabs: plan.deferredStartNewTabs})
 
 			// Chrome 137+ 已移除 --load-extension，插件只能靠 CDP 的
 			// Extensions.loadUnpacked 补加载；旧内核走这一支会直接跳过。

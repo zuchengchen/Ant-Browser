@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"ant-chrome/backend/internal/keypouch"
+	"ant-chrome/backend/internal/logger"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
@@ -104,6 +105,7 @@ type desktopLaunch struct {
 type desktopOpenTarget struct {
 	batch           context.Context
 	name, directory string
+	reusedReady     browserRuntimeDetection
 }
 
 func (a *App) applyDesktopProfileContext(batch context.Context, store desktopProfileStore, id int64, action desktopProfileAction, confirm func(context.Context, keyPouchOpenClaim) bool) error {
@@ -122,7 +124,8 @@ func (a *App) applyDesktopProfileContext(batch context.Context, store desktopPro
 	// A full running-instance limit must not block another account's
 	// preparation, focusing a running window, stopping or changing sites.
 	release, _ := a.acquireInstanceLaunchSlotContext(batch, launch.profileID)
-	if err := a.startDesktopProfile(batch, store, launch, workspace); err != nil {
+	reused, err := a.startDesktopProfile(batch, store, launch, workspace)
+	if err != nil {
 		release()
 		return err
 	}
@@ -130,12 +133,40 @@ func (a *App) applyDesktopProfileContext(batch context.Context, store desktopPro
 	if reason := a.focusKeyPouchWindowInWorkspace(launch.ctx, launch.profileID, keypouch.DesktopFocus, workspace); reason != "" {
 		return desktopProfileFailure(reason)
 	}
+	if reused.DebugPort > 0 {
+		// An already-running browser may need the explicit Open above to
+		// restore its first window. Repair without activating another tab.
+		a.republishDesktopGPT(batch, store, launch, reused)
+	}
 	return nil
 }
 
-func (a *App) startDesktopProfile(batch context.Context, store desktopProfileStore, launch desktopLaunch, workspace browserWorkspace) error {
+func (a *App) startDesktopProfile(batch context.Context, store desktopProfileStore, launch desktopLaunch, workspace browserWorkspace) (browserRuntimeDetection, error) {
 	a.keyPouchActionMu.Lock()
 	defer a.keyPouchActionMu.Unlock()
+	if err := a.verifyDesktopLaunchLocked(batch, store, launch); err != nil {
+		return browserRuntimeDetection{}, err
+	}
+	target := &desktopOpenTarget{batch: batch, name: launch.record.Email, directory: launch.directory}
+	_, err := a.startBrowserInstanceWithInput(browserStartInput{
+		ProfileID:   launch.profileID,
+		desktopOpen: target,
+		workspace:   workspace,
+	})
+	if err != nil {
+		if errors.Is(err, errDesktopProfileChanged) {
+			return browserRuntimeDetection{}, err
+		}
+		if batch.Err() != nil {
+			return browserRuntimeDetection{}, errDesktopBatchStopped
+		}
+		return browserRuntimeDetection{}, desktopProfileFailure("open_failed")
+	}
+	return target.reusedReady, nil
+}
+
+// The account can change while waiting for admission or its window.
+func (a *App) verifyDesktopLaunchLocked(batch context.Context, store desktopProfileStore, launch desktopLaunch) error {
 	if batch.Err() != nil {
 		return errDesktopBatchStopped
 	}
@@ -146,8 +177,6 @@ func (a *App) startDesktopProfile(batch context.Context, store desktopProfileSto
 	if stopped || launch.ctx.Err() != nil || rec.Site != a.keyPouchSite() {
 		return errDesktopProfileChanged
 	}
-	// Waiting for admission can take arbitrarily long. Revalidate both
-	// the local binding and the account before starting the process.
 	links, err := store.desktopLinks()
 	if err != nil || links[rec.ID] != launch.profileID || desktopProfileTaken(links, rec.ID, launch.profileID) {
 		return errDesktopProfileConflict
@@ -155,21 +184,50 @@ func (a *App) startDesktopProfile(batch context.Context, store desktopProfileSto
 	if latest, err := store.desktopProfile(rec.ID); err != nil || latest != rec {
 		return errDesktopProfileChanged
 	}
-	_, err = a.startBrowserInstanceWithInput(browserStartInput{
-		ProfileID:   launch.profileID,
-		desktopOpen: &desktopOpenTarget{batch: batch, name: rec.Email, directory: launch.directory},
-		workspace:   workspace,
+	return nil
+}
+
+func (a *App) republishDesktopGPT(batch context.Context, store desktopProfileStore, launch desktopLaunch, reused browserRuntimeDetection) {
+	a.keyPouchActionMu.Lock()
+	defer a.keyPouchActionMu.Unlock()
+	if a.verifyDesktopLaunchLocked(batch, store, launch) != nil {
+		return
+	}
+	ref := localGPTCredential{Site: launch.record.Site, RecordID: launch.record.ID, Email: launch.record.Email}
+	if ref.Validate() != nil {
+		return
+	}
+	m := a.browserMgr
+	m.Mutex.Lock()
+	defer m.Mutex.Unlock()
+	p := m.Profiles[launch.profileID]
+	if p == nil || p.DeletedAt != "" || !p.Running || !p.DebugReady || p.Pid != reused.PID || p.DebugPort != reused.DebugPort ||
+		p.ProfileName != ref.Email || m.ResolveUserDataDir(p) != launch.directory || !a.uniqueGPTProfileDirLocked(p) {
+		return
+	}
+	credential, err := a.readLocalGPTCredential(p.ProfileId)
+	if err == nil {
+		if credential == nil || credential.Site != ref.Site || credential.RecordID != ref.RecordID || credential.Email != ref.Email {
+			err = errDesktopProfileChanged
+		} else {
+			err = a.ensureGPTCredentialLocked(batch, p, m.ProfileExtensionLoadPaths(p), credential)
+		}
+	}
+	if batch.Err() != nil {
+		return
+	}
+	warnings := slices.DeleteFunc(strings.Split(p.RuntimeWarning, "；"), func(warning string) bool {
+		return warning == gptSessionStartupWarning
 	})
 	if err != nil {
-		if errors.Is(err, errDesktopProfileChanged) {
-			return err
-		}
-		if batch.Err() != nil {
-			return errDesktopBatchStopped
-		}
-		return desktopProfileFailure("open_failed")
+		logger.New("KeyPouch").Warn("打开运行中的实例时未能恢复 GPT 登录凭据",
+			logger.F("profile_id", p.ProfileId), logger.F("error", err.Error()))
+		warnings = append(warnings, gptSessionStartupWarning)
 	}
-	return nil
+	if warning := joinBrowserStartWarnings(warnings...); p.RuntimeWarning != warning {
+		p.RuntimeWarning = warning
+		a.emitBrowserInstanceUpdated(p)
+	}
 }
 
 func (a *App) prepareDesktopProfile(batch context.Context, store desktopProfileStore, id int64, action desktopProfileAction, confirm func(context.Context, keyPouchOpenClaim) bool, launch *desktopLaunch) error {

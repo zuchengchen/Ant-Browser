@@ -138,6 +138,9 @@ func (a *App) resolveBrowserStartProfile(input browserStartInput) (*BrowserProfi
 		if a.launchServer != nil && profile.DebugReady {
 			a.launchServer.SetActiveProfile(profile)
 		}
+		if input.desktopOpen != nil && profile.DebugReady {
+			input.desktopOpen.reusedReady = browserRuntimeDetection{PID: profile.Pid, DebugPort: profile.DebugPort}
+		}
 		a.emitBrowserInstanceStarted(profile, true)
 		return profile, true, nil
 	}
