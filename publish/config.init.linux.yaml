@@ -40,7 +40,13 @@ browser:
   bridge_custom_dns: ""
   default_fingerprint_args:
     - --fingerprint-brand=Chrome
-    - --fingerprint-platform=linux
+    - --fingerprint-platform=macos
+    - --lang=en-US
+    - --accept-lang=en-US,en
+    - --timezone=America/Los_Angeles
+    - --disable-non-proxied-udp
+    - --fingerprinting-canvas-image-data-noise
+    - --fingerprinting-client-rects-noise
   default_launch_args:
     - --disable-sync
     - --no-first-run

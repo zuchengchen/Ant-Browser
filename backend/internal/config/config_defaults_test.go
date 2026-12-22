@@ -1,6 +1,9 @@
 package config
 
 import (
+	"os"
+	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -8,12 +11,32 @@ import (
 )
 
 func TestDefaultFingerprintArgsIncludeEffectiveRuntimeArgs(t *testing.T) {
-	args := defaultFingerprintArgsForOS("windows")
+	args := DefaultConfig().Browser.DefaultFingerprintArgs
 	assertStringSliceContains(t, args, "--fingerprint-brand=Chrome")
-	assertStringSliceContains(t, args, "--fingerprint-platform=windows")
+	assertStringSliceContains(t, args, "--fingerprint-platform=macos")
+	assertStringSliceContains(t, args, "--lang=en-US")
+	assertStringSliceContains(t, args, "--accept-lang=en-US,en")
+	assertStringSliceContains(t, args, "--timezone=America/Los_Angeles")
 	assertStringSliceContains(t, args, "--disable-non-proxied-udp")
 	assertStringSliceContains(t, args, "--fingerprinting-canvas-image-data-noise")
 	assertStringSliceContains(t, args, "--fingerprinting-client-rects-noise")
+}
+
+func TestPublishedFingerprintDefaultsMatchDefaultConfig(t *testing.T) {
+	want := DefaultConfig().Browser.DefaultFingerprintArgs
+	for _, name := range []string{"config.init.yaml", "config.init.linux.yaml", "config.init.mac.yaml"} {
+		data, err := os.ReadFile(filepath.Join("..", "..", "..", "publish", name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cfg Config
+		if err := yaml.Unmarshal(data, &cfg); err != nil {
+			t.Fatalf("parse %s: %v", name, err)
+		}
+		if got := cfg.Browser.DefaultFingerprintArgs; !slices.Equal(got, want) {
+			t.Errorf("%s fingerprint defaults = %q, want %q", name, got, want)
+		}
+	}
 }
 
 func TestNormalizeConfigUpgradesLegacyMinimalDefaultFingerprintArgs(t *testing.T) {

@@ -3,7 +3,6 @@ package config
 import (
 	"fmt"
 	"path/filepath"
-	goruntime "runtime"
 	"strings"
 )
 
@@ -406,8 +405,14 @@ func DefaultConfig() *Config {
 			GCPercent:   100,
 		},
 		Browser: BrowserConfig{
-			UserDataRoot:              "data",
-			DefaultFingerprintArgs:    defaultFingerprintArgsForOS(goruntime.GOOS),
+			UserDataRoot: "data",
+			DefaultFingerprintArgs: appendEffectiveRuntimeFingerprintArgs([]string{
+				"--fingerprint-brand=Chrome",
+				"--fingerprint-platform=macos",
+				"--lang=en-US",
+				"--accept-lang=en-US,en",
+				"--timezone=America/Los_Angeles",
+			}),
 			DefaultLaunchArgs:         []string{"--disable-sync", "--no-first-run"},
 			DefaultStartURLs:          DefaultBrowserStartURLs(),
 			LightStartEnabled:         boolPtr(true),
@@ -503,23 +508,6 @@ func DefaultConfig() *Config {
 				DailyTime: "02:00",
 			},
 		},
-	}
-}
-
-func defaultFingerprintArgsForOS(goos string) []string {
-	platform := "windows"
-	switch strings.ToLower(strings.TrimSpace(goos)) {
-	case "darwin":
-		platform = "mac"
-	case "linux":
-		platform = "linux"
-	}
-	return []string{
-		"--fingerprint-brand=Chrome",
-		"--fingerprint-platform=" + platform,
-		"--disable-non-proxied-udp",
-		"--fingerprinting-canvas-image-data-noise",
-		"--fingerprinting-client-rects-noise",
 	}
 }
 
