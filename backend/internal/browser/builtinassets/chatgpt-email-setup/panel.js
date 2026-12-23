@@ -25,10 +25,12 @@ function render(record, current = {}, busy = false) {
   accountLabel.textContent = record ? `登录邮箱 ${record.email}` : '未找到本机原始信息'
   const items = current.step ? steps : []
   const currentIndex = current.step === 'done' ? items.length : items.findIndex(([id]) => id === current.step)
+  const state = current.manual ? 'manual' : current.failed ? 'failed' : busy ? 'active' : 'interrupted'
+  const suffix = { manual: '（需手动处理）', failed: '（失败）', interrupted: '（已中断）' }
   stepsList.replaceChildren(...items.map(([, label], index) => {
     const item = document.createElement('li')
-    item.textContent = label
-    item.dataset.state = index < currentIndex ? 'done' : index === currentIndex ? 'active' : ''
+    item.dataset.state = index < currentIndex ? 'done' : index === currentIndex ? state : ''
+    item.textContent = label + (suffix[item.dataset.state] || '')
     return item
   }))
   if (!record) {
@@ -36,8 +38,9 @@ function render(record, current = {}, busy = false) {
   } else {
     status.textContent = current.message || '请点击「开始登录并设密」，或使用工具栏中的「GPT 邮箱登录」图标。'
   }
-  start.hidden = start.disabled = !record || busy
   showChatGPT.hidden = !record || !Number.isInteger(taskTabId) || current.step === 'done'
+  start.disabled = !record || busy
+  start.hidden = start.disabled || (current.manual === true && !showChatGPT.hidden)
 }
 
 // The owning document releases its lock even if the tab closes before publishing a result.
@@ -128,7 +131,10 @@ async function runInPanel(record) {
       windowId: tab?.windowId, record, onStatus,
     })
   } catch (error) {
-    onStatus({ step: current.step, message: error.message || String(error), failed: true, tabId: error.tabId ?? current.tabId })
+    onStatus({
+      step: error.step ?? current.step, message: error.message || String(error),
+      failed: true, manual: error.manual === true, tabId: error.tabId ?? current.tabId,
+    })
   }
   return published
 }
@@ -166,7 +172,10 @@ start.addEventListener('click', () => {
 showChatGPT.addEventListener('click', async event => {
   if (!event.isTrusted || !Number.isInteger(taskTabId)) return
   const shown = await chrome.runtime.sendMessage({ type: 'chatgpt-email-setup-focus', tabId: taskTabId }).catch(() => false)
-  if (!shown) status.textContent = '当前待处理页面已关闭或已离开 ChatGPT。'
+  if (!shown) {
+    status.textContent = '当前待处理页面已关闭或已离开 ChatGPT。'
+    if (!start.disabled) start.hidden = false
+  }
 })
 
 async function consumeToolbarClick() {

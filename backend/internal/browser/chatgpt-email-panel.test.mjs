@@ -20,10 +20,11 @@ function element() {
   }
 }
 
-async function panel({ previous, busy = false, run, failWrite = false } = {}) {
+async function panel({ previous, busy = false, run, failWrite = false, canFocus = true } = {}) {
   const ui = Object.fromEntries(['version', 'account', 'steps', 'status', 'start', 'show-chatgpt'].map(id => [id, element()]))
   const stored = { [lockName]: record, progress: previous }
   const writes = []
+  const messages = []
   const changed = []
   let runs = 0
   const release = Promise.withResolvers()
@@ -66,13 +67,17 @@ async function panel({ previous, busy = false, run, failWrite = false } = {}) {
       storage: { session }, tabs: { getCurrent: async () => ({ windowId: 1 }) },
       runtime: {
         getManifest: () => ({ version: 'test' }),
-        async sendMessage() { assert.fail('progress must not be broadcast') },
+        async sendMessage(message) {
+          messages.push({ ...message })
+          assert.equal(message.type, 'chatgpt-email-setup-focus', 'progress must not be broadcast')
+          return canFocus
+        },
       },
     },
   }, { filename: 'panel.js' })
   await settle()
   return {
-    ui, writes, runs: () => runs,
+    ui, writes, messages, runs: () => runs,
     states: () => ui.steps.children.map(item => item.dataset.state),
     async unlock() { busy = false; release.resolve(); await settle() },
   }
@@ -81,7 +86,7 @@ async function panel({ previous, busy = false, run, failWrite = false } = {}) {
 test('reopening a stale verify status shows an interruption without retrying', async () => {
   const p = await panel({ previous: verifying })
   assert.match(p.ui.status.textContent, /已中断/)
-  assert.equal(p.states()[1], 'active')
+  assert.equal(p.states()[1], 'interrupted')
   assert.equal(p.ui.start.disabled, false)
   assert.equal(p.ui.start.hidden, false)
   assert.equal(p.runs(), 0)
@@ -100,12 +105,14 @@ test('legacy status without record identity cannot restore a result or private t
 test('another panel owns the run until its exclusive lock is released', async () => {
   const p = await panel({ previous: verifying, busy: true })
   assert.match(p.ui.status.textContent, /验证进行中/)
+  assert.equal(p.states()[1], 'active')
   assert.ok(p.ui.start.hidden || p.ui.start.disabled)
   p.ui.start.click()
   await settle()
   assert.equal(p.runs(), 0)
   await p.unlock()
   assert.match(p.ui.status.textContent, /已中断/)
+  assert.equal(p.states()[1], 'interrupted')
   assert.equal(p.ui.start.disabled, false)
   assert.equal(p.runs(), 0)
 })
@@ -119,6 +126,7 @@ test('all seven steps finish with the supplied message and only progress is stor
   p.ui.start.click()
   await settle()
   assert.equal(p.runs(), 1)
+  assert.deepEqual(p.messages, [])
   assert.deepEqual(p.states(), Array(7).fill('done'))
   assert.equal(p.ui.status.textContent, done)
   assert.equal(p.writes.at(-1)?.status.message, done)
@@ -156,8 +164,48 @@ test('a later error highlights the failing step and restores the start button', 
   await settle()
   assert.match(p.ui.status.textContent, /模拟错误/)
   assert.deepEqual(p.states().slice(0, 4), Array(4).fill('done'))
-  assert.equal(p.states()[4], 'active')
+  assert.equal(p.states()[4], 'failed')
   assert.equal(p.writes.at(-1).status.failed, true)
   assert.equal(p.ui.start.hidden, false)
   assert.equal(p.ui.start.disabled, false)
+  const reopened = await panel({ previous: p.writes.at(-1) })
+  assert.equal(reopened.states()[4], 'failed')
+  assert.match(reopened.ui.status.textContent, /模拟错误/)
+  assert.equal(reopened.runs(), 0)
+})
+
+test('manual password review keeps the pending tab and step after reopening without retrying', async () => {
+  const message = '请在安全设置中手动核对密码。'
+  const p = await panel({ run: async report => {
+    await report({ step: 'verify', message: '验证进行中', tabId: 5 })
+    throw Object.assign(new Error(message), { manual: true, step: 'password', tabId: 8 })
+  } })
+  p.ui.start.click()
+  await settle()
+  assert.equal(p.runs(), 1)
+  const previous = p.writes.at(-1)
+  assert.equal(previous.status.failed, true)
+  assert.equal(previous.status.manual, true)
+  assert.equal(previous.status.step, 'password')
+  assert.equal(previous.status.tabId, 8)
+  const reopened = await panel({ previous })
+  assert.equal(reopened.runs(), 0)
+  assert.deepEqual(reopened.writes, [])
+  for (const view of [p, reopened]) {
+    assert.deepEqual(view.states(), ['done', 'done', 'manual', '', '', '', ''])
+    assert.match(view.ui.steps.children[2].textContent, /需手动处理/)
+    assert.equal(view.ui.status.textContent, message)
+    assert.equal(view.ui.start.hidden, true)
+    assert.equal(view.ui['show-chatgpt'].hidden, false)
+    await view.ui['show-chatgpt'].click({ isTrusted: false })
+    assert.deepEqual(view.messages, [])
+    await view.ui['show-chatgpt'].click({ isTrusted: true })
+    assert.deepEqual(view.messages, [{ type: 'chatgpt-email-setup-focus', tabId: 8 }])
+  }
+  const closed = await panel({ previous, canFocus: false })
+  await closed.ui['show-chatgpt'].click({ isTrusted: true })
+  assert.match(closed.ui.status.textContent, /已关闭/)
+  assert.equal(closed.ui.start.hidden, false)
+  assert.equal(closed.ui.start.disabled, false)
+  assert.equal(closed.runs(), 0)
 })

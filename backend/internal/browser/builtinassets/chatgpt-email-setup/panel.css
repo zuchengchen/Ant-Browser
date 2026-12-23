@@ -56,7 +56,7 @@ p, ol {
   color: color-mix(in srgb, CanvasText 55%, Canvas);
 }
 
-#steps li[data-state="active"] {
+#steps li:is([data-state="active"], [data-state="manual"], [data-state="failed"], [data-state="interrupted"]) {
   font-weight: 650;
 }
 

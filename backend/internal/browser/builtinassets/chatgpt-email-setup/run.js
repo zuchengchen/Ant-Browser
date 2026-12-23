@@ -650,10 +650,17 @@ async function passwordChangeBlocked(windowId, tabId) {
   return false
 }
 
+function manualPasswordReview(tabId) {
+  const message = '插件已停止，未提交密码。请点击「打开待处理页面」，在 ChatGPT 安全设置中手动处理。手动设置的密码需自行保存。'
+  return Object.assign(new Error(message), { step: 'password', manual: true, tabId })
+}
+
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
-  let opened = await ensureSecurityPage(tabId, record, say, state => state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
+  let opened = await ensureSecurityPage(tabId, record, say, state =>
+    state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm || state.manualPassword)
   tabId = opened.tabId
+  if (opened.state.manualPassword) throw manualPasswordReview(tabId)
   const known = await localHasPassword(record)
   if (opened.state.hasPassword && !opened.state.canAddPassword && known) {
     say('password', '账号已有密码，本机记录也有，不修改。')
@@ -668,7 +675,7 @@ async function addPassword(tabId, password, record, say) {
     passwordTab = opened.tabId
   } else {
   if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
-  await exec(tabId, 'clickAddPassword')
+  if (!await exec(tabId, 'clickAddPassword')) throw manualPasswordReview(tabId)
   const followDeadline = Date.now() + 25000
   while (Date.now() < followDeadline) {
     const windowId = (await chrome.tabs.get(current)).windowId

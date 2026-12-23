@@ -139,6 +139,8 @@ const account = {email:'background@example.test', site:'http://127.0.0.1:1', rec
 account.rawInfo = account.email + '|synthetic-password|synthetic-token|synthetic-client'
 let allowRecord = false
 let manualChallenge = false
+let standalonePassword = false
+let standaloneViews = 0
 let nextBatchBlocked = false
 let submissions = 0
 const verificationPosts = []
@@ -227,6 +229,10 @@ async function serve() {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     if (url.pathname === '/favicon.ico') { res.statusCode = 404; res.end(); return }
     if (url.hostname === 'chatgpt.com' && url.pathname === '/') {
+      if (standalonePassword) {
+        res.end('<main><button aria-label="Open profile menu">Profile</button></main>')
+        return
+      }
       res.writeHead(302, {Location: 'https://auth.openai.com/' + (manualChallenge ? 'manual' : 'email-verification')})
       res.end(); return
     }
@@ -235,6 +241,13 @@ async function serve() {
       return
     }
     if (url.hostname === 'chatgpt.com' && url.pathname === '/settings/security') {
+      if (standalonePassword) {
+        standaloneViews++
+        res.end(`<title>Standalone password</title><main onclick="document.title='Unexpected click'">
+          <section>Passkeys<button>Add</button></section><button>Add password</button>
+          <section>Authenticator app<button role="switch" aria-checked="false">Off</button></section></main>`)
+        return
+      }
       res.end('<main><button>Password Change</button><section>Authenticator app<button role="switch" aria-checked="true">On</button></section></main>')
       return
     }
@@ -475,6 +488,38 @@ async function main() {
     })
     quiet(result)
     return { start: beforeSwitch, finish: result }
+  })
+
+  await scenario('standalone-password-review', async () => {
+    selectWindow(primaryWindow)
+    standalonePassword = true
+    const panelSession = await cdp.target(email.origin + '/panel.html')
+    const result = await observation(async () => {
+      command('xdotool', 'key', '--clearmodifiers', 'alt+shift+g')
+      await until('manual review at step 3', () => cdp.eval(panelSession,
+        `document.querySelector('#steps li:nth-child(3)')?.dataset.state === 'manual'
+          && document.querySelector('#status').textContent.includes('未提交密码')
+          && !document.querySelector('#show-chatgpt').hidden`))
+      const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
+      assert.equal(tabs.length, 2)
+      const pending = tabs.find(tab => tab.id !== auth.id)
+      assert.equal(pending?.title, 'Standalone password')
+      assert.equal(standaloneViews, 1)
+      assert.equal(verificationPosts.length, 1)
+      assert.equal(await selected(primary), primary.id)
+      return { tab: pending.id, views: standaloneViews }
+    })
+    quiet(result)
+    await activateTab(panel.id)
+    const focused = await observation(async () => {
+      await cdp.click(panelSession, '#show-chatgpt')
+      await until('the new task tab, despite the matching URL', async () => await selected(primary) === result.observed.tab)
+      return { selected: await selected(primary) }
+    })
+    assert.deepEqual(focused.events.tabs.map(event => event.tabId), [result.observed.tab])
+    await activateTab(primary.id)
+    standalonePassword = false
+    return { beforeClick: result, afterClick: focused }
   })
 
   await scenario('explicit-approval-tab', async () => {

@@ -283,7 +283,6 @@ export function pageCall(action, arg, readerURL) {
       return 'navigated'
     },
     securityState: () => {
-      const main = document.querySelector('main')?.innerText || document.body?.innerText || ''
       const passwordRow = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password|Add|Change/i.test(labelOf(el)))
       const passwordLabel = passwordRow ? labelOf(passwordRow) : ''
       const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
@@ -291,14 +290,28 @@ export function pageCall(action, arg, readerURL) {
       const authenticatorOn = switches[0]?.getAttribute('aria-checked') === 'true'
       const canAddPassword = /Add/i.test(passwordLabel) && !/Change/i.test(passwordLabel)
       const canChangePassword = /Change/i.test(passwordLabel)
+      const newPasswordForm = [...document.querySelectorAll('input[type="password"]')].filter(visible).length >= 2
+      // Standalone controls also appear next to unrelated Add buttons. Only report
+      // this layout for manual review, never as a password row or a saved password.
+      const security = /^\/settings\/security\/?$/i.test(location.pathname) && !location.hash
+      const settingsDialog = location.pathname === '/' && /^#settings\/security\/?(?:\?.*)?$/i.test(location.hash)
+      const scope = location.origin === 'https://chatgpt.com' && !passwordRow && !newPasswordForm &&
+        (security ? document.querySelector('main') : settingsDialog && dialogs().at(-1))
+      const manualPassword = !!scope && [...scope.querySelectorAll('button,a,[role="button"]')].some(el => {
+        if (!visible(el) || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false
+        const { width, height } = el.getBoundingClientRect()
+        return width > 0 && height > 0 && [el.innerText, el.getAttribute('aria-label')].some(text =>
+          /^(?:(?:Add|Change)\s+password|(?:添加|修改|更改)密码|(?:新增|變更)密碼)$/i.test(text?.trim()))
+      })
       return {
-        ready: !!(passwordRow || switches[0]),
+        ready: !!(passwordRow || switches[0] || manualPassword),
         hasPassword: canChangePassword,
         canAddPassword,
         canChangePassword,
         has2FA: authenticatorOn,
         canEnable2FA: !!switches[0] && !authenticatorOn,
-        newPasswordForm: [...document.querySelectorAll('input[type="password"]')].filter(visible).length >= 2,
+        newPasswordForm,
+        manualPassword,
       }
     },
     clickAddPassword: () => {
