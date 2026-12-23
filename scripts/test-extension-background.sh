@@ -60,7 +60,7 @@ const fs = require('node:fs');
 const root = process.argv[2];
 const results = JSON.parse(fs.readFileSync(root + '/results.json'));
 const expected = ['calibrate-active-window', 'calibrate-active-tab', 'toolbar-no-switch',
-  'second-window-background-verification', 'standalone-password-review', 'explicit-approval-tab',
+  'second-window-background-verification', 'standalone-password-automation', 'explicit-approval-tab',
   'background-completion', 'background-cancel'];
 assert.deepEqual(results.map(result => result.scenario), expected);
 assert(results.every(result => result.passed === true && result.observed !== undefined));

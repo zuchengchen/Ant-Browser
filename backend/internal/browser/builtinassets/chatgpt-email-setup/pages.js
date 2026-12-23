@@ -16,6 +16,8 @@ export function pageCall(action, arg, readerURL) {
     if (rect.width && rect.height) return true
     return document.visibilityState !== 'visible' && e.isConnected
   }
+  const visiblePassword = input => visible(input) &&
+    !input.closest('dialog:not([open]),[hidden],[inert],[aria-hidden="true"]')
   const buttons = () => [...document.querySelectorAll('button,a,[role="button"]')].filter(visible)
   const labelOf = el => ((el.getAttribute('aria-label') || '') + '\n' + (el.innerText || '')).trim()
   const clickNamed = (pattern, root = document) => {
@@ -58,6 +60,26 @@ export function pageCall(action, arg, readerURL) {
     || /\/(?:auth|log-in|login)(?:\/|$)/i.test(location.pathname)
     || buttons().some(el => /^(Log in|Sign in|登录|登入)$/i.test(el.innerText.trim()))
   const dialogs = () => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible)
+  const standalonePasswordControl = () => {
+    if (location.origin !== 'https://chatgpt.com') return null
+    const security = /^\/settings\/security\/?$/i.test(location.pathname) && !location.hash
+    const legacy = location.pathname === '/' && /^#settings\/security\/?(?:\?.*)?$/i.test(location.hash)
+    const scope = security ? document.querySelector('main') : legacy && dialogs().at(-1)
+    if (!scope) return null
+    const matches = []
+    for (const control of scope.querySelectorAll('button,a,[role="button"]')) {
+      if (!visible(control) || control.disabled || control.getAttribute('aria-disabled') === 'true' ||
+          control.closest('[hidden],[inert],[aria-hidden="true"]')) continue
+      const { width, height } = control.getBoundingClientRect()
+      if (!width || !height) continue
+      const labels = [control.innerText, control.getAttribute('aria-label')].map(label => label?.trim())
+      const add = labels.some(label => /^(?:Add\s+password|添加密码|新增密碼)$/i.test(label))
+      const change = labels.some(label => /^(?:Change\s+password|修改密码|更改密码|變更密碼)$/i.test(label))
+      if (add && change) return null
+      if (add || change) matches.push({ control, action: add ? 'add' : 'change' })
+    }
+    return matches.length === 1 ? matches[0] : null
+  }
   const settingsReady = () => /Account|Billing|Security and login|账号|账单|安全|Active sessions|活动会话|活跃会话/.test(document.querySelector('main')?.innerText || '')
   const signInAppsTitle = /^(?:Sign in with ChatGPT|使用 ChatGPT 登录|使用 ChatGPT 登入|使用 ChatGPT 登錄)$/i
   const revokeAppControl = /^(?:Revoke(?: access)?|Remove access|Disconnect(?: app)?|Disconnect|撤销(?:访问|授权)?|移除访问|断开(?:连接)?|解除连接|撤銷(?:存取|授權)?|中斷連線)$/i
@@ -290,33 +312,28 @@ export function pageCall(action, arg, readerURL) {
       const authenticatorOn = switches[0]?.getAttribute('aria-checked') === 'true'
       const canAddPassword = /Add/i.test(passwordLabel) && !/Change/i.test(passwordLabel)
       const canChangePassword = /Change/i.test(passwordLabel)
-      const newPasswordForm = [...document.querySelectorAll('input[type="password"]')].filter(visible).length >= 2
-      // Standalone controls also appear next to unrelated Add buttons. Only report
-      // this layout for manual review, never as a password row or a saved password.
-      const security = /^\/settings\/security\/?$/i.test(location.pathname) && !location.hash
-      const settingsDialog = location.pathname === '/' && /^#settings\/security\/?(?:\?.*)?$/i.test(location.hash)
-      const scope = location.origin === 'https://chatgpt.com' && !passwordRow && !newPasswordForm &&
-        (security ? document.querySelector('main') : settingsDialog && dialogs().at(-1))
-      const manualPassword = !!scope && [...scope.querySelectorAll('button,a,[role="button"]')].some(el => {
-        if (!visible(el) || el.closest('[hidden],[inert],[aria-hidden="true"]')) return false
-        const { width, height } = el.getBoundingClientRect()
-        return width > 0 && height > 0 && [el.innerText, el.getAttribute('aria-label')].some(text =>
-          /^(?:(?:Add|Change)\s+password|(?:添加|修改|更改)密码|(?:新增|變更)密碼)$/i.test(text?.trim()))
-      })
+      const newPasswordForm = [...document.querySelectorAll('input[type="password"]')].filter(visiblePassword).length >= 2
+      const standalone = !passwordRow && !newPasswordForm && standalonePasswordControl()
+      const passwordAction = standalone?.action
       return {
-        ready: !!(passwordRow || switches[0] || manualPassword),
-        hasPassword: canChangePassword,
-        canAddPassword,
-        canChangePassword,
+        ready: !!(passwordRow || switches[0] || passwordAction),
+        hasPassword: canChangePassword || passwordAction === 'change',
+        canAddPassword: canAddPassword || passwordAction === 'add',
+        canChangePassword: canChangePassword || passwordAction === 'change',
         has2FA: authenticatorOn,
         canEnable2FA: !!switches[0] && !authenticatorOn,
         newPasswordForm,
-        manualPassword,
       }
     },
     clickAddPassword: () => {
       const row = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password you use to log in/i.test(labelOf(el)))
-      if (!row) return false
+      if (location.origin !== 'https://chatgpt.com') return false
+      if (!row) {
+        const entry = standalonePasswordControl()
+        if (!entry || entry.action !== arg) return false
+        entry.control.click()
+        return true
+      }
       const add = [...row.querySelectorAll('button,a,[role="button"]')].find(el => /^(Add|Change)$/i.test((el.innerText || '').trim()))
       ;(add || row).click()
       return true
@@ -350,14 +367,13 @@ export function pageCall(action, arg, readerURL) {
     ),
     submitNewPassword: async () => {
       const box = dialogs().at(-1) || document
-      const passwords = [...box.querySelectorAll('input[type="password"]')].filter(visible)
+      const passwords = [...box.querySelectorAll('input[type="password"]')].filter(visiblePassword)
       if (passwords.length < 1 || !arg) return 'missing-form'
       const targets = passwords.length >= 3 ? passwords.slice(-2) : passwords.slice(0, 2)
       for (const input of targets) fillInput(input, arg, true)
       const confirm = [...box.querySelectorAll('button')].find(el => /^(Continue|Save|Confirm|Update|Submit|继续|保存|确认)$/i.test(labelOf(el).split('\n')[0].trim()))
       if (!confirm) return 'missing-form'
-      await waitEnabled(confirm)
-      submitControl(passwords[0].form || confirm.form, confirm)
+      if (!await waitEnabled(confirm)) return 'disabled'
       confirm.click()
       return 'submitted'
     },

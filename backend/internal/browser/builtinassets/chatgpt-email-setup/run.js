@@ -650,17 +650,11 @@ async function passwordChangeBlocked(windowId, tabId) {
   return false
 }
 
-function manualPasswordReview(tabId) {
-  const message = '插件已停止，未提交密码。请点击「打开待处理页面」，在 ChatGPT 安全设置中手动处理。手动设置的密码需自行保存。'
-  return Object.assign(new Error(message), { step: 'password', manual: true, tabId })
-}
-
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
   let opened = await ensureSecurityPage(tabId, record, say, state =>
-    state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm || state.manualPassword)
+    state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
   tabId = opened.tabId
-  if (opened.state.manualPassword) throw manualPasswordReview(tabId)
   const known = await localHasPassword(record)
   if (opened.state.hasPassword && !opened.state.canAddPassword && known) {
     say('password', '账号已有密码，本机记录也有，不修改。')
@@ -674,38 +668,39 @@ async function addPassword(tabId, password, record, say) {
   if (opened.state.newPasswordForm) {
     passwordTab = opened.tabId
   } else {
-  if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
-  if (!await exec(tabId, 'clickAddPassword')) throw manualPasswordReview(tabId)
-  const followDeadline = Date.now() + 25000
-  while (Date.now() < followDeadline) {
-    const windowId = (await chrome.tabs.get(current)).windowId
-    if (await passwordChangeBlocked(windowId, current)) {
-      throw new Error('OpenAI 限制 24 小时内再次修改密码。本机记录仍没有这份密码，请到期后再运行 GPT 邮箱登录。')
-    }
-    if (await hasEmailVerification(windowId, current)) {
-      say('password', '添加密码需要再次邮箱验证。')
-      current = await completeEmailCode(windowId, current, record, say)
-      const formId = await passwordFormTabId((await chrome.tabs.get(current)).windowId)
-      if (formId) {
-        passwordTab = formId
+    if (!(opened.state.canAddPassword || opened.state.canChangePassword)) throw new Error('安全设置中没有添加或修改密码的入口。')
+    const action = opened.state.canAddPassword ? 'add' : 'change'
+    if (!await exec(tabId, 'clickAddPassword', action)) throw new Error('未能打开 ChatGPT 密码设置。')
+    const followDeadline = Date.now() + 25000
+    while (Date.now() < followDeadline) {
+      const windowId = (await chrome.tabs.get(current)).windowId
+      if (await passwordChangeBlocked(windowId, current)) {
+        throw new Error('OpenAI 限制 24 小时内再次修改密码。本机记录仍没有这份密码，请到期后再运行 GPT 邮箱登录。')
+      }
+      if (await hasEmailVerification(windowId, current)) {
+        say('password', '添加密码需要再次邮箱验证。')
+        current = await completeEmailCode(windowId, current, record, say)
+        const formId = await passwordFormTabId((await chrome.tabs.get(current)).windowId)
+        if (formId) {
+          passwordTab = formId
+          break
+        }
+        await sleep(2000)
+        continue
+      }
+      const tabs = await workTabs(windowId)
+      const form = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
+      if (form?.id) {
+        passwordTab = form.id
         break
       }
-      await sleep(2000)
-      continue
+      const state = await exec(current, 'securityState').catch(() => null)
+      if (state?.newPasswordForm) {
+        passwordTab = current
+        break
+      }
+      await sleep(500)
     }
-    const tabs = await workTabs(windowId)
-    const form = tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || ''))
-    if (form?.id) {
-      passwordTab = form.id
-      break
-    }
-    const state = await exec(current, 'securityState').catch(() => null)
-    if (state?.newPasswordForm) {
-      passwordTab = current
-      break
-    }
-    await sleep(500)
-  }
   }
   await keepLoaded(passwordTab)
   await waitLoaded(passwordTab)

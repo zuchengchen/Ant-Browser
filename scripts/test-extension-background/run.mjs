@@ -140,7 +140,8 @@ account.rawInfo = account.email + '|synthetic-password|synthetic-token|synthetic
 let allowRecord = false
 let manualChallenge = false
 let standalonePassword = false
-let standaloneViews = 0
+let submittedPassword
+let savedPassword
 let nextBatchBlocked = false
 let submissions = 0
 const verificationPosts = []
@@ -213,8 +214,18 @@ async function serve() {
       res.end(JSON.stringify({ok:true, ...account})); return
     }
     if (req.url === '/api/chatgpt-email-setup/applied') {
-      assert(request.checkOnly === true && request.site === account.site && request.recordId === account.recordId)
-      assert(!request.password && !request.totpSecret)
+      assert(request.site === account.site && request.recordId === account.recordId)
+      assert(!request.totpSecret)
+      if (request.password) {
+        assert(standalonePassword && request.password === submittedPassword)
+        if (!request.checkOnly) {
+          savedPassword = request.password
+          res.end(JSON.stringify({ok:true, localSaved:true, localCommitted:true, pending:false})); return
+        }
+        assert(request.password === savedPassword)
+      } else {
+        assert(request.checkOnly === true)
+      }
       res.end(JSON.stringify({ok:true, localReady:true, recordUid:'synthetic-record', version:1})); return
     }
     throw new Error('Unexpected local bridge request')
@@ -242,14 +253,36 @@ async function serve() {
     }
     if (url.hostname === 'chatgpt.com' && url.pathname === '/settings/security') {
       if (standalonePassword) {
-        standaloneViews++
-        res.end(`<title>Standalone password</title><main onclick="document.title='Unexpected click'">
-          <section>Passkeys<button>Add</button></section><button>Add password</button>
-          <section>Authenticator app<button role="switch" aria-checked="false">Off</button></section></main>`)
+        const password = savedPassword ? '<button>Change password</button>' : `
+          <button onclick="document.querySelector('dialog').showModal()">Add password</button>
+          <dialog role="dialog"><form><input type="password" name="password" required>
+          <input type="password" name="confirmation" required><button type="submit">Save</button></form></dialog>
+          <script>
+            document.querySelector('form').onsubmit = async event => {
+              event.preventDefault()
+              const {password, confirmation} = event.target.elements
+              const reply = await fetch('/_password', { method: 'POST',
+                body: JSON.stringify({password: password.value, confirmation: confirmation.value}) })
+              if (!reply.ok) return
+              document.querySelector('dialog').close()
+              document.querySelector('main').innerHTML = '<p>Password changed successfully</p>' +
+                '<section>Authenticator app<button role="switch" aria-checked="true">On</button></section>'
+            }
+          </script>`
+        res.end(`<main><h1>Security and login</h1><p>Active sessions</p>
+          <section>Passkeys<button onclick="document.title='Unexpected click'">Add</button></section>${password}
+          <section>Authenticator app<button role="switch" aria-checked="true">On</button></section>
+          <h2>Sign in with ChatGPT</h2><p>0 apps</p></main>`)
         return
       }
       res.end('<main><button>Password Change</button><section>Authenticator app<button role="switch" aria-checked="true">On</button></section></main>')
       return
+    }
+    if (url.hostname === 'chatgpt.com' && url.pathname === '/_password' && req.method === 'POST') {
+      const {password, confirmation} = JSON.parse(await readBody(req))
+      assert(standalonePassword && !submittedPassword && password.length >= 12 && password === confirmation)
+      submittedPassword = password
+      res.end('OK'); return
     }
     if (url.hostname === 'hotmail-auth2.vercel.app' && url.pathname === '/') {
       res.end(`<input id="singleLineInput"><button id="heroReadSingleBtn">Read</button>
@@ -490,36 +523,27 @@ async function main() {
     return { start: beforeSwitch, finish: result }
   })
 
-  await scenario('standalone-password-review', async () => {
+  await scenario('standalone-password-automation', async () => {
     selectWindow(primaryWindow)
     standalonePassword = true
     const panelSession = await cdp.target(email.origin + '/panel.html')
     const result = await observation(async () => {
       command('xdotool', 'key', '--clearmodifiers', 'alt+shift+g')
-      await until('manual review at step 3', () => cdp.eval(panelSession,
-        `document.querySelector('#steps li:nth-child(3)')?.dataset.state === 'manual'
-          && document.querySelector('#status').textContent.includes('未提交密码')
-          && !document.querySelector('#show-chatgpt').hidden`))
+      await until('standalone password saved and workflow completed', () => cdp.eval(panelSession,
+        `document.querySelector('#status').textContent.includes('本次修改已保存到 Ant')`), 50000).catch(async error => {
+        const status = await cdp.eval(panelSession, "document.querySelector('#status').textContent")
+        throw new Error(`${error.message}. Panel status: ${status}`)
+      })
+      assert(savedPassword && savedPassword === submittedPassword)
       const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
-      assert.equal(tabs.length, 2)
-      const pending = tabs.find(tab => tab.id !== auth.id)
-      assert.equal(pending?.title, 'Standalone password')
-      assert.equal(standaloneViews, 1)
+      assert(tabs.some(tab => tab.id !== auth.id))
       assert.equal(verificationPosts.length, 1)
       assert.equal(await selected(primary), primary.id)
-      return { tab: pending.id, views: standaloneViews }
+      return { passwordSaved: true, completed: true }
     })
     quiet(result)
-    await activateTab(panel.id)
-    const focused = await observation(async () => {
-      await cdp.click(panelSession, '#show-chatgpt')
-      await until('the new task tab, despite the matching URL', async () => await selected(primary) === result.observed.tab)
-      return { selected: await selected(primary) }
-    })
-    assert.deepEqual(focused.events.tabs.map(event => event.tabId), [result.observed.tab])
-    await activateTab(primary.id)
     standalonePassword = false
-    return { beforeClick: result, afterClick: focused }
+    return result
   })
 
   await scenario('explicit-approval-tab', async () => {
