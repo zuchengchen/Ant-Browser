@@ -36,7 +36,11 @@ func (s *Server) publish(_ *http.Request, kind, action string, id int64) {
 	}
 }
 func (s *Server) Request(method, path, body string) (int, string) {
-	r, err := http.NewRequestWithContext(context.WithValue(context.Background(), caller{}, s), method, path, strings.NewReader(body))
+	return s.RequestContext(context.Background(), method, path, body)
+}
+
+func (s *Server) RequestContext(ctx context.Context, method, path, body string) (int, string) {
+	r, err := http.NewRequestWithContext(context.WithValue(ctx, caller{}, s), method, path, strings.NewReader(body))
 	if err != nil {
 		return 400, "{}"
 	}

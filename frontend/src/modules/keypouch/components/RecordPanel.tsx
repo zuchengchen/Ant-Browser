@@ -172,6 +172,7 @@ function LocalLoginNotice({ id }: { id: number }) {
 
 export function RecordPanel(props: {
   id: number | null; // null = new record
+  initialRecord?: RecordItem;
   me: string;
   antUserId?: number;
   instanceRunning: boolean;
@@ -191,7 +192,7 @@ export function RecordPanel(props: {
   onSaved: (r: RecordItem) => void;
 }) {
   const { fields, groups } = props;
-  const [rec, setRec] = useState<RecordItem | null>(null);
+  const [rec, setRec] = useState<RecordItem | null>(props.initialRecord ?? null);
   const latestRead = useRef(0);
   const [editBase, setEditBase] = useState<RecordItem | null>(null);
   const [mode, setMode] = useState<"view" | "edit" | "history">(props.id === null ? "edit" : "view");

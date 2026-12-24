@@ -148,6 +148,102 @@ func TestDesktopRecordSaveDoesNotWaitForWebsiteSync(t *testing.T) {
 	f.check("(SELECT count(*) FROM desk_pending)=0")
 }
 
+func TestDesktopRecordSaveCommitsWithOutbox(t *testing.T) {
+	c, f, cred := loginFixture(t)
+	c.wake = make(chan struct{}, 1)
+	c.v.api = api.New(c.v.st, c.v.user, c.change)
+	request := func(method, path, body string, status int) Reply {
+		t.Helper()
+		reply := c.Request(method, path, body)
+		if reply.Status != status {
+			t.Fatalf("%s %s returned HTTP %d, want %d", method, path, reply.Status, status)
+		}
+		return reply
+	}
+	const route = "/api/records"
+	f.exec(`CREATE TRIGGER reject_record_finish BEFORE UPDATE ON desktop_context
+		WHEN length(OLD.op)=32 AND NEW.op=''
+		BEGIN SELECT RAISE(ABORT,'fixture'); END`)
+	request(http.MethodPost, route, `{"group_id":12,"username":"rollback@example.invalid","fields":{}}`, http.StatusInternalServerError)
+	request(http.MethodPut, route+"/1", encode(map[string]any{
+		"group_id": 12, "username": cred.Email, "password": cred.Password, "totp_secret": cred.TOTPSecret,
+		"prefix": "rollback", "version": 1,
+	}), http.StatusInternalServerError)
+	f.check(`EXISTS(SELECT 1 FROM record WHERE id=1 AND prefix='retain' AND version=1)
+		AND NOT EXISTS(SELECT 1 FROM record WHERE username='rollback@example.invalid')
+		AND NOT EXISTS(SELECT 1 FROM history)
+		AND NOT EXISTS(SELECT 1 FROM desk_pending)
+		AND (SELECT op FROM desktop_context)=''`)
+	if len(c.wake) != 0 {
+		t.Fatal("rolled-back record signalled background delivery")
+	}
+	f.exec("DROP TRIGGER reject_record_finish")
+
+	input := map[string]any{"group_id": 12, "username": cred.Email, "fields": map[string]any{}}
+	request(http.MethodPost, route, encode(input), http.StatusConflict)
+	input["allow_duplicate_email"] = true
+	reply := request(http.MethodPost, route, encode(input), http.StatusCreated)
+	var created store.Record
+	if err := json.Unmarshal([]byte(reply.Body), &created); err != nil || created.ID == 0 || created.Version != 1 {
+		t.Fatal("confirmed duplicate did not return a new local record")
+	}
+	f.check(`(SELECT count(*) FROM record WHERE username='owner@example.invalid')=2
+		AND (SELECT count(*) FROM history)=1
+		AND (SELECT count(*) FROM desk_pending WHERE kind='record' AND allow_dup=1)=1
+		AND (SELECT op FROM desktop_context)=''`)
+	select {
+	case <-c.wake:
+	default:
+		t.Fatal("committed record did not signal background delivery")
+	}
+	delete(input, "allow_duplicate_email")
+	input["version"] = created.Version
+	reply = request(http.MethodPut, route+"/"+strconv.FormatInt(created.ID, 10), encode(input), http.StatusOK)
+	var unchanged store.Record
+	if err := json.Unmarshal([]byte(reply.Body), &unchanged); err != nil || unchanged.Version != created.Version || len(c.wake) != 0 {
+		t.Fatal("a no-op edit changed the record version or signalled background delivery")
+	}
+	f.check(`(SELECT count(*) FROM history)=1 AND (SELECT count(*) FROM desk_pending)=1
+		AND (SELECT op FROM desktop_context)=''`)
+}
+
+func TestDesktopDraftSaveCommitsWithOutbox(t *testing.T) {
+	c, f, _ := loginFixture(t)
+	c.wake = make(chan struct{}, 1)
+	c.v.api = api.New(c.v.st, c.v.user, c.change)
+	const path = "/api/drafts/02222222-2222-2222-2222-222222222222"
+	const input = `{"revision":2,"form":{"username":"draft-fixture"}}`
+	request := func(method, query, body string, status int) {
+		t.Helper()
+		if reply := c.Request(method, path+query, body); reply.Status != status {
+			t.Fatalf("%s draft returned HTTP %d, want %d", method, reply.Status, status)
+		}
+	}
+	f.exec(`CREATE TRIGGER reject_draft_finish BEFORE UPDATE ON desktop_context
+		WHEN length(OLD.op)=32 AND NEW.op=''
+		BEGIN SELECT RAISE(ABORT,'fixture'); END`)
+	request(http.MethodPut, "", input, http.StatusInternalServerError)
+	f.check(`NOT EXISTS(SELECT 1 FROM record_draft WHERE id='02222222-2222-2222-2222-222222222222')
+		AND NOT EXISTS(SELECT 1 FROM desk_pending) AND (SELECT op FROM desktop_context)=''`)
+	f.exec("DROP TRIGGER reject_draft_finish")
+	request(http.MethodPut, "", input, http.StatusOK)
+	select {
+	case <-c.wake:
+	default:
+		t.Fatal("committed draft did not signal background delivery")
+	}
+	request(http.MethodPut, "", input, http.StatusOK)
+	request(http.MethodPut, "", `{"revision":1,"form":{"username":"stale-fixture"}}`, http.StatusConflict)
+	request(http.MethodDelete, "?revision=1", "", http.StatusConflict)
+	if len(c.wake) != 0 {
+		t.Fatal("idempotent or stale draft attempt signalled background delivery")
+	}
+	f.check(`(SELECT count(*) FROM desk_pending WHERE kind='record_draft')=1 AND (SELECT op FROM desktop_context)=''`)
+	request(http.MethodDelete, "?revision=2", "", http.StatusNoContent)
+	f.check(`(SELECT deleted FROM record_draft WHERE id='02222222-2222-2222-2222-222222222222')=1
+		AND (SELECT count(*) FROM desk_pending WHERE kind='record_draft')=2 AND (SELECT op FROM desktop_context)=''`)
+}
+
 func TestDesktopRequestWakesOnlyForQueuedLocalWrite(t *testing.T) {
 	c, f, cred := loginFixture(t)
 	c.wake = make(chan struct{}, 1) // Drive the signalled work explicitly, without a polling ticker.

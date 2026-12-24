@@ -525,7 +525,7 @@ func writeRecordPrefix(ctx context.Context, tx *sql.Tx, id int64, old, new strin
 func (s *Store) CreateRecord(ctx context.Context, userID int64, in RecordInput) (Record, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginDesktopWrite(ctx)
 	if err != nil {
 		return Record{}, err
 	}
@@ -534,7 +534,7 @@ func (s *Store) CreateRecord(ctx context.Context, userID int64, in RecordInput) 
 	if err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitDesktopWrite(ctx, tx); err != nil {
 		return Record{}, err
 	}
 	s.search.put(map[int64]searchEntry{r.id: entry})
@@ -607,7 +607,7 @@ func (s *Store) insertRecord(ctx context.Context, tx *sql.Tx, userID int64, in R
 func (s *Store) UpdateRecord(ctx context.Context, userID, id, version int64, in RecordInput, force bool) (Record, error) {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginDesktopWrite(ctx)
 	if err != nil {
 		return Record{}, err
 	}
@@ -667,7 +667,7 @@ func (s *Store) UpdateRecord(ctx context.Context, userID, id, version int64, in 
 		}
 	}
 	if !changed {
-		return s.view(old, true), tx.Commit()
+		return s.view(old, true), commitDesktopWrite(ctx, tx)
 	}
 	r, err := s.getRaw(ctx, tx, id)
 	if err != nil {
@@ -684,7 +684,7 @@ func (s *Store) UpdateRecord(ctx context.Context, userID, id, version int64, in 
 	if err != nil {
 		return Record{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitDesktopWrite(ctx, tx); err != nil {
 		return Record{}, err
 	}
 	s.search.put(map[int64]searchEntry{id: entry})

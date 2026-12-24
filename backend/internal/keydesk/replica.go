@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -79,6 +80,13 @@ func openVault(k *keypouch.DesktopKeys, device string, notify func(string, strin
 	if err != nil {
 		return nil, err
 	}
+	// The encrypted VFS also protects the WAL. Keep FULL synchronous on all
+	// connections so a successful local save still reaches durable storage.
+	var journalMode string
+	if err := st.DB().QueryRow("PRAGMA journal_mode=WAL").Scan(&journalMode); err != nil {
+		st.Close()
+		return nil, err
+	}
 	v := &vault{st: st, db: st.DB(), keys: k, device: device, notify: notify}
 	if err = v.init(); err != nil {
 		st.Close()
@@ -141,16 +149,35 @@ func (v *vault) init() error {
 	return nil
 }
 func (v *vault) close() { v.st.Close(); v.keys.Clear() }
+
+type sqlExecutor interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
+
 func (v *vault) beginLocalWrite(allowDuplicate bool) error {
-	allow := "0"
-	if allowDuplicate {
-		allow = "1"
-	}
-	if err := v.set("allow_dup", allow); err != nil {
+	return v.labelLocalWrite(context.Background(), v.db, newID(), allowDuplicate)
+}
+
+func (v *vault) labelLocalWrite(ctx context.Context, db sqlExecutor, op string, allowDuplicate bool) error {
+	if _, err := db.ExecContext(ctx, setKV, "allow_dup", allowDuplicate); err != nil {
 		return err
 	}
-	_, err := v.db.Exec("UPDATE desktop_context SET op=?,actor=?,device=?,kind='',uid='',quiet=0", newID(), v.user.ID, v.device)
+	_, err := db.ExecContext(ctx, "UPDATE desktop_context SET op=?,actor=?,device=?,kind='',uid='',quiet=0", op, v.user.ID, v.device)
 	return err
+}
+
+func transactionalWriteRoute(method, route string) bool {
+	switch method {
+	case "POST":
+		return route == "/api/records"
+	case "PUT":
+		dir := path.Dir(route)
+		return dir == "/api/records" || dir == "/api/drafts"
+	case "DELETE":
+		return path.Dir(route) == "/api/drafts"
+	default:
+		return false
+	}
 }
 
 type localReply struct {
@@ -161,23 +188,36 @@ type localReply struct {
 func (v *vault) local(method, path, body string) localReply {
 	requestPath, _, _ := strings.Cut(path, "?")
 	write := method != "GET" && (method != "POST" || requestPath != "/api/records/check-email")
+	ctx := context.Background()
+	var op string
 	if write {
 		var opt struct {
 			Allow bool `json:"allow_duplicate_email"`
 		}
 		_ = json.Unmarshal([]byte(body), &opt)
-		if err := v.beginLocalWrite(opt.Allow); err != nil {
-			return localReply{Reply: saveError}
+		op = newID()
+		if transactionalWriteRoute(method, requestPath) {
+			// Label the outbox inside the same durable transaction as the edit.
+			ctx = store.WithDesktopWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
+				return v.labelLocalWrite(ctx, tx, op, opt.Allow)
+			}, func(ctx context.Context, tx *sql.Tx) error {
+				_, err := tx.ExecContext(ctx, resetContext)
+				return err
+			})
+		} else {
+			if err := v.labelLocalWrite(ctx, v.db, op, opt.Allow); err != nil {
+				return localReply{Reply: saveError}
+			}
+			defer v.db.Exec(resetContext)
 		}
-		defer v.db.Exec(resetContext)
 	}
-	status, data := v.api.Request(method, path, body)
+	status, data := v.api.RequestContext(ctx, method, path, body)
 	result := localReply{Reply: Reply{status, data}}
 	if write {
 		// Read the committed journal, since a local POST can be read-only or a no-op.
 		// If this check fails, periodic sync still finds any durable writes.
 		_ = v.db.QueryRow(`SELECT EXISTS(SELECT 1 FROM desk_pending
-			WHERE op=(SELECT op FROM desktop_context WHERE id=1))`).Scan(&result.queued)
+			WHERE op=?)`, op).Scan(&result.queued)
 	}
 	return result
 }

@@ -33,6 +33,16 @@ for name in ('billing business schema search record_import record_duplicates rec
     for table in ('record','outlook_mailbox','grp','field_def','history'):
         seq = 'desk_id()' if table!='history' else '-desk_id()'
         code = re.sub(r'INSERT INTO '+table+r' \(([^)]+)\)(\s+VALUES \()', r'INSERT INTO '+table+r' (id, \1)\2'+seq+', ',code)
+    # The desktop outbox and each record or draft share one durable transaction.
+    for method in {'records': ('CreateRecord', 'UpdateRecord'), 'drafts': ('PutDraft', 'DeleteDraft')}.get(name, ()):
+        start = code.index('func (s *Store) '+method+'(')
+        end = code.index('\n}', start)
+        body = code[start:end]
+        if body.count('s.db.BeginTx(ctx, nil)') != 1 or 'tx.Commit()' not in body:
+            raise ValueError(f'{method} transaction changed upstream')
+        body = body.replace('s.db.BeginTx(ctx, nil)', 's.beginDesktopWrite(ctx)')
+        body = body.replace('tx.Commit()', 'commitDesktopWrite(ctx, tx)')
+        code = code[:start] + body + code[end:]
     save('store/'+name+'.go',code)
 save('auth/auth.go',(src/'auth/auth.go').read_text())
 u=load('users')

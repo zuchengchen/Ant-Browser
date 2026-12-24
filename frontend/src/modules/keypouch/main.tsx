@@ -342,6 +342,9 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const [draftsOpen, setDraftsOpen] = useState(false);
   const [antBatch, setAntBatch] = useState<LocalBatch | null>(null);
   const [restoreDraftId, setRestoreDraftId] = useState<string | null>(null);
+  const savedRecordForPanel = useRef<RecordItem | null>(null);
+  // The new panel has consumed the save result once its key changes.
+  useLayoutEffect(() => { savedRecordForPanel.current = null; }, [open, restoreDraftId]);
   const leaveGuard = useRef<(() => Promise<boolean>) | null>(null);
   const canLeave = async () => (await leaveGuard.current?.()) !== false;
   const openRequest = useRef(0);
@@ -1086,6 +1089,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
               <RecordPanel
                 key={`${open === null ? "new" : open}:${restoreDraftId ?? ""}`}
                 id={open}
+                initialRecord={savedRecordForPanel.current?.id === open ? savedRecordForPanel.current : undefined}
                 antUserId={props.antEnabled ? me.id : undefined}
                 instanceRunning={open != null && openAntRecords.has(open)}
                 opening={open != null && opening.has(open)}
@@ -1107,6 +1111,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                   setRev((x) => ({ ...x, records: x.records + 1 }));
                 }}
                 onSaved={(r) => {
+                  if (open !== r.id || restoreDraftId) savedRecordForPanel.current = r;
                   setRestoreDraftId(null);
                   setOpenState(r.id);
                   setRev((x) => ({ ...x, records: x.records + 1 }));

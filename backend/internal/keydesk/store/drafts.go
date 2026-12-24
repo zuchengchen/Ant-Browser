@@ -185,7 +185,7 @@ func (s *Store) PutDraft(ctx context.Context, userID int64, id string, in DraftI
 	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginDesktopWrite(ctx)
 	if err != nil {
 		return Draft{}, err
 	}
@@ -224,7 +224,7 @@ func (s *Store) PutDraft(ctx context.Context, userID int64, id string, in DraftI
 	if err != nil {
 		return Draft{}, err
 	}
-	if err := tx.Commit(); err != nil {
+	if err := commitDesktopWrite(ctx, tx); err != nil {
 		return Draft{}, err
 	}
 	return d, nil
@@ -241,7 +241,7 @@ func (s *Store) DeleteDraft(ctx context.Context, userID int64, id string, revisi
 	}
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginDesktopWrite(ctx)
 	if err != nil {
 		return err
 	}
@@ -256,7 +256,7 @@ func (s *Store) DeleteDraft(ctx context.Context, userID int64, id string, revisi
 			VALUES (?, ?, ?, '{}', ?, 1)`, id, userID, lastRevision, time.Now().UTC().Format(time.RFC3339Nano)); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return commitDesktopWrite(ctx, tx)
 	}
 	if err == nil && owner != userID {
 		return ErrNotFound
@@ -275,5 +275,5 @@ func (s *Store) DeleteDraft(ctx context.Context, userID int64, id string, revisi
 	if err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitDesktopWrite(ctx, tx)
 }

@@ -293,6 +293,79 @@ for (const operation of ['create', 'update']) {
   })
 }
 
+test('created and restored records open their saved details while the remounted panel is still reading', async t => {
+  const root = probeRoot(t)
+  const window = { clearTimeout, setTimeout: () => 0, sessionStorage: { getItem: () => null, removeItem() {} } }
+  const created = { id: 7, group_id: 1, username: 'created', prefix: '', password: '', totp_secret: '', fields: {}, version: 1 }
+  const edited = { ...created, username: 'restored', version: 2 }
+  const draft = { id: 'saved-draft', record_id: 7, base_version: 1, form: edited, import_text: '', pending_import_notes: null }
+  const detailReads = []
+  const api = {
+    groups: async () => [{ id: 1, name: 'fixture' }], users: async () => [], drafts: async () => [],
+    business: async () => ({ partners: [], roles: [] }), records: async () => ({ total: 0, items: [] }),
+    recordsProfit: async () => null, createRecord: async () => created, updateRecord: async () => edited,
+    draft: async () => draft,
+    record(id) {
+      assert.equal(id, created.id)
+      const { promise, resolve } = Promise.withResolvers()
+      detailReads.push(resolve)
+      return promise
+    },
+  }
+  const controls = new Map(), panelControls = new Map()
+  const biz = load('biz')
+  const bridge = { api, ApiError: Error, fmtTime: () => '', LOGIN_STATUSES: [] }
+  const panelJsx = (_, props) => { if (props['data-testid']) panelControls.set(props['data-testid'], props) }
+  const { RecordPanel } = load('components/RecordPanel.tsx', {
+    'preact/hooks': hooks, 'preact/jsx-runtime': { jsx: panelJsx, jsxs: panelJsx },
+    '../api': bridge, '../biz': biz, '../recordForm': load('recordForm', { './biz': biz }),
+    '../drafts': { DraftBackup: class { update() {} dispose() {} async flush() {} async finishSavedRecord() {} } },
+    './ui': { renderUsername: biz.displayUsername, toast() {}, copyText() {} },
+  }, window)
+  const DraftsDialog = () => null
+  let panel, dialog
+  const shellJsx = (type, props, key) => {
+    if (type === RecordPanel) panel = { props, key }
+    if (type === DraftsDialog) dialog = props
+    if (props['data-testid']) controls.set(props['data-testid'], props)
+  }
+  const { Shell } = load('main.tsx', {
+    'preact/hooks': hooks, 'preact/jsx-runtime': { jsx: shellJsx, jsxs: shellJsx },
+    './api': bridge, './biz': biz, './components/RecordPanel': { RecordPanel }, './components/Drafts': { DraftsDialog },
+    './desktop': { siteKey: key => key, listen: () => () => {} }, './leave': { setKeyLeaveGuard() {} },
+    './antRuntime': { useOpenAntRecords: () => new Set() },
+    './reminders': { localReminderDay: () => 0, useKeyFieldsAndReminders: () => ({ fields: [], fieldsLoaded: true, reminders: [] }) },
+  }, window)
+  function PanelProbe({ props }) {
+    panelControls.clear()
+    RecordPanel(props)
+    return null
+  }
+  function Probe() {
+    panel = undefined
+    Shell({ me: { id: 12, username: 'fixture' }, antEnabled: true })
+    return panel ? h(PanelProbe, panel) : null
+  }
+  const submit = () => panelControls.get('record-form').onSubmit({ preventDefault() {} })
+  const acknowledgeRead = record => act(async () => { detailReads.shift()(record); await settle() })
+  act(() => render(h(Probe), root))
+  await act(settle)
+  await act(async () => controls.get('new-record').onClick())
+  await act(async () => { submit(); await settle() })
+  assert.equal(detailReads.length, 1)
+  assert.equal(panelControls.get('panel-title').children, 'created')
+  await acknowledgeRead(created)
+
+  await act(async () => controls.get('open-drafts').onClick())
+  await act(async () => dialog.onRestore(draft))
+  await acknowledgeRead(created)
+  await act(async () => { submit(); await settle() })
+  assert.equal(detailReads.length, 1)
+  assert.equal(panelControls.get('panel-title').children, 'restored')
+  await acknowledgeRead(created)
+  assert.equal(panelControls.get('panel-title').children, 'restored')
+})
+
 test('local sync notice accepts only presence flags and ignores late replies across refreshes and records', async t => {
   const root = probeRoot(t)
   const requests = [], listeners = new Set()
