@@ -246,6 +246,13 @@ function loginPage(request) {
       }
       return true
     }
+    const captionText = node => {
+      const [span] = node.children
+      const text = node.innerText.trim()
+      if (!span) return text
+      if (node.children.length === 1 && span.matches('span') && !span.children.length && visible(span) && span.innerText.trim() === text) return text
+      return ''
+    }
     for (const area of shown(document, region)) {
       if (area.closest(userContent) || !visibleBranch(area)) continue
       if (area.matches('main') && here.pathname === '/') continue
@@ -258,10 +265,10 @@ function loginPage(request) {
         const group = caption.children[0], address = value.children[0]
         if (group.children.length !== 2 || !address.matches('span') || address.children.length) return
         const [heading, description] = group.children
-        if (heading.children.length || description.children.length || ![caption, value, group, heading, description].every(el => el.matches('div'))) return
+        if (![caption, value, group, heading, description].every(el => el.matches('div'))) return
         if (row.closest(region) !== area || row.closest(interactive) || row.querySelector(interactive) || !visibleBranch(row, area)) return
         if (![row, caption, group, heading, description, value, address].every(visible)) return
-        if (!accountEmailLabel.test(heading.innerText.trim()) || description.innerText.trim() !== 'The email address linked to your account') return
+        if (!accountEmailLabel.test(captionText(heading)) || captionText(description) !== 'The email address linked to your account') return
         const raw = address.innerText.trim()
         if (exactEmail.test(raw) && value.innerText.trim() === raw) addresses.add(raw.toLowerCase())
       }

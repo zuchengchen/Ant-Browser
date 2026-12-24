@@ -8,7 +8,7 @@
 
 本仓库是 [black-ant/Ant-Browser](https://github.com/black-ant/Ant-Browser) 的独立维护分支，在自己的 `master` 上开发并通过本地 merge 同步上游，不需要同步 PR。更新源与发行包使用本仓库，自有发布标签为 `czc-vX.Y.Z`。操作说明见 [Fork 开发与上游同步](docs/upstream-sync.md)。
 
-本项目版本：`1.9.8-166` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
+本项目版本：`1.9.8-167` · 已集成上游 `v1.9.8-beta.1`（`3a82c05a`）
 
 [KeyPouch 桌面客户端使用与恢复](docs/keypouch-desktop.md) · [功能核验清单](docs/keypouch-coverage.md)
 
@@ -255,7 +255,7 @@ Windows 安装包和 Linux 的 `.deb` 会注册网页使用的 `ant-browser://` 
 
 ### 在 Chromium 实例中登录 GPT
 
-「登录 GPT」1.4.53 只读取 Ant 提供的本机账号记录。插件不连接 KeyPouch，也不需要登录 KeyPouch 网页或复制授权码。ChatGPT 和 OpenAI 帮助中心仍需联网。已绑定账号的登录结果由 Ant 先保存在本机，再由后台同步到 KeyPouch。详见[插件写回](docs/keypouch-desktop.md#插件写回)。
+「登录 GPT」1.4.54 只读取 Ant 提供的本机账号记录。插件不连接 KeyPouch，也不需要登录 KeyPouch 网页或复制授权码。ChatGPT 和 OpenAI 帮助中心仍需联网。已绑定账号的登录结果由 Ant 先保存在本机，再由后台同步到 KeyPouch。详见[插件写回](docs/keypouch-desktop.md#插件写回)。
 
 在 Ant 的「账号列表」中点击 **退款**，即可在本机的 **GPT 登录实例** 中用该行账号登录，无需设备配对。可以在「系统设置 → 基础设置」中选择实例。未选择时会查找本机唯一的 `refund@gmail.com` 实例。登录在后台运行，可点「查看进度」打开本次任务。退款操作和「已退款」标记由你确认。
 

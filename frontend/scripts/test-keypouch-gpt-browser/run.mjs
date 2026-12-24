@@ -257,7 +257,7 @@ async function intercept({ requestId, request }) {
       assert(authenticated, '应先在首页点 Log in')
       counts.verified++
       return await html(page(`<div>
-        <div><div><div>Email</div><div>The email address linked to your account</div></div></div>
+        <div><div><div><span>Email</span></div><div><span>The email address linked to your account</span></div></div></div>
         <div><span>${fixture.email}</span></div>
       </div>
       <article data-message-author-role="user"><p>Email</p><p>conversation@example.test</p></article>`))

@@ -2328,11 +2328,14 @@ test('a matching settings email must not come from a conversation', async t => {
   assert.equal(b.urls.at(-1), 'https://chatgpt.com/')
 })
 
-function staticAccountEmailRow(parent, address, description = 'The email address linked to your account') {
+function staticAccountEmailRow(parent, address, { wrapCaption = false } = {}) {
   const row = parent.append('div')
   const title = row.append('div').append('div')
-  title.append('div', { innerText: 'Email' })
-  title.append('div', { innerText: description })
+  for (const text of ['Email', 'The email address linked to your account']) {
+    const container = title.append('div')
+    const label = wrapCaption ? container.append('span') : container
+    label.innerText = text
+  }
   const value = row.append('div').append('span', { innerText: address })
   return { row, title, value }
 }
@@ -2356,6 +2359,36 @@ test('the account settings email row keeps its description with its label and re
   staticAccountEmailRow(next.main, 'é' + email)
   assert.equal((await b.run()).status, 'mismatch')
   assert.equal(b.urls.at(-1), settings)
+})
+
+test('wrapped account settings captions verify an existing session without submitting credentials', async t => {
+  const b = browser(t, { kind: 'settings' })
+  staticAccountEmailRow(b.page.main, email, { wrapCaption: true })
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.verdict, undefined)
+  assert.deepEqual(b.urls, [settings, 'https://chatgpt.com/'])
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
+})
+
+test('wrapped account settings captions require visible static text', async t => {
+  const b = browser(t, {})
+  for (const [variant, change] of [
+    ['hidden label', heading => { heading.children[0].hidden = true }],
+    ['aria-hidden description wrapper', (_heading, description) => { description['aria-hidden'] = 'true' }],
+    ['editable label wrapper', heading => { heading.contenteditable = 'true' }],
+    ['editable description', (_heading, description) => { description.children[0].contenteditable = 'true' }],
+    ['additional text in the label wrapper', heading => { heading.innerText = 'Recovery' }],
+  ]) {
+    const page = b.navigate({ kind: 'settings' })
+    const { title } = staticAccountEmailRow(page.main, email, { wrapCaption: true })
+    change(...title.children)
+    assert.equal((await b.run()).status, 'manual', variant)
+    assert.equal(b.urls.at(-1), settings, variant)
+  }
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
 })
 
 test('neighboring, editable, hidden and non-account branches cannot confirm the email in settings', async t => {
