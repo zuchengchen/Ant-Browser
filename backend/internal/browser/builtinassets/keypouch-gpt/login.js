@@ -323,6 +323,8 @@ function loginPage(request) {
     || findControl(/^(?:Log in(?: again)?|Login|Sign in(?: again)?|登录|重新登录|登入|登錄)$/i)
   const profileTrigger = el => /^(?:Account menu|Open (?:the )?profile menu|个人资料菜单|账户菜单|帳戶選單)$/i.test(el.getAttribute('aria-label') || label(el))
     || ['profile-button', 'accounts-profile-button'].includes(el.getAttribute('data-testid'))
+  const sidebarTrigger = el => el.matches('button') && enabled(el) && !el.form
+    && /^(?:Show sidebar|打开侧边栏|開啟側邊欄)$/i.test(el.getAttribute('aria-label') || label(el))
   const profileMenu = chat && controls.find(el => enabled(el) && profileTrigger(el))
   if (request.receiptOnly) return profileMenu && authScope === document ? 'signedIn' : 'waiting'
   const chooserHeading = /^(?:Welcome back|Choose an account to continue\.?|Log in(?: or sign up)?|Sign in|欢迎回来|歡迎回來|选择(?:一个)?账户继续\.?|選擇(?:一個)?帳戶繼續\.?|登录(?:或注册)?|登入(?:或註冊)?|登錄(?:或註冊)?)$/i
@@ -423,7 +425,7 @@ function loginPage(request) {
     }
     if (request.switchSettling && !stage) return 'waiting'
     const navButtons = shown(document, 'button').filter(el => !el.closest(userContent))
-    const sidebar = navButtons.find(el => /^(?:Show sidebar|打开侧边栏|開啟側邊欄)$/i.test(el.getAttribute('aria-label') || label(el)))
+    const sidebar = navButtons.find(sidebarTrigger)
     const profile = navButtons.find(el => enabled(el) && profileTrigger(el))
     const navigationScope = authScope === document || request.reauthenticateSameAccount && dialogs.length === 1 && profile && authScope.contains(profile) && !emailField
     if (!stage && request.verifyingSwitch && !emailField && (!request.reauthenticateSameAccount || navigationScope)) {
@@ -617,11 +619,12 @@ function loginPage(request) {
   } else if (chat && !profileMenu && (button = findLogin())) {
     stage = 'login'
   } else if (chat && here.pathname === '/' && !settings) {
-    // The guest header renders asynchronously. Its absence alone is never
-    // evidence of a signed-in session. Wait for an account menu before asking
-    // account settings to confirm the email, including after a login redirect.
-    if (authScope !== document || !profileMenu || request.useAccountSwitcher && !request.verifyingSwitch) return 'waiting'
-    stage = 'settings'
+    // A collapsed sidebar can hide the account menu. Open it so the menu,
+    // followed by account settings, can confirm the current session.
+    if (authScope !== document || emailField || request.useAccountSwitcher && !request.verifyingSwitch) return 'waiting'
+    if (profileMenu) stage = 'settings'
+    else if ((button = controls.find(sidebarTrigger)) && menuReady('showVerificationSidebar')) stage = 'showVerificationSidebar'
+    else return 'waiting'
   } else {
     return 'waiting'
   }

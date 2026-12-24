@@ -1,5 +1,5 @@
 // Run in the target Ant test instance's private Xvfb and D-Bus session.
-// node run.mjs PORT [--from-help] [--signup-password-recovery] [--cdp-action] < synthetic-account.json
+// node run.mjs PORT [--from-help] [--existing-session | --signup-password-recovery] [--cdp-action] < synthetic-account.json
 // Input contains email (.test), password, totpSecret, and optional source site.
 // This driver never supplies credentials to Ant or reads extension storage.
 import assert from 'node:assert/strict'
@@ -15,9 +15,11 @@ const { chromium } = require(require.resolve('playwright', {
 const [port, ...scenarios] = process.argv.slice(2)
 assert(/^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536, '需要本机调试端口')
 const fromHelp = scenarios.includes('--from-help')
+const existingSession = scenarios.includes('--existing-session')
 const signupPasswordRecovery = scenarios.includes('--signup-password-recovery')
 const cdpAction = scenarios.includes('--cdp-action')
-assert(scenarios.every(flag => ['--from-help', '--signup-password-recovery', '--cdp-action'].includes(flag)), '未知的登录测试场景')
+assert(scenarios.every(flag => ['--from-help', '--existing-session', '--signup-password-recovery', '--cdp-action'].includes(flag)), '未知的登录测试场景')
+assert(!(existingSession && signupPasswordRecovery), '已有会话和注册密码恢复须分别测试')
 const pickerURL = /^chrome-extension:\/\/[a-p]{32}\/accounts\.html$/
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
@@ -39,12 +41,13 @@ const mfaPath = '/mfa-challenge/fixture'
 const keyOrigin = fixture.site ? new URL(fixture.site).origin : undefined
 const marker = 'AntFixture' + randomUUID()
 const loginSuccess = '已确认此实例登录的是所选 ChatGPT 账号。'
-const counts = {
-  home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, emailVerifications: 0, passwordChoices: 0,
+const initialCounts = {
+  home: 0, sidebar: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, emailVerifications: 0, passwordChoices: 0,
   freshLogins: 0, passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, help: 0, keyRequests: 0,
 }
+const counts = { ...initialCounts }
 const checkedHandoffs = new Set()
-let authenticated = false
+let authenticated = existingSession
 let failure
 let verificationTab
 // Keep Chromium's native tab focus and background timer throttling. Focus
@@ -131,6 +134,22 @@ function homePage() {
         if (response.ok) location.assign('/auth/login_with?fixture=1');
       });
       setTimeout(() => { login.hidden = false; }, 800);
+    </script>`)
+}
+
+function collapsedHomePage() {
+  return page(`<button id="sidebar" aria-label="Show sidebar">Sidebar</button>
+    <nav><button id="profile" data-testid="profile-button" aria-label="Open profile menu" hidden>Profile</button></nav>
+    <script>
+      const sidebar = document.getElementById('sidebar'), profile = document.getElementById('profile');
+      sidebar.addEventListener('click', async () => {
+        const response = await fetch('/_fixture/sidebar', { method: 'POST',
+          body: JSON.stringify({ hidden: document.hidden, focused: document.hasFocus() }) });
+        if (response.ok) {
+          sidebar.hidden = true;
+          profile.hidden = false;
+        }
+      });
     </script>`)
 }
 
@@ -234,6 +253,7 @@ async function intercept({ requestId, request }) {
   const html = body => respond(200, body)
   const redirect = location => html('<script>location.replace(' + JSON.stringify(location) + ')</script>')
   try {
+    assert(!existingSession || url.origin !== auth, '已有会话应直接核对账号')
     assert(!(url.origin === auth && /^\/create-account(?:\/|$)/.test(url.pathname)), '不得进入注册流程')
     if (url.origin === keyOrigin) {
       counts.keyRequests++
@@ -249,12 +269,24 @@ async function intercept({ requestId, request }) {
         <header><button aria-haspopup="menu" data-hc-item='{"artifact_type":"account_menu","placement":"header"}'>Test</button></header>`)
     }
     if (url.origin === chat && url.pathname === '/') {
+      if (existingSession && !counts.verified) {
+        counts.home++
+        return await html(collapsedHomePage())
+      }
       if (authenticated) return await html(page('<button data-testid="profile-button" aria-label="Open profile menu">Profile</button>'))
       counts.home++
       return await html(homePage())
     }
+    if (url.origin === chat && url.pathname === '/_fixture/sidebar') {
+      assert(existingSession && counts.sidebar === 0, '应为已有会话展开一次侧栏')
+      assert.equal(request.method, 'POST')
+      assert.deepEqual(JSON.parse(request.postData), { hidden: true, focused: false }, '展开侧栏时应保持在后台')
+      counts.sidebar++
+      return await respond(200, '')
+    }
     if (url.origin === chat && url.pathname === '/settings/account') {
-      assert(authenticated, '应先在首页点 Log in')
+      assert(authenticated, '应先建立 ChatGPT 会话')
+      if (existingSession) assert.equal(counts.sidebar, 1, '应先展开侧栏再核对账号')
       counts.verified++
       return await html(page(`<div>
         <div><div><div><span>Email</span></div><div><span>The email address linked to your account</span></div></div></div>
@@ -439,13 +471,16 @@ try {
   await picker.bringToFront()
   await show.click()
   await target.waitForFunction(() => !document.hidden && document.hasFocus(), undefined, { timeout: 5000 })
-  assert.deepEqual(counts, {
-    home: 1, logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
+  const expectedCounts = { ...initialCounts, home: 1, verified: 1, help: Number(fromHelp) }
+  if (existingSession) expectedCounts.sidebar = 1
+  else Object.assign(expectedCounts, {
+    logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
     passwordChoices: signupPasswordRecovery ? 0 : 1, freshLogins: signupPasswordRecovery ? 1 : 0,
-    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, help: Number(fromHelp), keyRequests: 0,
+    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1,
   })
+  assert.deepEqual(counts, expectedCounts)
   const actions = cdpAction ? { cdpToolbarClicks: 1 } : { nativeToolbarClicks: 1 }
-  console.log(JSON.stringify({ ...actions, ...counts, fromHelp, selectedAccountMatched: true, pickerRetained: true, foregroundPreserved: true }))
+  console.log(JSON.stringify({ ...actions, ...counts, fromHelp, existingSession, selectedAccountMatched: true, pickerRetained: true, foregroundPreserved: true }))
 } finally {
   for (const page of context.pages()) {
     if (!initialPages.has(page)) await page.close().catch(() => {})

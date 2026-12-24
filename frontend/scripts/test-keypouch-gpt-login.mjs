@@ -1752,6 +1752,9 @@ test('a standalone ChatGPT Log in button works without any saved account choices
     await t.test(spec.url, async t => {
       const b = browser(t, spec)
       const clicked = []
+      if (spec.url === home) {
+        b.page.main.append('button', { 'aria-label': 'Show sidebar', onClick: () => clicked.push('Show sidebar') })
+      }
       b.page.main.append('button', { innerText: 'Sign up', onClick: () => clicked.push('Sign up') })
       b.page.main.append('button', { 'data-testid': 'login-button', innerText: 'Log in', onClick: () => {
         clicked.push('Log in')
@@ -2000,6 +2003,38 @@ test('a signed-in homepage verifies the selected email via account settings', as
   assert.deepEqual(b.urls, ['https://chatgpt.com/', settings, 'https://chatgpt.com/'])
   assert.deepEqual(b.edits, [])
   assert.deepEqual(b.clicks, [])
+})
+
+test('a signed-in homepage with a collapsed sidebar opens it to verify the existing account', async t => {
+  const home = 'https://chatgpt.com/'
+  const b = browser(t, { url: home })
+  let sidebarClicks = 0
+  const sidebar = b.page.main.append('button', { 'aria-label': 'Show sidebar' })
+  const profile = b.page.main.append('button', { 'aria-label': 'Open profile menu', hidden: true })
+  profile.onClick = profile.onEvent = () => assert.fail('clicked the profile menu')
+  sidebar.onClick = () => {
+    sidebarClicks++
+    sidebar.hidden = true
+    profile.hidden = false
+  }
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'success')
+  assert.equal(outcome.verdict, undefined)
+  assert.equal(sidebarClicks, 1)
+  assert.deepEqual(b.urls, [home, settings, home])
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.clicks, [])
+})
+
+test('a visible dialog keeps the homepage sidebar closed during account verification', async t => {
+  const home = 'https://chatgpt.com/'
+  const b = browser(t, { url: home })
+  let sidebarClicks = 0
+  b.page.main.append('button', { 'aria-label': 'Show sidebar', onClick: () => { sidebarClicks++ } })
+  b.page.main.append('div', { role: 'dialog', innerText: 'Continue to ChatGPT' })
+  assert.equal((await b.run()).status, 'manual')
+  assert.equal(sidebarClicks, 0)
+  assert.deepEqual(b.urls, [home])
 })
 
 test('six authenticator slots advance one digit per focus and wait for the site to submit', async t => {
