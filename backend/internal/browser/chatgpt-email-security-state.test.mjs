@@ -235,6 +235,59 @@ test('the modern authenticator group reports 2FA only when its own switch is che
   assert.equal(smsSwitch.clicks, 0)
 })
 
+function linkedAuthenticatorSettings({
+  label = 'Authenticator app', description = 'Use one-time codes from an authenticator app',
+  heading = 'Multi-factor authentication (MFA)', checked = 'false', loading = false,
+  hidden = false, outsideRow = false, duplicate = false, extraSwitch = false,
+} = {}) {
+  const control = element('button', {
+    type: 'button', role: 'switch', 'aria-checked': checked,
+    'aria-labelledby': 'authenticator-label', 'aria-describedby': 'authenticator-description',
+  })
+  const caption = element('div', { id: 'authenticator-description' }, description)
+  const authenticator = element('div', { id: 'security-authenticator', ...(hidden && { hidden: '' }) },
+    element('div', {}, element('div', { id: 'authenticator-label' }, label), ...(outsideRow ? [] : [caption])),
+    element('div', {}, control, ...(extraSwitch ? [element('button', { role: 'switch', 'aria-checked': 'true' })] : [])))
+  const smsSwitch = element('button', {
+    type: 'button', role: 'switch', 'aria-checked': 'true',
+    'aria-labelledby': 'sms-label', 'aria-describedby': 'sms-description',
+  })
+  const sms = element('div', { id: 'security-text-message' }, element('div', { id: 'sms-label' }, 'Text message'),
+    element('div', { id: 'sms-description' }, 'Use text message codes'), smsSwitch)
+  const section = element('section', {}, element('h2', {}, heading), sms, authenticator,
+    ...(outsideRow ? [caption] : []), ...(duplicate ? [element('div', { id: 'security-authenticator' })] : []))
+  return { page: securityPage(element('main', {}, loading ? 'Loading security settings…' : '', section)), control, smsSwitch }
+}
+
+test('the authenticator row can be toggled without acting on the adjacent SMS switch', () => {
+  const { page, control, smsSwitch } = linkedAuthenticatorSettings()
+  assert.equal(page('securityState').canEnable2FA, true)
+  assert.equal(page('securityState').has2FA, false)
+  assert.equal(page('clickMFASwitch'), true)
+  assert.equal(control.clicks, 1)
+  assert.equal(smsSwitch.clicks, 0)
+  control.setAttribute('aria-checked', 'true')
+  assert.equal(page('securityState').canEnable2FA, false)
+  assert.equal(page('securityState').has2FA, true)
+  assert.equal(page('clickMFASwitch'), false)
+  assert.equal(control.clicks, 1)
+  assert.equal(smsSwitch.clicks, 0)
+})
+
+test('authenticator row requires linked descriptions, a known switch state and a complete MFA section', () => {
+  for (const options of [
+    { label: 'Text message' }, { description: 'Use text message codes' }, { heading: 'Security preferences' },
+    { checked: 'mixed' }, { loading: true }, { hidden: true }, { outsideRow: true }, { duplicate: true }, { extraSwitch: true },
+  ]) {
+    const { page, control, smsSwitch } = linkedAuthenticatorSettings(options)
+    assert.equal(page('securityState').canEnable2FA, false, JSON.stringify(options))
+    assert.equal(page('securityState').has2FA, false, JSON.stringify(options))
+    assert.equal(page('clickMFASwitch'), false, JSON.stringify(options))
+    assert.equal(control.clicks, 0)
+    assert.equal(smsSwitch.clicks, 0)
+  }
+})
+
 test('ambiguous or loading MFA settings cannot select an authenticator', () => {
   for (const options of [{ groups: 2 }, { caption: 'Use one-time codes from a text message' }, { loading: true }]) {
     const { page, choices, smsSwitch } = authenticatorSettings(options)

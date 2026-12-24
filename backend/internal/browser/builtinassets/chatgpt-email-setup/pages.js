@@ -118,6 +118,29 @@ export function pageCall(action, arg, readerURL) {
   const authenticatorControl = () => {
     const scope = securitySettingsScope()
     const groups = [...(scope?.querySelectorAll('[role="group"][aria-label="Use an authenticator code"]') || [])]
+    const rows = [...(scope?.querySelectorAll('[id="security-authenticator"]') || [])]
+    if (rows.length) {
+      if (rows.length !== 1 || /Loading security settings/i.test(scope.innerText || '')) return null
+      const row = rows[0]
+      const section = row.closest('section')
+      if (!section || !scope.contains(section) || !settingControl(row) ||
+          !section.innerText.split('\n').some(line => line.trim() === 'Multi-factor authentication (MFA)') ||
+          groups.some(group => !group.contains(row) && !row.contains(group))) return null
+      const switches = [...row.querySelectorAll('button[role="switch"]')].filter(settingControl)
+      if (switches.length !== 1) return null
+      const control = switches[0]
+      const checked = control.getAttribute('aria-checked')
+      if (checked !== 'false' && checked !== 'true') return null
+      const hasLinkedCopy = (attribute, expected) => {
+        const id = control.getAttribute(attribute)?.trim()
+        if (!id || /\s/.test(id)) return false
+        const node = document.getElementById(id)
+        return !!node && row.contains(node) && settingControl(node) && node.innerText.trim() === expected
+      }
+      if (!hasLinkedCopy('aria-labelledby', 'Authenticator app') ||
+          !hasLinkedCopy('aria-describedby', 'Use one-time codes from an authenticator app')) return null
+      return { control, enabled: checked === 'true' }
+    }
     if (groups.length) {
       if (groups.length !== 1) return null
       const group = groups[0]

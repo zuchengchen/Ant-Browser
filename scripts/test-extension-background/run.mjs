@@ -236,12 +236,19 @@ function authenticatorSettings() {
   if (passwordMode !== 'change') {
     return '<section>Authenticator app<button role="switch" aria-checked="true">On</button></section>'
   }
-  const control = authenticatorConfirmed
-    ? '<button type="button" role="switch" aria-checked="true">Use an authenticator code</button>'
-    : '<button onclick="location.assign(\'/settings/security?action=enable&amp;factor=totp\')">Use an authenticator code</button>'
+  const openSetup = authenticatorConfirmed ? '' :
+    'onclick="location.assign(\'/settings/security?action=enable&amp;factor=totp\')"'
   return `<section><h2>Multi-factor authentication (MFA)</h2>
-    <p>Use one-time codes from an authenticator app</p>
-    <div role="group" aria-label="Use an authenticator code">${control}</div></section>`
+    <div id="security-text-message">
+      <div><div id="_r_61_-label">Text message</div><div id="_r_61_-description">Use codes sent by text message</div></div>
+      <button type="button" role="switch" aria-checked="false" aria-labelledby="_r_61_-label"
+        aria-describedby="_r_61_-description" onclick="location.assign('/unexpected-sms-enrollment')"></button>
+    </div>
+    <div id="security-authenticator">
+      <div><div id="_r_62_-label">Authenticator app</div><div id="_r_62_-description">Use one-time codes from an authenticator app</div></div>
+      <button type="button" role="switch" aria-checked="${authenticatorConfirmed}" aria-labelledby="_r_62_-label"
+        aria-describedby="_r_62_-description" ${openSetup}></button>
+    </div></section>`
 }
 
 function authenticatorSetup() {
