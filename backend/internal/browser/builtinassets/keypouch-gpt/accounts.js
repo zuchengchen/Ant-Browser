@@ -48,14 +48,14 @@ function newRead() {
   return reading.signal
 }
 
-async function visitHelp(target, signal, account, previous = '') {
+async function visitHelp(target, signal, account) {
   targetTab = { id: target.tabId, windowId: target.windowId }
   el('show-gpt').hidden = false
   el('show-gpt').textContent = '查看帮助中心标签页'
-  showSection('login', previous + (account ? '正在检查并登录 ChatGPT 帮助中心…' : '正在检查 ChatGPT 帮助中心…'))
+  showSection('login', account ? '正在检查并登录 ChatGPT 帮助中心…' : '正在检查 ChatGPT 帮助中心…')
   const result = await loginToChatGPT(target.tabId, account, signal, undefined, { helpWindowId: target.windowId })
   if (!signal.aborted) {
-    showSection('login', previous + result.message, result.status === 'failed' || result.status === 'mismatch')
+    showSection('login', result.message, result.status === 'failed' || result.status === 'mismatch')
   }
   return result.status
 }
@@ -239,14 +239,12 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
       const needsAttention = result.status === 'failed' || result.status === 'mismatch'
       let message = result.message
       let verdict = result.verdict
-      let deviceLimit = result.deviceLimit
       if (result.waitForIdentity) {
         showSection('login', message)
         const verification = await verifyAfterChallenge(target.id, account.email, signal)
         if (signal.aborted) return
         if (verification) {
           verdict = 'success'
-          deviceLimit = verification === 'deviceLimit'
           message = verification === 'deviceLimit' ? deviceLimitMessage : reauthenticateSameAccount
             ? '已在 ChatGPT 官网重新登录并核对账号邮箱。' : '已确认此实例登录的是所选 ChatGPT 账号。'
         }
@@ -267,17 +265,6 @@ async function startLogin(record, vault, onStarted, { reauthenticateSameAccount 
             message += ' 本机已保存登录结果，Ant 将在后台同步。'
           }
         }
-      }
-      const completed = verdict === 'success' || result.status === 'success'
-      if (completed && click === true && !overrideEmail && !deviceLimit && !signal.aborted) {
-        try {
-          const help = await openHelpTab(tab.windowId)
-          if (signal.aborted) return
-          await visitHelp({ tabId: help.id, windowId: tab.windowId }, signal, account, message)
-        } catch {
-          if (!signal.aborted) showSection('login', message + ' 无法打开帮助中心，请在帮助页点击「登录 GPT」重试。', true)
-        }
-        return
       }
       showSection('login', message, needsAttention)
     })

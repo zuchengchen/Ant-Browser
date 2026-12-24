@@ -1,8 +1,9 @@
-import { isHelpCollection } from './help.js'
+import { helpURL, isHelpCollection } from './help.js'
 import { localKey, localVault } from './local.js'
 
 const pickerURL = chrome.runtime.getURL('accounts.html')
 const progressMenu = 'keypouch-gpt-view-progress'
+const helpMenu = 'keypouch-gpt-login-help'
 const passwordURL = 'https://auth.openai.com/log-in/password'
 const loginOrigins = new Set(['https://chatgpt.com', 'https://auth.openai.com'])
 const opening = new Set()
@@ -46,7 +47,7 @@ chrome.runtime.onMessage.addListener((message, sender, reply) => {
   if (!loginOrigins.has(sender.origin)) return
   const email = typeof message.email === 'string' ? message.email.trim() : ''
   if (email.length > 254 || email && !/^[^\s@]+@[^\s@]+$/.test(email)) return reply(false)
-  void showPicker(sender.tab, email).then(reply, () => reply(false))
+  void showPicker(sender.tab, { rebindEmail: email }).then(reply, () => reply(false))
   return true
 })
 
@@ -92,23 +93,26 @@ async function openProgress(tab) {
 
 chrome.runtime.onInstalled.addListener(() => {
   chrome.contextMenus.create({ id: progressMenu, title: '查看登录 GPT 进度', contexts: ['action'] })
+  chrome.contextMenus.create({
+    id: helpMenu, title: '登录 ChatGPT 帮助中心', contexts: ['action'],
+    documentUrlPatterns: [helpURL + '*'],
+  })
 })
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (info.menuItemId === progressMenu) return openProgress(tab).catch(() => {})
+  if (info.menuItemId === helpMenu) return showPicker(tab, { help: true }).catch(() => {})
 })
 
-async function showPicker(tab, rebindEmail) {
+async function showPicker(tab, { rebindEmail, help = false } = {}) {
   const rebind = rebindEmail !== undefined
   const windowId = tab?.windowId
   if (!Number.isInteger(windowId) || tab.incognito !== false || opening.has(windowId)) return false
-  // A click during navigation to or from Help must not start a different login.
-  const helpPage = !rebind && (isHelpCollection(tab.url) || isHelpCollection(tab.pendingUrl))
-  if (helpPage && (!Number.isInteger(tab.id) || !tab.active || tab.incognito !== false || tab.pendingUrl)) return false
+  if (help && (!Number.isInteger(tab.id) || !tab.active || tab.pendingUrl || !isHelpCollection(tab.url))) return false
   opening.add(windowId)
   try {
     const permit = { windowId, deadline: Date.now() + 30_000, revision: recordRevision }
     if (rebind) permit.rebindEmail = rebindEmail
-    else if (helpPage) permit.helpPage = { tabId: tab.id, windowId }
+    else if (help) permit.helpPage = { tabId: tab.id, windowId }
     else permit.passwordPage = await capturePasswordPage(tab)
     const contexts = rebind ? [] : await chrome.runtime.getContexts?.({ contextTypes: ['TAB'], windowIds: [windowId], documentUrls: [pickerURL] })
     if (contexts?.length) {

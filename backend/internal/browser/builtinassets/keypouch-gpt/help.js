@@ -1,4 +1,4 @@
-const helpURL = 'https://help.openai.com/en/collections/3742473-chatgpt'
+export const helpURL = 'https://help.openai.com/en/collections/3742473-chatgpt'
 
 export function isHelpCollection(raw) {
   try {

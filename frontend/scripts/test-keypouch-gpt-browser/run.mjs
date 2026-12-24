@@ -1,5 +1,5 @@
 // Run in the target Ant test instance's private Xvfb and D-Bus session.
-// node run.mjs PORT [--signup-password-recovery] [--cdp-action] < synthetic-account.json
+// node run.mjs PORT [--from-help] [--signup-password-recovery] [--cdp-action] < synthetic-account.json
 // Input contains email (.test), password, totpSecret, and optional source site.
 // This driver never supplies credentials to Ant or reads extension storage.
 import assert from 'node:assert/strict'
@@ -14,9 +14,10 @@ const { chromium } = require(require.resolve('playwright', {
 }))
 const [port, ...scenarios] = process.argv.slice(2)
 assert(/^\d+$/.test(port) && Number(port) > 0 && Number(port) < 65536, '需要本机调试端口')
+const fromHelp = scenarios.includes('--from-help')
 const signupPasswordRecovery = scenarios.includes('--signup-password-recovery')
 const cdpAction = scenarios.includes('--cdp-action')
-assert(scenarios.every(flag => ['--signup-password-recovery', '--cdp-action'].includes(flag)), '未知的登录测试场景')
+assert(scenarios.every(flag => ['--from-help', '--signup-password-recovery', '--cdp-action'].includes(flag)), '未知的登录测试场景')
 const pickerURL = /^chrome-extension:\/\/[a-p]{32}\/accounts\.html$/
 const chunks = []
 for await (const chunk of process.stdin) chunks.push(chunk)
@@ -37,6 +38,7 @@ const emailVerificationURL = emailVerificationPath + '?auth_page=fixture'
 const mfaPath = '/mfa-challenge/fixture'
 const keyOrigin = fixture.site ? new URL(fixture.site).origin : undefined
 const marker = 'AntFixture' + randomUUID()
+const loginSuccess = '已确认此实例登录的是所选 ChatGPT 账号。'
 const counts = {
   home: 0, logIn: 0, email: 0, loginWith: 0, authorize: 0, emailVerifications: 0, passwordChoices: 0,
   freshLogins: 0, passwordTimeouts: 0, passwordRetries: 0, password: 0, totp: 0, verified: 0, help: 0, keyRequests: 0,
@@ -239,11 +241,11 @@ async function intercept({ requestId, request }) {
     }
     if (url.origin === help) {
       if (url.pathname === '/favicon.ico') return await respond(404, '')
-      assert.equal(url.href, helpCollection, '已登录的帮助中心不应再次跳转')
+      assert(fromHelp && counts.help === 0, '普通登录不应发起帮助中心请求')
+      assert.equal(url.href, helpCollection)
       assert.equal(request.method, 'GET')
-      assert.equal(counts.verified, 1, '须先核对 ChatGPT 账号再打开帮助中心')
       counts.help++
-      return await html(`<!doctype html><title>Test Help Center</title>
+      return await html(`<!doctype html><title>${marker}</title>
         <header><button aria-haspopup="menu" data-hc-item='{"artifact_type":"account_menu","placement":"header"}'>Test</button></header>`)
     }
     if (url.origin === chat && url.pathname === '/') {
@@ -396,7 +398,8 @@ try {
     await page.locator('#bound:not([hidden]) .account').waitFor({ timeout: 5000 })
   }
   assert(Object.values(counts).every(value => value === 0), '尚未点击工具栏，测试站已收到请求')
-  await stub.goto('data:text/html,<title>' + marker + '</title>')
+  const sourceURL = fromHelp ? helpCollection : 'data:text/html,<title>' + marker + '</title>'
+  await stub.goto(sourceURL)
   await stub.bringToFront()
   await stub.evaluate(() => {
     const events = []
@@ -419,22 +422,30 @@ try {
       }
     }
     const status = await picker?.locator('#status').textContent({ timeout: 500 }).catch(() => '')
-    if (counts.help && status?.includes('已确认 ChatGPT 帮助中心处于登录状态。')) break
+    if (status?.includes(loginSuccess)) break
     await new Promise(resolve => setTimeout(resolve, 150))
   }
   if (failure) throw failure
   assert(picker && !picker.isClosed(), '应保留本次后台登录的进度页 ' + JSON.stringify(counts))
-  assert.match(await picker.locator('#status').textContent(), /已确认 ChatGPT 帮助中心处于登录状态。/, JSON.stringify(counts))
-  assert(context.pages().some(tab => tab.url() === helpCollection), '应保留帮助中心标签页')
+  assert((await picker.locator('#status').textContent()).includes(loginSuccess), JSON.stringify(counts))
+  const target = loginTab()
+  assert.equal(new URL(target.url()).origin, chat, '登录完成后应停留在 ChatGPT')
+  assert(!context.pages().some(tab => tab !== stub && !initialPages.has(tab) && tab.url().startsWith(help + '/')), '普通登录不应打开帮助中心标签页')
+  if (fromHelp) assert.equal(stub.url(), helpCollection, '应保留原帮助中心标签页')
   assert(await stub.evaluate(() => !document.hidden && document.hasFocus()), '完成登录后活动标签页应保持在原处')
   assert.deepEqual(await stub.evaluate(() => window.focusTrace), [], '登录过程中原页面保持可见与焦点')
+  const show = picker.locator('#show-gpt')
+  assert.equal(await show.textContent(), '查看 ChatGPT 标签页')
+  await picker.bringToFront()
+  await show.click()
+  await target.waitForFunction(() => !document.hidden && document.hasFocus(), undefined, { timeout: 5000 })
   assert.deepEqual(counts, {
     home: 1, logIn: 1, email: signupPasswordRecovery ? 2 : 1, loginWith: 1, authorize: 1, emailVerifications: 1,
     passwordChoices: signupPasswordRecovery ? 0 : 1, freshLogins: signupPasswordRecovery ? 1 : 0,
-    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, help: 1, keyRequests: 0,
+    passwordTimeouts: 1, passwordRetries: 1, password: 1, totp: 1, verified: 1, help: Number(fromHelp), keyRequests: 0,
   })
   const actions = cdpAction ? { cdpToolbarClicks: 1 } : { nativeToolbarClicks: 1 }
-  console.log(JSON.stringify({ ...actions, ...counts, selectedAccountMatched: true, pickerRetained: true, foregroundPreserved: true }))
+  console.log(JSON.stringify({ ...actions, ...counts, fromHelp, selectedAccountMatched: true, pickerRetained: true, foregroundPreserved: true }))
 } finally {
   for (const page of context.pages()) {
     if (!initialPages.has(page)) await page.close().catch(() => {})
