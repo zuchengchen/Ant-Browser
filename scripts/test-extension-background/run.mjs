@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { createWriteStream } from 'node:fs'
 import { cp, readFile, writeFile } from 'node:fs/promises'
 import { createServer as createHttpServer } from 'node:http'
@@ -137,11 +137,18 @@ const syntheticKey = 'sk-ant-focus-fixture-0000000000001'
 const account = {email:'background@example.test', site:'http://127.0.0.1:1', recordId:1,
   hasPassword:true, totpSecret:'JBSWY3DPEHPK3PXP'}
 account.rawInfo = account.email + '|synthetic-password|synthetic-token|synthetic-client'
+const enrollmentSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 let allowRecord = false
 let manualChallenge = false
-let standalonePassword = false
+let passwordMode = ''
+let passwordMenuUses = 0
+let passwordReadbacks = 0
+let authenticatorConfirmed = false
+let authenticatorReadbacks = 0
 let submittedPassword
 let savedPassword
+let savedAuthenticator
+let localVersion = 1
 let nextBatchBlocked = false
 let submissions = 0
 const verificationPosts = []
@@ -183,6 +190,86 @@ function verificationHTML() {
 </script>`
 }
 
+function passwordForm() {
+  return `<form><input type="password" name="password" required>
+    <input type="password" name="confirmation" required><button type="submit">Save</button></form>
+  <script>
+    document.querySelector('form').onsubmit = async event => {
+      event.preventDefault()
+      const {password, confirmation} = event.target.elements
+      const reply = await fetch('/_password', { method: 'POST',
+        body: JSON.stringify({password: password.value, confirmation: confirmation.value}) })
+      if (!reply.ok) return
+      document.querySelector('main').innerHTML = '<p>Password changed successfully</p>'
+    }
+  </script>`
+}
+
+function passwordMenu() {
+  return `<section>
+    <div><div>Password</div><div>Manage the password you use to log in</div></div>
+    <div><button id="password-actions" type="button" aria-label="Password actions"
+      aria-haspopup="menu" aria-expanded="false">⋯</button></div>
+  </section>
+  <script>
+    const trigger = document.querySelector('#password-actions')
+    trigger.addEventListener('pointerdown', () => {
+      if (trigger.getAttribute('aria-expanded') === 'true') return
+      trigger.setAttribute('aria-expanded', 'true')
+      trigger.setAttribute('aria-controls', 'password-menu')
+      const menu = document.createElement('div')
+      menu.id = 'password-menu'
+      menu.setAttribute('role', 'menu')
+      menu.setAttribute('aria-labelledby', trigger.id)
+      menu.innerHTML = '<div role="menuitem">Change</div>'
+      menu.firstElementChild.onclick = async () => {
+        const reply = await fetch('/_password-menu', { method: 'POST',
+          body: JSON.stringify({ hidden: document.hidden, focused: document.hasFocus() }) })
+        if (reply.ok) location.assign('https://auth.openai.com/new-password')
+      }
+      document.body.append(menu)
+    })
+  </script>`
+}
+
+function authenticatorSettings() {
+  if (passwordMode !== 'change') {
+    return '<section>Authenticator app<button role="switch" aria-checked="true">On</button></section>'
+  }
+  const control = authenticatorConfirmed
+    ? '<button type="button" role="switch" aria-checked="true">Use an authenticator code</button>'
+    : '<button onclick="location.assign(\'/settings/security?action=enable&amp;factor=totp\')">Use an authenticator code</button>'
+  return `<section><h2>Multi-factor authentication (MFA)</h2>
+    <p>Use one-time codes from an authenticator app</p>
+    <div role="group" aria-label="Use an authenticator code">${control}</div></section>`
+}
+
+function authenticatorSetup() {
+  return `<main><h1>Set up an authenticator app</h1><p>${enrollmentSecret}</p>
+    <form><input name="code" autocomplete="one-time-code" required><button type="submit">Verify</button></form>
+  </main>
+  <script>
+    let submitting = false
+    document.querySelector('form').onsubmit = async event => {
+      event.preventDefault()
+      if (submitting) return
+      submitting = true
+      const reply = await fetch('/_totp', { method: 'POST',
+        body: JSON.stringify({ code: event.target.elements.code.value, hidden: document.hidden,
+          focused: document.hasFocus() }) })
+      if (reply.ok) location.replace('/settings/security')
+    }
+  </script>`
+}
+
+function fixtureAuthenticatorCode(offset) {
+  const counter = Buffer.alloc(8)
+  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30000) + offset))
+  const digest = createHmac('sha1', '12345678901234567890').update(counter).digest()
+  const code = (digest.readUInt32BE(digest.at(-1) & 15) & 0x7fffffff) % 1000000
+  return String(code).padStart(6, '0')
+}
+
 const fixtureErrors = []
 function fixture(task) {
   return (req, res) => void task(req, res).catch(error => {
@@ -211,22 +298,35 @@ async function serve() {
     assert(!request.email || request.email === account.email)
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/api/chatgpt-email-setup/record') {
-      res.end(JSON.stringify({ok:true, ...account})); return
+      const hasPassword = passwordMode === 'change' ? !!savedPassword : account.hasPassword
+      const totpSecret = passwordMode === 'change' ? savedAuthenticator || '' : account.totpSecret
+      res.end(JSON.stringify({ok:true, ...account, hasPassword, totpSecret})); return
     }
     if (req.url === '/api/chatgpt-email-setup/applied') {
       assert(request.site === account.site && request.recordId === account.recordId)
-      assert(!request.totpSecret)
-      if (request.password) {
-        assert(standalonePassword && request.password === submittedPassword)
-        if (!request.checkOnly) {
+      if (!request.checkOnly) {
+        assert.equal(request.version, localVersion)
+        assert(passwordMode && Boolean(request.password) !== Boolean(request.totpSecret))
+        if (request.password) {
+          assert(!savedPassword && request.password === submittedPassword)
           savedPassword = request.password
-          res.end(JSON.stringify({ok:true, localSaved:true, localCommitted:true, pending:false})); return
+        } else {
+          assert(passwordMode === 'change' && savedPassword && authenticatorConfirmed && !savedAuthenticator)
+          assert.equal(request.totpSecret, enrollmentSecret)
+          savedAuthenticator = request.totpSecret
         }
-        assert(request.password === savedPassword)
-      } else {
-        assert(request.checkOnly === true)
+        localVersion++
+        res.end(JSON.stringify({ok:true, localSaved:true, localCommitted:true, pending:false})); return
       }
-      res.end(JSON.stringify({ok:true, localReady:true, recordUid:'synthetic-record', version:1})); return
+      if (request.password) {
+        assert(passwordMode && savedPassword && request.password === savedPassword)
+        passwordReadbacks++
+      }
+      if (request.totpSecret) {
+        assert(passwordMode === 'change' && savedAuthenticator && request.totpSecret === savedAuthenticator)
+        authenticatorReadbacks++
+      }
+      res.end(JSON.stringify({ok:true, localReady:true, recordUid:'synthetic-record', version:localVersion})); return
     }
     throw new Error('Unexpected local bridge request')
   }))
@@ -240,7 +340,7 @@ async function serve() {
     res.setHeader('Content-Type', 'text/html; charset=utf-8')
     if (url.pathname === '/favicon.ico') { res.statusCode = 404; res.end(); return }
     if (url.hostname === 'chatgpt.com' && url.pathname === '/') {
-      if (standalonePassword) {
+      if (passwordMode) {
         res.end('<main><button aria-label="Open profile menu">Profile</button></main>')
         return
       }
@@ -252,36 +352,51 @@ async function serve() {
       return
     }
     if (url.hostname === 'chatgpt.com' && url.pathname === '/settings/security') {
-      if (standalonePassword) {
-        const password = savedPassword ? '<button>Change password</button>' : `
-          <button onclick="document.querySelector('dialog').showModal()">Add password</button>
-          <dialog role="dialog"><form><input type="password" name="password" required>
-          <input type="password" name="confirmation" required><button type="submit">Save</button></form></dialog>
-          <script>
-            document.querySelector('form').onsubmit = async event => {
-              event.preventDefault()
-              const {password, confirmation} = event.target.elements
-              const reply = await fetch('/_password', { method: 'POST',
-                body: JSON.stringify({password: password.value, confirmation: confirmation.value}) })
-              if (!reply.ok) return
-              document.querySelector('dialog').close()
-              document.querySelector('main').innerHTML = '<p>Password changed successfully</p>' +
-                '<section>Authenticator app<button role="switch" aria-checked="true">On</button></section>'
-            }
-          </script>`
+      if (passwordMode) {
+        if (url.searchParams.get('action') === 'enable') {
+          assert(passwordMode === 'change' && savedPassword && !authenticatorConfirmed)
+          report({ fixtureStage: 'authenticator-enrollment-opened' })
+          res.end(authenticatorSetup()); return
+        }
+        let password = '<button>Change password</button>'
+        if (!savedPassword) {
+          password = passwordMode === 'change' ? passwordMenu() : `
+            <button onclick="document.querySelector('dialog').showModal()">Add password</button>
+            <dialog role="dialog">${passwordForm()}</dialog>`
+        }
         res.end(`<main><h1>Security and login</h1><p>Active sessions</p>
           <section>Passkeys<button onclick="document.title='Unexpected click'">Add</button></section>${password}
-          <section>Authenticator app<button role="switch" aria-checked="true">On</button></section>
+          ${authenticatorSettings()}
           <h2>Sign in with ChatGPT</h2><p>0 apps</p></main>`)
         return
       }
       res.end('<main><button>Password Change</button><section>Authenticator app<button role="switch" aria-checked="true">On</button></section></main>')
       return
     }
-    if (url.hostname === 'chatgpt.com' && url.pathname === '/_password' && req.method === 'POST') {
+    if (url.hostname === 'chatgpt.com' && url.pathname === '/_password-menu' && req.method === 'POST') {
+      assert.equal(passwordMode, 'change')
+      assert.deepEqual(JSON.parse(await readBody(req)), { hidden: true, focused: false })
+      assert.equal(++passwordMenuUses, 1)
+      res.end('OK'); return
+    }
+    if (url.hostname === 'auth.openai.com' && url.pathname === '/new-password') {
+      assert.equal(passwordMode, 'change')
+      assert.equal(passwordMenuUses, 1)
+      res.end(`<main><h1>Change your password</h1>${passwordForm()}</main>`); return
+    }
+    if (['chatgpt.com', 'auth.openai.com'].includes(url.hostname) && url.pathname === '/_password' && req.method === 'POST') {
       const {password, confirmation} = JSON.parse(await readBody(req))
-      assert(standalonePassword && !submittedPassword && password.length >= 12 && password === confirmation)
+      assert(passwordMode && !submittedPassword && password.length >= 12 && password === confirmation)
+      assert.equal(url.hostname, passwordMode === 'change' ? 'auth.openai.com' : 'chatgpt.com')
       submittedPassword = password
+      res.end('OK'); return
+    }
+    if (url.hostname === 'chatgpt.com' && url.pathname === '/_totp' && req.method === 'POST') {
+      assert(passwordMode === 'change' && savedPassword && !authenticatorConfirmed)
+      const { code, hidden, focused } = JSON.parse(await readBody(req))
+      assert([fixtureAuthenticatorCode(0), fixtureAuthenticatorCode(-1)].includes(code))
+      assert(hidden && !focused)
+      authenticatorConfirmed = true
       res.end('OK'); return
     }
     if (url.hostname === 'hotmail-auth2.vercel.app' && url.pathname === '/') {
@@ -525,25 +640,39 @@ async function main() {
 
   await scenario('standalone-password-automation', async () => {
     selectWindow(primaryWindow)
-    standalonePassword = true
     const panelSession = await cdp.target(email.origin + '/panel.html')
-    const result = await observation(async () => {
-      command('xdotool', 'key', '--clearmodifiers', 'alt+shift+g')
-      await until('standalone password saved and workflow completed', () => cdp.eval(panelSession,
-        `document.querySelector('#status').textContent.includes('本次修改已保存到 Ant')`), 50000).catch(async error => {
-        const status = await cdp.eval(panelSession, "document.querySelector('#status').textContent")
-        throw new Error(`${error.message}. Panel status: ${status}`)
+    const cases = {}
+    for (const mode of ['add', 'change']) {
+      passwordMode = mode
+      submittedPassword = savedPassword = undefined
+      passwordReadbacks = 0
+      localVersion = 1
+      const result = await observation(async () => {
+        command('xdotool', 'key', '--clearmodifiers', 'alt+shift+g')
+        await until(`${mode} password saved and workflow completed`, () => savedPassword && cdp.eval(panelSession,
+          `document.querySelector('#status').textContent.includes('本次修改已保存到 Ant')`), 50000).catch(async error => {
+          const status = await cdp.eval(panelSession, "document.querySelector('#status').textContent")
+          throw new Error(`${error.message}. Panel status: ${status}`)
+        })
+        await until('password panel lock released', () => cdp.eval(panelSession,
+          '!document.querySelector("#start").disabled'))
+        assert(savedPassword && savedPassword === submittedPassword)
+        assert.equal(passwordReadbacks, 1)
+        assert.equal(passwordMenuUses, Number(mode === 'change'))
+        assert.equal(authenticatorConfirmed && savedAuthenticator === enrollmentSecret, mode === 'change')
+        assert.equal(authenticatorReadbacks, Number(mode === 'change'))
+        const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
+        assert(tabs.some(tab => tab.id !== auth.id))
+        assert.equal(verificationPosts.length, 1)
+        assert.equal(await selected(primary), primary.id)
+        return { passwordSaved: true, readbackConfirmed: true, menuUses: passwordMenuUses,
+          enrolledAuthenticator: authenticatorConfirmed, completed: true }
       })
-      assert(savedPassword && savedPassword === submittedPassword)
-      const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
-      assert(tabs.some(tab => tab.id !== auth.id))
-      assert.equal(verificationPosts.length, 1)
-      assert.equal(await selected(primary), primary.id)
-      return { passwordSaved: true, completed: true }
-    })
-    quiet(result)
-    standalonePassword = false
-    return result
+      quiet(result)
+      cases[mode] = result
+    }
+    passwordMode = ''
+    return cases
   })
 
   await scenario('explicit-approval-tab', async () => {

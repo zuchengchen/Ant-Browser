@@ -1,7 +1,7 @@
 export function pageCall(action, arg, readerURL) {
   // A reused tab can navigate between opening the reader and filling it.
   if (action.startsWith('hotmail') && location.origin + '/' !== readerURL) return null
-  if (['securityState', 'passwordChangeConfirmed', 'submitNewPassword', 'submitTOTP'].includes(action) &&
+  if (['securityState', 'passwordChangeConfirmed', 'submitNewPassword', 'read2FASecret', 'submitTOTP'].includes(action) &&
       !['https://chatgpt.com', 'https://auth.openai.com'].includes(location.origin)) return null
   const visible = e => {
     if (!e) return false
@@ -60,18 +60,26 @@ export function pageCall(action, arg, readerURL) {
     || /\/(?:auth|log-in|login)(?:\/|$)/i.test(location.pathname)
     || buttons().some(el => /^(Log in|Sign in|登录|登入)$/i.test(el.innerText.trim()))
   const dialogs = () => [...document.querySelectorAll('[role="dialog"],[role="alertdialog"]')].filter(visible)
-  const standalonePasswordControl = () => {
+  const hasSize = node => {
+    const { width, height } = node.getBoundingClientRect()
+    return width > 0 && height > 0
+  }
+  const settingControl = node => visible(node) && hasSize(node) && !node.disabled
+    && node.getAttribute('aria-disabled') !== 'true'
+    && !node.closest('[hidden],[inert],[aria-hidden="true"],[data-message-author-role],[contenteditable="true"]')
+  const securitySettingsScope = () => {
     if (location.origin !== 'https://chatgpt.com') return null
     const security = /^\/settings\/security\/?$/i.test(location.pathname) && !location.hash
     const legacy = location.pathname === '/' && /^#settings\/security\/?(?:\?.*)?$/i.test(location.hash)
-    const scope = security ? document.querySelector('main') : legacy && dialogs().at(-1)
+    if (security) return document.querySelector('main')
+    return legacy ? dialogs().at(-1) : null
+  }
+  const standalonePasswordControl = () => {
+    const scope = securitySettingsScope()
     if (!scope) return null
     const matches = []
     for (const control of scope.querySelectorAll('button,a,[role="button"]')) {
-      if (!visible(control) || control.disabled || control.getAttribute('aria-disabled') === 'true' ||
-          control.closest('[hidden],[inert],[aria-hidden="true"]')) continue
-      const { width, height } = control.getBoundingClientRect()
-      if (!width || !height) continue
+      if (!settingControl(control)) continue
       const labels = [control.innerText, control.getAttribute('aria-label')].map(label => label?.trim())
       const add = labels.some(label => /^(?:Add\s+password|添加密码|新增密碼)$/i.test(label))
       const change = labels.some(label => /^(?:Change\s+password|修改密码|更改密码|變更密碼)$/i.test(label))
@@ -79,6 +87,61 @@ export function pageCall(action, arg, readerURL) {
       if (add || change) matches.push({ control, action: add ? 'add' : 'change' })
     }
     return matches.length === 1 ? matches[0] : null
+  }
+  const passwordMenuTrigger = () => {
+    const scope = securitySettingsScope()
+    const controls = [...(scope?.querySelectorAll('button[aria-label="Password actions"][aria-haspopup="menu"]') || [])]
+      .filter(button => {
+        if (!button.id || button.disabled || button.getAttribute('aria-disabled') === 'true'
+            || button.closest('[hidden],[inert],[data-message-author-role],[contenteditable="true"]')) return false
+        // Radix can hide the page from accessibility while its own menu is open.
+        if (button.getAttribute('aria-expanded') !== 'true' && !settingControl(button)) return false
+        const caption = button.parentElement?.previousElementSibling
+        return /^Password\s*\n\s*Manage the password you use to log in$/i.test(caption?.innerText.trim() || '')
+      })
+    return controls.length === 1 ? controls[0] : null
+  }
+  const passwordMenuChoice = trigger => {
+    if (trigger?.getAttribute('aria-expanded') !== 'true') return null
+    const id = trigger.getAttribute('aria-controls')
+    const menu = id && document.getElementById(id)
+    if (!menu || menu.getAttribute('role') !== 'menu' || menu.getAttribute('aria-labelledby') !== trigger.id || !settingControl(menu)) return null
+    const choices = []
+    for (const control of menu.querySelectorAll('[role="menuitem"]')) {
+      if (!settingControl(control) || control.closest('[role="menu"]') !== menu || control.hasAttribute('data-disabled')) continue
+      const text = (control.getAttribute('aria-label') || control.innerText || '').trim()
+      if (/^Add(?: password)?$/i.test(text)) choices.push({ action: 'add', control })
+      if (/^Change(?: password)?$/i.test(text)) choices.push({ action: 'change', control })
+    }
+    return choices.length === 1 ? choices[0] : null
+  }
+  const authenticatorControl = () => {
+    const scope = securitySettingsScope()
+    const groups = [...(scope?.querySelectorAll('[role="group"][aria-label="Use an authenticator code"]') || [])]
+    if (groups.length) {
+      if (groups.length !== 1) return null
+      const group = groups[0]
+      const section = group.closest('section')
+      const lines = (section?.innerText || '').split('\n').map(line => line.trim())
+      if (!lines.includes('Multi-factor authentication (MFA)') || !lines.includes('Use one-time codes from an authenticator app')
+          || /Loading security settings/i.test(scope.innerText || '')) return null
+      const choices = []
+      for (const control of group.querySelectorAll('button')) {
+        if (!settingControl(control)) continue
+        const checked = control.getAttribute('aria-checked')
+        if (control.getAttribute('role') === 'switch' && (checked === 'true' || checked === 'false')) {
+          choices.push({ control, enabled: checked === 'true' })
+        } else if (control.innerText.trim() === 'Use an authenticator code') {
+          choices.push({ control, enabled: false })
+        }
+      }
+      return choices.length === 1 ? choices[0] : null
+    }
+    const section = [...document.querySelectorAll('section')].find(node =>
+      /Authenticator app/i.test(node.innerText || '') && !/Use one-time codes from an authenticator app/i.test(node.innerText || ''),
+    )
+    const control = section?.querySelector('button[role="switch"]')
+    return control ? { control, enabled: control.getAttribute('aria-checked') === 'true' } : null
   }
   const settingsReady = () => /Account|Billing|Security and login|账号|账单|安全|Active sessions|活动会话|活跃会话/.test(document.querySelector('main')?.innerText || '')
   const signInAppsTitle = /^(?:Sign in with ChatGPT|使用 ChatGPT 登录|使用 ChatGPT 登入|使用 ChatGPT 登錄)$/i
@@ -164,10 +227,23 @@ export function pageCall(action, arg, readerURL) {
     loggedInChatGPT: () => {
       if (loginRequired()) return false
       const profile = !!document.querySelector('button[aria-label="Open profile menu"]')
-        || buttons().some(el => /Open profile menu|打开个人资料菜单/i.test(labelOf(el)))
+        || buttons().some(el => /Open profile menu|打开个人资料菜单/i.test(labelOf(el))
+          || /^(?:Account menu|Open (?:the )?profile menu|账户菜单|帳戶選單)$/i.test((el.getAttribute('aria-label') || el.innerText || '').trim())
+          || ['profile-button', 'accounts-profile-button'].includes(el.getAttribute('data-testid')))
       if (profile) return true
       if (location.hostname === 'chatgpt.com' && /\/settings\//i.test(location.pathname)) return true
       return /Account|Billing|Security|账号|账单|安全/.test(document.querySelector('main')?.innerText || '')
+    },
+    openLoginSidebar: () => {
+      if (location.origin !== 'https://chatgpt.com' || location.pathname !== '/' || location.hash || loginRequired()
+          || dialogs().some(settingControl) || /just a moment|verify (?:that )?you are human|security verification|人机验证/i.test(document.title)
+          || document.querySelector('iframe[src*="challenges.cloudflare.com"],iframe[src*="recaptcha"],iframe[src*="hcaptcha.com"]')
+          || [...document.querySelectorAll('input[type="email"],input[type="password"]')].some(settingControl)) return false
+      const candidates = [...document.querySelectorAll('button')].filter(button => !button.form && settingControl(button)
+        && /^(?:Show sidebar|打开侧边栏|開啟側邊欄)$/i.test(button.getAttribute('aria-label') || button.innerText.trim()))
+      if (candidates.length !== 1) return false
+      candidates[0].click()
+      return true
     },
     clickLogin: () => {
       const button = document.querySelector('[data-testid="login-button"]')
@@ -307,29 +383,38 @@ export function pageCall(action, arg, readerURL) {
     securityState: () => {
       const passwordRow = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password|Add|Change/i.test(labelOf(el)))
       const passwordLabel = passwordRow ? labelOf(passwordRow) : ''
-      const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
-      const switches = [...(section?.querySelectorAll('button[role="switch"]') || [])]
-      const authenticatorOn = switches[0]?.getAttribute('aria-checked') === 'true'
+      const authenticator = authenticatorControl()
       const canAddPassword = /Add/i.test(passwordLabel) && !/Change/i.test(passwordLabel)
       const canChangePassword = /Change/i.test(passwordLabel)
       const newPasswordForm = [...document.querySelectorAll('input[type="password"]')].filter(visiblePassword).length >= 2
       const standalone = !passwordRow && !newPasswordForm && standalonePasswordControl()
-      const passwordAction = standalone?.action
+      const trigger = !passwordRow && !standalone && !newPasswordForm ? passwordMenuTrigger() : null
+      const passwordAction = standalone?.action || passwordMenuChoice(trigger)?.action
       return {
-        ready: !!(passwordRow || switches[0] || passwordAction),
+        ready: !!(passwordRow || authenticator || passwordAction),
+        ...(trigger && { passwordMenu: true }),
         hasPassword: canChangePassword || passwordAction === 'change',
         canAddPassword: canAddPassword || passwordAction === 'add',
         canChangePassword: canChangePassword || passwordAction === 'change',
-        has2FA: authenticatorOn,
-        canEnable2FA: !!switches[0] && !authenticatorOn,
+        has2FA: authenticator?.enabled === true,
+        canEnable2FA: !!authenticator && !authenticator.enabled,
         newPasswordForm,
       }
+    },
+    openPasswordMenu: () => {
+      const trigger = passwordMenuTrigger()
+      if (!trigger) return false
+      if (trigger.getAttribute('aria-expanded') === 'true') return true
+      trigger.dispatchEvent(new PointerEvent('pointerdown', {
+        bubbles: true, cancelable: true, button: 0, pointerType: 'mouse',
+      }))
+      return true
     },
     clickAddPassword: () => {
       const row = buttons().find(el => /^Password\b/m.test(labelOf(el)) && /Manage the password you use to log in/i.test(labelOf(el)))
       if (location.origin !== 'https://chatgpt.com') return false
       if (!row) {
-        const entry = standalonePasswordControl()
+        const entry = standalonePasswordControl() || passwordMenuChoice(passwordMenuTrigger())
         if (!entry || entry.action !== arg) return false
         entry.control.click()
         return true
@@ -356,10 +441,9 @@ export function pageCall(action, arg, readerURL) {
       return clickNamed(/Can'?t scan|Enter the code manually|Enter (?:a |the )?key|手动输入/i, box)
     },
     clickMFASwitch: () => {
-      const section = [...document.querySelectorAll('section')].find(el => /Authenticator app/i.test(el.innerText || ''))
-      const sw = section?.querySelector('button[role="switch"]')
-      if (!sw) return false
-      sw.click()
+      const entry = authenticatorControl()
+      if (!entry || entry.enabled) return false
+      entry.control.click()
       return true
     },
     passwordChangeConfirmed: () => /^(?:password (?:has been )?(?:changed|reset|updated)(?: successfully)?|your password has been (?:changed|reset|updated)(?: successfully)?|密码(?:已|修改)成功|密码已(?:更改|重置|更新))[.!。]?$/im.test(
@@ -381,7 +465,16 @@ export function pageCall(action, arg, readerURL) {
       || clickNamed(/authenticator app|验证器应用|雙重驗證/i),
     reveal2FASecret: () => clickNamed(/can'?t scan|can't scan|enter (?:a |the )?key|无法扫描|不能扫描|手动输入|用密钥/i),
     read2FASecret: () => {
-      const source = (dialogs().at(-1) || document).innerText || ''
+      const dialog = dialogs().at(-1)
+      const main = !dialog && document.querySelector('main')
+      const userContent = 'article,[data-message-author-role],[contenteditable="true"]'
+      const setupTitle = /^(?:Set up an authenticator app|设置验证器应用|設定驗證器應用程式)$/i
+      const setup = main && !main.querySelector(userContent) &&
+        [...main.querySelectorAll('h1,h2,h3,[role="heading"]')].some(heading =>
+          visible(heading) && hasSize(heading) && !heading.closest('[hidden],[inert],[aria-hidden="true"]')
+          && setupTitle.test(heading.innerText.trim()),
+        )
+      const source = (dialog || (setup && main))?.innerText || ''
       const otpauth = /otpauth:\/\/totp\/[^\s]+[?&]secret=([A-Z2-7=]+)/i.exec(source)
       if (otpauth) return otpauth[1].replace(/=+$/, '')
       const grouped = source.match(/\b([A-Z2-7]{4}(?:[\s-]+[A-Z2-7]{4}){3,7})\b/)

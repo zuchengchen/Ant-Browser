@@ -243,11 +243,16 @@ export function isChatGPTTab(url) {
 async function loginWithEmail(tabId, email, say) {
   await waitLoaded(tabId)
   if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
+  const sidebarOpened = await exec(tabId, 'openLoginSidebar').catch(() => false)
+  if (sidebarOpened && await waitFor(tabId, 'loggedInChatGPT', undefined, 5000, value => value === true)) {
+    return 'logged-in'
+  }
   say('login', '正在打开 ChatGPT 登录页。')
   const href = (await chrome.tabs.get(tabId)).url || ''
   if (!/\/auth\/login/i.test(href) && !/auth\.openai\.com/.test(href)) {
     await updateTab(tabId, { url: loginURL })
     await waitLoaded(tabId)
+    if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
   }
   await keepLoaded(tabId)
   await waitFor(tabId, 'clickLogin', undefined, 5000, value => value === true)
@@ -583,15 +588,19 @@ async function passwordFormTabId(windowId) {
   return (tabs.find(tab => /\/reset-password\/|\/new-password/i.test(tab.url || '')) || {}).id || 0
 }
 
-async function ensureSecurityPage(tabId, record, say, ready) {
+async function ensureSecurityPage(tabId, record, say, ready, inspectPassword = false) {
   for (let attempt = 0; attempt < 4; attempt++) {
     await updateTab(tabId, { url: securityURL })
     await waitLoaded(tabId)
+    let inspectedPasswordMenu = false
     const deadline = Date.now() + 25000
     while (Date.now() < deadline) {
       const windowId = (await chrome.tabs.get(tabId)).windowId
       const state = await exec(tabId, 'securityState').catch(() => null)
       if (state && ready(state)) return { tabId, state }
+      if (inspectPassword && state?.passwordMenu && !inspectedPasswordMenu) {
+        inspectedPasswordMenu = await exec(tabId, 'openPasswordMenu').catch(() => false)
+      }
       if (!(await exec(tabId, 'loggedInChatGPT').catch(() => false)) && (await hasEmailVerification(windowId, tabId) || await exec(tabId, 'sessionExpired').catch(() => false) || await loginChallengeTab(windowId, tabId))) {
         tabId = await completeReauth(windowId, tabId, record, say)
         break
@@ -653,7 +662,7 @@ async function passwordChangeBlocked(windowId, tabId) {
 async function addPassword(tabId, password, record, say) {
   say('password', '正在打开安全设置并添加密码。')
   let opened = await ensureSecurityPage(tabId, record, say, state =>
-    state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm)
+    state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm, true)
   tabId = opened.tabId
   const known = await localHasPassword(record)
   if (opened.state.hasPassword && !opened.state.canAddPassword && known) {
@@ -718,7 +727,7 @@ async function addPassword(tabId, password, record, say) {
   if (!confirmed) {
     // The password row proves success only when we observed the Add option first.
     if (!opened.state.canAddPassword) throw new Error('官网未确认新密码，已停止。请保留当前登录。')
-    opened = await ensureSecurityPage(tabId, record, say, state => state.hasPassword && !state.newPasswordForm)
+    opened = await ensureSecurityPage(tabId, record, say, state => state.hasPassword && !state.newPasswordForm, true)
   }
   say('password', '正在把已确认的密码保存到 Ant。')
   const passwordApplied = await notifyAntEmailSetupApplied({
