@@ -1,15 +1,152 @@
 package keydesk
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"ant-chrome/backend/internal/keydesk/api"
 	"ant-chrome/backend/internal/keydesk/store"
 )
+
+func TestDesktopRecordSaveDoesNotWaitForWebsiteSync(t *testing.T) {
+	c, f, _ := loginFixture(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	c.ctx = ctx
+	c.wake = make(chan struct{}, 1)
+	c.v.api = api.New(c.v.st, c.v.user, c.change)
+	c.status.State = "online"
+	states := make(chan Status, 16)
+	c.emit = func(event string, value any) {
+		if event == "key:status" {
+			states <- value.(Status)
+		}
+	}
+
+	cursor := f.cursor
+	pullStarted := make(chan struct{})
+	releasePull := make(chan struct{})
+	pushes := make(chan store.DesktopBatch, 4)
+	var pulls, attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/desktop/pull":
+			if pulls.Add(1) == 1 {
+				close(pullStarted)
+				select {
+				case <-releasePull:
+				case <-r.Context().Done():
+					return
+				}
+			}
+			_ = json.NewEncoder(w).Encode(store.DesktopPage{Cursor: cursor})
+		case "/api/desktop/push":
+			var batch store.DesktopBatch
+			if err := json.NewDecoder(r.Body).Decode(&batch); err != nil {
+				t.Error("invalid background batch", err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			select {
+			case pushes <- batch:
+			case <-r.Context().Done():
+				return
+			}
+			if attempts.Add(1) == 1 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]string{"confirmed": batch.Op})
+		default:
+			t.Errorf("unexpected website request: %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	c.site, c.http = server.URL, server.Client()
+	workerDone := make(chan struct{})
+	go func() {
+		defer close(workerDone)
+		c.loop()
+	}()
+	defer func() {
+		cancel()
+		<-workerDone
+	}()
+	c.signal()
+	select {
+	case <-pullStarted:
+	case <-ctx.Done():
+		t.Fatal("background pull did not start")
+	}
+
+	save := func(method, path, body string, status int, version int64) store.Record {
+		t.Helper()
+		done := make(chan Reply, 1)
+		go func() { done <- c.Request(method, path, body) }()
+		select {
+		case reply := <-done:
+			var rec store.Record
+			if reply.Status != status || json.Unmarshal([]byte(reply.Body), &rec) != nil || rec.Version != version {
+				t.Fatalf("%s did not return the committed local revision: HTTP %d", method, reply.Status)
+			}
+			return rec
+		case <-ctx.Done():
+			t.Fatalf("%s waited for the blocked website pull", method)
+			return store.Record{}
+		}
+	}
+	created := save(http.MethodPost, "/api/records", `{"group_id":12,"username":"new@example.invalid","fields":{}}`, http.StatusCreated, 1)
+	id := strconv.FormatInt(created.ID, 10)
+	saved := save(http.MethodPut, "/api/records/"+id, `{"group_id":12,"username":"new@example.invalid","prefix":"edited","fields":{},"version":1}`, http.StatusOK, 2)
+	if saved.ID != created.ID || saved.Prefix != "edited" {
+		t.Fatal("saved record does not contain the local edit")
+	}
+	f.check(fmt.Sprintf(`EXISTS(SELECT 1 FROM record WHERE id=%s AND version=2 AND prefix='edited')
+		AND (SELECT count(*) FROM desk_pending WHERE kind='record' AND id='%s')=2`, id, id))
+	if attempts.Load() != 0 {
+		t.Fatal("record reached the website before the blocked pull was released")
+	}
+	close(releasePull)
+
+	waitStatus := func(state string, pending int) {
+		t.Helper()
+		for {
+			select {
+			case got := <-states:
+				if got.State == state && got.Pending == pending {
+					return
+				}
+			case <-ctx.Done():
+				t.Fatalf("background sync did not report %s with %d pending operations", state, pending)
+			}
+		}
+	}
+	waitStatus("offline", 2)
+	c.signal()
+	waitStatus("online", 0)
+	if attempts.Load() != 3 {
+		t.Fatalf("expected one failed delivery and two confirmations, got %d pushes", attempts.Load())
+	}
+	first, retry, edit := <-pushes, <-pushes, <-pushes
+	if first.Op == "" || first.Op != retry.Op || edit.Op == "" || edit.Op == first.Op {
+		t.Fatal("background delivery did not retry the same queued operation")
+	}
+	if len(retry.Edits) != 1 || retry.Edits[0].ID != id || retry.Edits[0].Base != nil ||
+		retry.Edits[0].Next["username"] != "new@example.invalid" ||
+		len(edit.Edits) != 1 || edit.Edits[0].ID != id || edit.Edits[0].UID != retry.Edits[0].UID ||
+		edit.Edits[0].Next["prefix"] != "edited" {
+		t.Fatal("background delivery did not send the committed create and edit in order")
+	}
+	f.check("(SELECT count(*) FROM desk_pending)=0")
+}
 
 func TestDesktopRequestWakesOnlyForQueuedLocalWrite(t *testing.T) {
 	c, f, cred := loginFixture(t)

@@ -122,6 +122,20 @@ export class DraftBackup {
     }
   }
 
+  async finishSavedRecord(source: Pick<RecordDraft, "id" | "revision"> | null): Promise<void> {
+    try {
+      // Keep the exact editor snapshot in history after the formal record commits.
+      await this.flush();
+      await this.discard();
+      if (source) {
+        await api.deleteDraft(source.id, source.revision, this.token());
+        this.onChange();
+      }
+    } finally {
+      this.dispose();
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     clearTimeout(this.timer);

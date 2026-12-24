@@ -259,9 +259,12 @@ export function RecordPanel(props: {
   };
   const backupCurrent = () => {
     if (!draftActive.current) return;
-    backup.current ??= new DraftBackup(props.id, (status) => {
-      if (mounted.current) setDraftStatus({ ...status });
-    }, () => { if (mounted.current) void loadDrafts(); });
+    if (!backup.current) {
+      const editor = new DraftBackup(props.id, (status) => {
+        if (mounted.current && backup.current === editor) setDraftStatus({ ...status });
+      }, () => { if (mounted.current) void loadDrafts(); });
+      backup.current = editor;
+    }
     backup.current.update({
       base_version: editBaseRef.current?.version ?? null,
       form: formRef.current,
@@ -704,27 +707,30 @@ export function RecordPanel(props: {
     setBusy(true);
     setError("");
     try {
-      await flushCopy();
-      // Keep the exact editor state in the version history before committing parsed values.
-      if (!(await preserveDraft(true))) return;
       const body = { ...toRecordInput(currentForm, fields), allow_duplicate_email: confirmDuplicateEmail === currentForm.username.trim() || undefined };
-      const r =
-        props.id === null
-          ? await api.createRecord(body)
-          : await api.updateRecord(props.id, { ...body, version: editBase!.version, force });
+      const saving = props.id === null
+        ? api.createRecord(body)
+        : api.updateRecord(props.id, { ...body, version: editBase!.version, force });
+      void Promise.resolve().then(flushCopy).catch(() => toast("复制失败，请手动复制"));
+      const r = await saving;
       setRec(r);
       setConflict(null);
       setDuplicateConfirmation(null);
       setNotice("");
       draftActive.current = false;
-      try { await clearEditorDrafts(); }
-      catch { setNotice("记录已保存，草稿清理未完成，可稍后在草稿列表删除。"); }
+      const savedBackup = backup.current;
+      const recoveredDraft = sourceDraft.current;
+      backup.current = null;
+      sourceDraft.current = null;
+      setDraftStatus({ state: "idle", updatedAt: null, error: "" });
       resetImport();
       setMode("view");
       if (r.deleted_at && !editBase?.deleted_at) toast(`已保存到「${DELETED_GROUP}」`);
       else if (r.group_id !== currentForm.group_id) toast(`已保存到「${SOLD_GROUP}」`);
       else toast("已保存在本机");
       props.onSaved(r);
+      void savedBackup?.finishSavedRecord(recoveredDraft)
+        .catch(() => toast("记录已保存，草稿归档或清理未完成，请在草稿列表查看。"));
     } catch (e) {
       if (e instanceof ApiError && e.code === "duplicate_email") {
         const groups = e.body.groups as DuplicateEmailGroup[];

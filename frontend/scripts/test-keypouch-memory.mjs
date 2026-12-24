@@ -178,6 +178,121 @@ test('batched desktop events refresh saved credentials and the current user with
   })
 })
 
+for (const operation of ['create', 'update']) {
+  test(`${operation} commits locally while clipboard and draft requests are pending`, async t => {
+    const root = probeRoot(t)
+    const timers = new Map()
+    const window = Object.assign(new EventTarget(), {
+      setTimeout(callback, delay) { timers.set(callback, delay); return callback },
+      clearTimeout(callback) { timers.delete(callback) },
+    })
+    const document = new EventTarget()
+    const id = operation === 'create' ? null : 7
+    const original = { id: 7, group_id: 1, username: 'before', prefix: '', fields: {}, version: 1 }
+    const saved = { ...original, username: 'saved', password: 'fixture-value', version: id === null ? 1 : 2 }
+    const recordPath = id === null ? '/api/records' : '/api/records/7'
+    const recordMethod = id === null ? 'POST' : 'PUT'
+    const recordWrite = Promise.withResolvers()
+    const draftWrite = Promise.withResolvers()
+    const draftDelete = Promise.withResolvers()
+    const clipboard = Promise.withResolvers()
+    const calls = []
+    const notices = []
+    const committed = []
+    let pendingDraft
+    const reply = data => ({ status: 200, body: JSON.stringify(data) })
+    const desktop = { siteKey: value => value, desktop: () => ({
+      KeyDesktopRequest: async (method, path, body) => {
+        if (method === 'GET') return reply(path === recordPath ? original : [])
+        if (method === recordMethod && path === recordPath) {
+          calls.push('record')
+          const input = JSON.parse(body)
+          assert.equal(input.username, saved.username)
+          assert.equal(input.password, saved.password)
+          assert.equal(input.version, id === null ? undefined : original.version)
+          return recordWrite.promise
+        }
+        assert.match(path, /^\/api\/drafts\//)
+        if (method === 'PUT') {
+          calls.push('draft')
+          pendingDraft = { path, body: JSON.parse(body) }
+          return draftWrite.promise
+        }
+        assert.equal(method, 'DELETE')
+        assert.equal(path, pendingDraft.path)
+        calls.push('cleanup')
+        return draftDelete.promise
+      },
+    }) }
+    const bridge = load('api', { './desktop': desktop }, window, document)
+    bridge.setCsrf('fixture-session', 12)
+    const controls = new Map()
+    const jsx = (_, props) => { if (props['data-testid']) controls.set(props['data-testid'], props) }
+    const biz = load('biz')
+    const { RecordPanel } = load('components/RecordPanel.tsx', {
+      'preact/hooks': hooks, 'preact/jsx-runtime': { jsx, jsxs: jsx },
+      '../api': bridge, '../biz': biz, '../recordForm': load('recordForm', { './biz': biz }),
+      '../credentialImport': { hasCredentialPrefix: () => false },
+      '../drafts': load('drafts', { './desktop': desktop, './api': bridge }, window, document),
+      './ui': {
+        renderUsername: biz.displayUsername,
+        copyText: () => { calls.push('clipboard'); return clipboard.promise },
+        toast: message => notices.push(message),
+      },
+    }, window, document)
+    function Probe() {
+      controls.clear()
+      RecordPanel({
+        id, me: 'fixture-user', groups: [{ id: 1, name: 'fixture' }], defaultGroup: 1, fields: [],
+        partners: [], refreshButton: () => null, onSaved: record => committed.push(record),
+      })
+      return null
+    }
+    act(() => render(h(Probe), root))
+    await act(settle)
+    if (id !== null) act(() => controls.get('edit-record').onClick())
+    act(() => controls.get('input-username').onInput({ currentTarget: { value: saved.username } }))
+    act(() => controls.get('input-password').onInput({ currentTarget: { value: saved.password } }))
+    const [autosave] = [...timers].findLast(([, delay]) => delay === 400)
+    act(autosave)
+    assert.deepEqual(calls, ['draft'])
+
+    act(() => controls.get('record-form').onSubmit({ preventDefault() {} }))
+    await act(settle)
+    assert.deepEqual(calls, ['draft', 'record', 'clipboard'])
+    assert.deepEqual(committed, [])
+    assert.deepEqual(notices, [])
+
+    recordWrite.resolve(reply(saved))
+    await act(settle)
+    assert.deepEqual(committed, [saved])
+    assert.deepEqual(notices, ['已保存在本机'])
+    assert(controls.has('record-view'))
+    assert.deepEqual(calls, ['draft', 'record', 'clipboard'])
+
+    // A successful create changes the panel key in Shell, unmounting this editor.
+    if (id === null) act(() => render(null, root))
+    draftWrite.resolve(reply({
+      ...pendingDraft.body, id: pendingDraft.path.split('/').at(-1), updated_at: '2026-12-24T00:00:00Z',
+    }))
+    await act(settle)
+    assert.deepEqual(calls, ['draft', 'record', 'clipboard', 'cleanup'])
+    if (id !== null) {
+      act(() => controls.get('edit-record').onClick())
+      act(() => controls.get('input-prefix').onInput({ currentTarget: { value: 'next edit' } }))
+    }
+    clipboard.resolve()
+    draftDelete.resolve({ status: 204, body: '' })
+    await act(settle)
+    assert.deepEqual(committed, [saved])
+    if (id !== null) {
+      assert.equal(controls.get('input-prefix').value, 'next edit')
+      assert.match(controls.get('draft-status').class, /muted/)
+      assert(controls.get('draft-status').children.includes('正在保存草稿…'))
+    }
+  })
+}
+
 test('local sync notice accepts only presence flags and ignores late replies across refreshes and records', async t => {
   const root = probeRoot(t)
   const requests = [], listeners = new Set()
