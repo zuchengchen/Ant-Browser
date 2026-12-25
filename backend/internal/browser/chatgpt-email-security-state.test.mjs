@@ -316,6 +316,48 @@ test('the authenticator entry rejects wrong, unowned or ambiguous controls', () 
   }
 })
 
+function enabledAuthenticatorSettings({
+  label = 'Authenticator app', description = 'Use one-time codes from an authenticator app', status = 'On',
+  heading = 'Multi-factor authentication (MFA)', menuLabel = 'Authenticator app actions', expanded = 'false',
+  duplicate = false, loading = false,
+} = {}) {
+  const menu = element('button', {
+    type: 'button', 'aria-label': menuLabel, 'aria-haspopup': 'menu', 'aria-expanded': expanded,
+  })
+  const remove = element('button', {}, 'Remove')
+  const authenticator = element('div', { id: 'security-authenticator' },
+    element('div', {}, label, description), element('div', {}, status, menu, ...(duplicate ? [remove] : [])))
+  const smsMenu = element('button', { 'aria-label': 'Text message actions', 'aria-haspopup': 'menu', 'aria-expanded': 'false' })
+  const sms = element('div', { id: 'security-text-message' }, 'Text message', 'On', smsMenu)
+  const section = element('section', {}, element('h2', {}, heading), authenticator, sms)
+  return { page: securityPage(element('main', {}, loading ? 'Loading security settings…' : '', section)), menu, remove, smsMenu }
+}
+
+test('an enabled authenticator with an actions menu is recognized without opening the menu', () => {
+  const { page, menu, smsMenu } = enabledAuthenticatorSettings()
+  assert.equal(page('securityState').has2FA, true)
+  assert.equal(page('securityState').canEnable2FA, false)
+  assert.equal(page('clickMFASwitch'), false)
+  assert.equal(menu.clicks, 0)
+  assert.equal(smsMenu.clicks, 0)
+})
+
+test('an authenticator actions menu cannot prove activation without its own explicit On status', () => {
+  for (const options of [
+    { status: '' }, { status: 'Off' }, { label: 'Text message' }, { description: 'Use text message codes' },
+    { heading: 'Security preferences' }, { menuLabel: 'Text message actions' },
+    { expanded: 'true' }, { duplicate: true }, { loading: true },
+  ]) {
+    const { page, menu, remove, smsMenu } = enabledAuthenticatorSettings(options)
+    assert.equal(page('securityState').has2FA, false, JSON.stringify(options))
+    assert.equal(page('securityState').canEnable2FA, false, JSON.stringify(options))
+    assert.equal(page('clickMFASwitch'), false, JSON.stringify(options))
+    assert.equal(menu.clicks, 0)
+    assert.equal(remove.clicks, 0)
+    assert.equal(smsMenu.clicks, 0)
+  }
+})
+
 test('authenticator row requires linked descriptions, a known switch state and a complete MFA section', () => {
   for (const options of [
     { label: 'Text message' }, { description: 'Use text message codes' }, { heading: 'Security preferences' },

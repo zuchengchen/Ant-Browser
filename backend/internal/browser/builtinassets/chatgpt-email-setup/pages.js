@@ -146,6 +146,16 @@ export function pageCall(action, arg, readerURL) {
             description.innerText.trim() !== setupDescription) return null
         return { control, enabled: false }
       }
+      if (!switches.length && !groups.length) {
+        const controls = row.querySelectorAll('button,a,[role="button"]')
+        const control = controls[0]
+        const lines = row.innerText.split('\n').map(line => line.trim()).filter(Boolean)
+        if (controls.length !== 1 || control.tagName !== 'BUTTON' || !settingControl(control) ||
+            control.getAttribute('aria-label') !== 'Authenticator app actions' ||
+            control.getAttribute('aria-haspopup') !== 'menu' || control.getAttribute('aria-expanded') !== 'false' ||
+            lines.length !== 3 || lines[0] !== 'Authenticator app' || lines[1] !== setupDescription || lines[2] !== 'On') return null
+        return { enabled: true }
+      }
       if (switches.length !== 1) return null
       const control = switches[0]
       const checked = control.getAttribute('aria-checked')

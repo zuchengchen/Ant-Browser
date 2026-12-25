@@ -612,7 +612,8 @@ async function ensureSecurityPage(tabId, record, say, ready, inspectPassword = f
 }
 
 function requireConfirmedSave(reply, field) {
-  const stopped = '已停止，未退出其他会话或撤销应用授权。请保留当前登录。'
+  const backup = field === '2FA' ? '种子已暂存在本实例。' : ''
+  const stopped = '已停止，未退出其他会话或撤销应用授权。' + backup + '请保留当前登录。'
   if (reply?.bindingRequired === true) throw new Error('请从 Ant 账号列表打开对应实例。' + stopped)
   if (reply?.ok !== true || reply.localSaved !== true || reply.localCommitted !== true ||
       reply.error || typeof reply.pending !== 'boolean') {
@@ -766,12 +767,35 @@ async function revealAuthenticatorSecret(tabId) {
   return secret || ''
 }
 
+function authenticatorBackupKey(record) {
+  return 'antChatGPTEmailSetupPendingAuthenticator:' + record.recordUid
+}
+
+async function checkAuthenticatorBackup(record) {
+  const key = authenticatorBackupKey(record)
+  const { [key]: pending } = await chrome.storage.local.get(key)
+  if (!pending) return
+  if (typeof pending.secret === 'string' && pending.secret) {
+    const saved = await checkLocalWrite(record, { totpSecret: pending.secret }).catch(() => false)
+    if (saved) {
+      await chrome.storage.local.remove(key).catch(() => {})
+      return
+    }
+  }
+  throw new Error(pending.confirmed
+    ? '上次的 2FA 种子仍暂存在当前实例，尚未确认写入 Ant。请保留当前登录，先核对并补存种子。'
+    : '上次的 2FA 种子仍暂存在当前实例，官网启用状态有待核对。请保留当前登录。')
+}
+
 async function addAuthenticator(tabId, record, say) {
   say('totp', '正在开启验证器。')
   for (let round = 0; round < 3; round++) {
     const opened = await ensureSecurityPage(tabId, record, say, state => state.canEnable2FA || state.has2FA)
     tabId = opened.tabId
     if (opened.state.has2FA) {
+      if (!await resolveTotpSecret(record)) {
+        throw new Error('官网已启用 2FA，但 Ant 没有此账号的种子。请保留当前登录并核对已有验证器。')
+      }
       say('totp', '账号已开启 2FA，不修改。')
       return null
     }
@@ -795,19 +819,26 @@ async function addAuthenticator(tabId, record, say) {
         continue
       }
       tabId = setupId
-      await exec(tabId, 'clickDialogContinue').catch(() => {})
-      await sleep(600)
-      const otp = await authenticatorCode(secret)
-      if (!otp?.value) throw new Error('2FA 种子无法生成动态码。')
-      say('totp', '已读取 2FA 种子，正在提交动态码。')
       const version = await checkLocalWrite(record)
-      const submitted = await exec(tabId, 'submitTOTP', otp.value)
-      if (submitted !== 'submitted') throw new Error('未能提交验证器动态码。')
-      await sleep(1200)
-      await exec(tabId, 'clickDialogContinue').catch(() => {})
-      await exec(tabId, 'clickNotNow').catch(() => {})
-      const confirmed = await ensureSecurityPage(tabId, record, say, state => state.has2FA)
-      return { tabId: confirmed.tabId, secret, version }
+      const key = authenticatorBackupKey(record)
+      await chrome.storage.local.set({ [key]: { secret, version, confirmed: false } })
+      try {
+        await exec(tabId, 'clickDialogContinue').catch(() => {})
+        await sleep(600)
+        const otp = await authenticatorCode(secret)
+        if (!otp?.value) throw new Error('2FA 种子无法生成动态码。')
+        say('totp', '已暂存 2FA 种子，正在提交动态码。')
+        const submitted = await exec(tabId, 'submitTOTP', otp.value)
+        if (submitted !== 'submitted') throw new Error('未能提交验证器动态码。')
+        await sleep(1200)
+        await exec(tabId, 'clickDialogContinue').catch(() => {})
+        await exec(tabId, 'clickNotNow').catch(() => {})
+        const confirmed = await ensureSecurityPage(tabId, record, say, state => state.has2FA)
+        await chrome.storage.local.set({ [key]: { secret, version, confirmed: true } })
+        return { tabId: confirmed.tabId, secret, version }
+      } catch (error) {
+        throw Object.assign(new Error(error.message + ' 种子已暂存在本实例，请保留当前登录。'), { tabId })
+      }
     }
   }
   throw new Error('未能读取 ChatGPT 显示的 2FA 种子。')
@@ -935,6 +966,7 @@ export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
   currentWorkTabId = undefined
   const say = (step, message) => onStatus?.({ step, message, ...(currentWorkTabId && { tabId: currentWorkTabId }) })
   await checkLocalWrite(record)
+  await checkAuthenticatorBackup(record)
   await resolveTotpSecret(record)
   say('login', '正在检查 ChatGPT 是否已经登录。')
   let tabId = await createBackgroundTab(windowId, chatURL)
@@ -966,6 +998,7 @@ export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
       version: authenticator.version, totpSecret: authenticator.secret,
     })
     requireConfirmedSave(applied, '2FA')
+    await chrome.storage.local.remove(authenticatorBackupKey(record)).catch(() => {})
     tabId = authenticator.tabId
   } else if (!added.passwordSaved) {
     say('done', '密码和 2FA 均已就绪，没有新的写入。已保留当前会话和授权。')

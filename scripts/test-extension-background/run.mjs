@@ -137,6 +137,7 @@ const syntheticKey = 'sk-ant-focus-fixture-0000000000001'
 const account = {email:'background@example.test', site:'http://127.0.0.1:1', recordId:1,
   hasPassword:true, totpSecret:'JBSWY3DPEHPK3PXP'}
 account.rawInfo = account.email + '|synthetic-password|synthetic-token|synthetic-client'
+const recordUid = 'synthetic-record'
 const enrollmentSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
 let allowRecord = false
 let manualChallenge = false
@@ -234,10 +235,7 @@ function passwordMenu() {
 }
 
 function authenticatorSettings() {
-  if (passwordMode !== 'change') {
-    return '<section>Authenticator app<button role="switch" aria-checked="true">On</button></section>'
-  }
-  if (!authenticatorConfirmed) {
+  if (passwordMode === 'change' && !authenticatorConfirmed) {
     return `<section><h2>Multi-factor authentication (MFA)</h2>
       <div>
         <div id="security-authenticator" role="group" aria-label="Use an authenticator code">
@@ -261,8 +259,8 @@ function authenticatorSettings() {
     </div>
     <div id="security-authenticator">
       <div><div id="_r_62_-label">Authenticator app</div><div id="_r_62_-description">Use one-time codes from an authenticator app</div></div>
-      <button type="button" role="switch" aria-checked="true" aria-labelledby="_r_62_-label"
-        aria-describedby="_r_62_-description"></button>
+      <div><div>On</div><button type="button" aria-label="Authenticator app actions" aria-haspopup="menu"
+        aria-expanded="false" onclick="location.assign('/unexpected-authenticator-menu')"></button></div>
     </div></section>`
 }
 
@@ -321,6 +319,7 @@ async function serve() {
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/api/chatgpt-email-setup/record') {
       const hasPassword = passwordMode === 'change' ? !!savedPassword : account.hasPassword
+      // The change case enrolls a new authenticator. The other cases already have a seed.
       const totpSecret = passwordMode === 'change' ? savedAuthenticator || '' : account.totpSecret
       res.end(JSON.stringify({ok:true, ...account, hasPassword, totpSecret})); return
     }
@@ -335,6 +334,7 @@ async function serve() {
         } else {
           assert(passwordMode === 'change' && savedPassword && authenticatorConfirmed && !savedAuthenticator)
           assert.equal(request.totpSecret, enrollmentSecret)
+          assert.deepEqual(await pendingAuthenticator(), { matchesSeed: true, confirmed: true, version: localVersion })
           savedAuthenticator = request.totpSecret
         }
         localVersion++
@@ -348,7 +348,7 @@ async function serve() {
         assert(passwordMode === 'change' && savedAuthenticator && request.totpSecret === savedAuthenticator)
         authenticatorReadbacks++
       }
-      res.end(JSON.stringify({ok:true, localReady:true, recordUid:'synthetic-record', version:localVersion})); return
+      res.end(JSON.stringify({ok:true, localReady:true, recordUid, version:localVersion})); return
     }
     throw new Error('Unexpected local bridge request')
   }))
@@ -393,7 +393,7 @@ async function serve() {
           <h2>Sign in with ChatGPT</h2><p>0 apps</p></main>`)
         return
       }
-      res.end('<main><button>Password Change</button><section>Authenticator app<button role="switch" aria-checked="true">On</button></section></main>')
+      res.end(`<main><button>Password Change</button>${authenticatorSettings()}</main>`)
       return
     }
     if (url.hostname === 'chatgpt.com' && url.pathname === '/_password-menu' && req.method === 'POST') {
@@ -419,6 +419,7 @@ async function serve() {
       const { code, hidden, focused } = JSON.parse(await readBody(req))
       assert([fixtureAuthenticatorCode(0), fixtureAuthenticatorCode(-1)].includes(code))
       assert(hidden && !focused)
+      assert.deepEqual(await pendingAuthenticator(), { matchesSeed: true, confirmed: false, version: localVersion })
       authenticatorConfirmed = true
       res.end('OK'); return
     }
@@ -484,6 +485,17 @@ async function readBody(req) {
 let controller
 let cdp
 function view(source) { return cdp.eval(controller, source) }
+function pendingAuthenticator() {
+  const key = JSON.stringify('antChatGPTEmailSetupPendingAuthenticator:' + recordUid)
+  return view(`chrome.storage.local.get(${key}).then(values => {
+    const pending = values[${key}]
+    return pending ? {
+      matchesSeed: pending.secret === ${JSON.stringify(enrollmentSecret)},
+      confirmed: pending.confirmed,
+      version: pending.version,
+    } : null
+  })`)
+}
 function tabByID(id) { return view(`chrome.tabs.get(${id})`) }
 function activateTab(id) { return view(`chrome.tabs.update(${id}, {active: true})`) }
 function selectWindow(xid) { command('xdotool', 'windowactivate', '--sync', String(xid)) }
@@ -685,6 +697,7 @@ async function main() {
         assert.equal(authenticatorEnrollments, Number(mode === 'change'))
         assert.equal(authenticatorConfirmed && savedAuthenticator === enrollmentSecret, mode === 'change')
         assert.equal(authenticatorReadbacks, Number(mode === 'change'))
+        assert.equal(await pendingAuthenticator(), null)
         const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
         assert(tabs.some(tab => tab.id !== auth.id))
         assert.equal(verificationPosts.length, 1)
