@@ -274,6 +274,48 @@ test('the authenticator row can be toggled without acting on the adjacent SMS sw
   assert.equal(smsSwitch.clicks, 0)
 })
 
+function authenticatorButtonSettings({
+  description = 'Use one-time codes from an authenticator app', describedBy = 'authenticator-description',
+  outsideContainer = false, duplicate = false,
+} = {}) {
+  const control = element('button', { type: 'button', 'aria-describedby': describedBy }, 'Use an authenticator code')
+  const otherControl = element('button', { type: 'button', 'aria-describedby': 'authenticator-description' }, 'Use an authenticator code')
+  const sms = element('button', { type: 'button', 'aria-describedby': 'sms-description' }, 'Use a text message code')
+  const authenticator = element('div', { id: 'security-authenticator', role: 'group', 'aria-label': 'Use an authenticator code' },
+    control, ...(duplicate ? [otherControl] : []))
+  const smsGroup = element('div', { id: 'security-text-message', role: 'group', 'aria-label': 'Use a text message code' }, sms)
+  const caption = element('div', { id: 'authenticator-description' }, description)
+  const smsCaption = element('div', { id: 'sms-description' }, 'Use text message codes')
+  const section = element('section', {}, element('h2', {}, 'Multi-factor authentication (MFA)'),
+    element('div', {}, authenticator, smsGroup, ...(outsideContainer ? [] : [caption]), smsCaption),
+    ...(outsideContainer ? [caption] : []))
+  return { page: securityPage(element('main', {}, section)), control, otherControl, sms }
+}
+
+test('the authenticator entry accepts its linked sibling description and leaves the SMS entry alone', () => {
+  const { page, control, sms } = authenticatorButtonSettings()
+  assert.equal(page('securityState').canEnable2FA, true)
+  assert.equal(page('securityState').has2FA, false)
+  assert.equal(page('clickMFASwitch'), true)
+  assert.equal(control.clicks, 1)
+  assert.equal(sms.clicks, 0)
+})
+
+test('the authenticator entry rejects wrong, unowned or ambiguous controls', () => {
+  for (const options of [
+    { description: 'Use text message codes' }, { describedBy: 'sms-description' },
+    { describedBy: 'missing-description' }, { outsideContainer: true }, { duplicate: true },
+  ]) {
+    const { page, control, otherControl, sms } = authenticatorButtonSettings(options)
+    assert.equal(page('securityState').canEnable2FA, false, JSON.stringify(options))
+    assert.equal(page('securityState').has2FA, false, JSON.stringify(options))
+    assert.equal(page('clickMFASwitch'), false, JSON.stringify(options))
+    assert.equal(control.clicks, 0)
+    assert.equal(otherControl.clicks, 0)
+    assert.equal(sms.clicks, 0)
+  }
+})
+
 test('authenticator row requires linked descriptions, a known switch state and a complete MFA section', () => {
   for (const options of [
     { label: 'Text message' }, { description: 'Use text message codes' }, { heading: 'Security preferences' },

@@ -117,7 +117,9 @@ export function pageCall(action, arg, readerURL) {
   }
   const authenticatorControl = () => {
     const scope = securitySettingsScope()
-    const groups = [...(scope?.querySelectorAll('[role="group"][aria-label="Use an authenticator code"]') || [])]
+    const setupLabel = 'Use an authenticator code'
+    const setupDescription = 'Use one-time codes from an authenticator app'
+    const groups = [...(scope?.querySelectorAll(`[role="group"][aria-label="${setupLabel}"]`) || [])]
     const rows = [...(scope?.querySelectorAll('[id="security-authenticator"]') || [])]
     if (rows.length) {
       if (rows.length !== 1 || /Loading security settings/i.test(scope.innerText || '')) return null
@@ -127,18 +129,33 @@ export function pageCall(action, arg, readerURL) {
           !section.innerText.split('\n').some(line => line.trim() === 'Multi-factor authentication (MFA)') ||
           groups.some(group => !group.contains(row) && !row.contains(group))) return null
       const switches = [...row.querySelectorAll('button[role="switch"]')].filter(settingControl)
+      const linkedCopy = (control, attribute) => {
+        const id = control.getAttribute(attribute)?.trim()
+        if (!id || /\s/.test(id)) return null
+        const node = document.getElementById(id)
+        return node && settingControl(node) ? node : null
+      }
+      if (!switches.length && groups.length === 1 && groups[0] === row) {
+        const choices = [...row.querySelectorAll('button')].filter(settingControl)
+        if (choices.length !== 1) return null
+        const control = choices[0]
+        const description = linkedCopy(control, 'aria-describedby')
+        if (control.getAttribute('role') || control.getAttribute('aria-checked') !== null ||
+            control.innerText.trim() !== setupLabel || !description ||
+            !(row.contains(description) || description.parentElement === row.parentElement) ||
+            description.innerText.trim() !== setupDescription) return null
+        return { control, enabled: false }
+      }
       if (switches.length !== 1) return null
       const control = switches[0]
       const checked = control.getAttribute('aria-checked')
       if (checked !== 'false' && checked !== 'true') return null
       const hasLinkedCopy = (attribute, expected) => {
-        const id = control.getAttribute(attribute)?.trim()
-        if (!id || /\s/.test(id)) return false
-        const node = document.getElementById(id)
-        return !!node && row.contains(node) && settingControl(node) && node.innerText.trim() === expected
+        const node = linkedCopy(control, attribute)
+        return !!node && row.contains(node) && node.innerText.trim() === expected
       }
       if (!hasLinkedCopy('aria-labelledby', 'Authenticator app') ||
-          !hasLinkedCopy('aria-describedby', 'Use one-time codes from an authenticator app')) return null
+          !hasLinkedCopy('aria-describedby', setupDescription)) return null
       return { control, enabled: checked === 'true' }
     }
     if (groups.length) {
@@ -146,7 +163,7 @@ export function pageCall(action, arg, readerURL) {
       const group = groups[0]
       const section = group.closest('section')
       const lines = (section?.innerText || '').split('\n').map(line => line.trim())
-      if (!lines.includes('Multi-factor authentication (MFA)') || !lines.includes('Use one-time codes from an authenticator app')
+      if (!lines.includes('Multi-factor authentication (MFA)') || !lines.includes(setupDescription)
           || /Loading security settings/i.test(scope.innerText || '')) return null
       const choices = []
       for (const control of group.querySelectorAll('button')) {
@@ -154,7 +171,7 @@ export function pageCall(action, arg, readerURL) {
         const checked = control.getAttribute('aria-checked')
         if (control.getAttribute('role') === 'switch' && (checked === 'true' || checked === 'false')) {
           choices.push({ control, enabled: checked === 'true' })
-        } else if (control.innerText.trim() === 'Use an authenticator code') {
+        } else if (control.innerText.trim() === setupLabel) {
           choices.push({ control, enabled: false })
         }
       }

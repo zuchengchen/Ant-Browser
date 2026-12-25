@@ -144,6 +144,7 @@ let passwordMode = ''
 let passwordMenuUses = 0
 let passwordReadbacks = 0
 let authenticatorConfirmed = false
+let authenticatorEnrollments = 0
 let authenticatorReadbacks = 0
 let submittedPassword
 let savedPassword
@@ -236,8 +237,22 @@ function authenticatorSettings() {
   if (passwordMode !== 'change') {
     return '<section>Authenticator app<button role="switch" aria-checked="true">On</button></section>'
   }
-  const openSetup = authenticatorConfirmed ? '' :
-    'onclick="location.assign(\'/settings/security?action=enable&amp;factor=totp\')"'
+  if (!authenticatorConfirmed) {
+    return `<section><h2>Multi-factor authentication (MFA)</h2>
+      <div>
+        <div id="security-authenticator" role="group" aria-label="Use an authenticator code">
+          <button type="button" aria-describedby="_r_62_-description"
+            onclick="location.assign('/settings/security?action=enable&amp;factor=totp')">Use an authenticator code</button>
+        </div>
+        <div id="security-text-message" role="group" aria-label="Use a text message">
+          <button type="button" aria-describedby="_r_61_-description"
+            onclick="location.assign('/unexpected-sms-enrollment')">Use a text message</button>
+        </div>
+        <div id="_r_62_-description">Use one-time codes from an authenticator app</div>
+        <div id="_r_61_-description">Use codes sent by text message</div>
+      </div>
+    </section>`
+  }
   return `<section><h2>Multi-factor authentication (MFA)</h2>
     <div id="security-text-message">
       <div><div id="_r_61_-label">Text message</div><div id="_r_61_-description">Use codes sent by text message</div></div>
@@ -246,8 +261,8 @@ function authenticatorSettings() {
     </div>
     <div id="security-authenticator">
       <div><div id="_r_62_-label">Authenticator app</div><div id="_r_62_-description">Use one-time codes from an authenticator app</div></div>
-      <button type="button" role="switch" aria-checked="${authenticatorConfirmed}" aria-labelledby="_r_62_-label"
-        aria-describedby="_r_62_-description" ${openSetup}></button>
+      <button type="button" role="switch" aria-checked="true" aria-labelledby="_r_62_-label"
+        aria-describedby="_r_62_-description"></button>
     </div></section>`
 }
 
@@ -362,6 +377,7 @@ async function serve() {
       if (passwordMode) {
         if (url.searchParams.get('action') === 'enable') {
           assert(passwordMode === 'change' && savedPassword && !authenticatorConfirmed)
+          assert.equal(++authenticatorEnrollments, 1)
           report({ fixtureStage: 'authenticator-enrollment-opened' })
           res.end(authenticatorSetup()); return
         }
@@ -666,6 +682,7 @@ async function main() {
         assert(savedPassword && savedPassword === submittedPassword)
         assert.equal(passwordReadbacks, 1)
         assert.equal(passwordMenuUses, Number(mode === 'change'))
+        assert.equal(authenticatorEnrollments, Number(mode === 'change'))
         assert.equal(authenticatorConfirmed && savedAuthenticator === enrollmentSecret, mode === 'change')
         assert.equal(authenticatorReadbacks, Number(mode === 'change'))
         const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
