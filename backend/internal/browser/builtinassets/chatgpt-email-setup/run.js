@@ -612,7 +612,7 @@ async function ensureSecurityPage(tabId, record, say, ready, inspectPassword = f
 }
 
 function requireConfirmedSave(reply, field) {
-  const backup = field === '2FA' ? '种子已暂存在本实例。' : ''
+  const backup = field === '2FA' ? '种子已暂存在本实例。' : '新密码已暂存在本实例。'
   const stopped = '已停止，未退出其他会话或撤销应用授权。' + backup + '请保留当前登录。'
   if (reply?.bindingRequired === true) throw new Error('请从 Ant 账号列表打开对应实例。' + stopped)
   if (reply?.ok !== true || reply.localSaved !== true || reply.localCommitted !== true ||
@@ -658,6 +658,34 @@ async function passwordChangeBlocked(windowId, tabId) {
     if (/can.?t change your password yet|wait 24 hours|for your security/i.test(text)) return true
   }
   return false
+}
+
+function passwordBackupKey(record) {
+  return 'antChatGPTEmailSetupPendingPassword:' + record.recordUid
+}
+
+async function checkPasswordBackup(record) {
+  const key = passwordBackupKey(record)
+  const { [key]: pending } = await chrome.storage.local.get(key)
+  if (!pending) return
+  if (typeof pending.password === 'string' && pending.password) {
+    const expected = { password: pending.password }
+    if (!await checkLocalWrite(record, expected).catch(() => false)) {
+      if (pending.confirmed !== true || !Number.isSafeInteger(pending.version) || pending.version <= 0) {
+        throw new Error('上次提交的密码仍暂存在本实例，官网结果有待核对。请保留当前登录。')
+      }
+      const reply = await notifyAntEmailSetupApplied({
+        email: record.email, site: record.site, recordId: record.recordId, recordUid: record.recordUid,
+        version: pending.version, ...expected,
+      })
+      requireConfirmedSave(reply, '密码')
+      await checkLocalWrite(record, expected)
+    }
+    record.hasPassword = true
+    await chrome.storage.local.remove(key)
+    return
+  }
+  throw new Error('上次的密码暂存记录需要核对。请保留当前登录。')
 }
 
 async function addPassword(tabId, password, record, say) {
@@ -722,19 +750,28 @@ async function addPassword(tabId, password, record, say) {
     throw new Error('官网页面已有旧的密码确认结果。请保留当前登录并核对账号安全设置。')
   }
   const version = await checkLocalWrite(record)
-  const submitted = await exec(passwordTab, 'submitNewPassword', password)
-  if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。请保留当前登录。')
-  const confirmed = await waitFor(passwordTab, 'passwordChangeConfirmed', undefined, 8000, value => value === true)
-  if (!confirmed) {
-    // The password row proves success only when we observed the Add option first.
-    if (!opened.state.canAddPassword) throw new Error('官网未确认新密码，已停止。请保留当前登录。')
-    opened = await ensureSecurityPage(tabId, record, say, state => state.hasPassword && !state.newPasswordForm, true)
+  const key = passwordBackupKey(record)
+  await chrome.storage.local.set({ [key]: { password, version, confirmed: false } })
+  try {
+    const submitted = await exec(passwordTab, 'submitNewPassword', password)
+    if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。')
+    const confirmed = await waitFor(passwordTab, 'passwordChangeConfirmed', undefined, 8000, value => value === true)
+    if (!confirmed) {
+      // The password row proves success only when we observed the Add option first.
+      if (!opened.state.canAddPassword) throw new Error('官网未确认新密码。')
+      opened = await ensureSecurityPage(tabId, record, say, state => state.hasPassword && !state.newPasswordForm, true)
+    }
+    await chrome.storage.local.set({ [key]: { password, version, confirmed: true } })
+  } catch {
+    throw Object.assign(new Error('官网未确认新密码。密码已暂存在本实例，请保留当前登录。'), { tabId: passwordTab })
   }
   say('password', '正在把已确认的密码保存到 Ant。')
   const passwordApplied = await notifyAntEmailSetupApplied({
     email: record.email, site: record.site, recordId: record.recordId, recordUid: record.recordUid, version, password,
   })
   requireConfirmedSave(passwordApplied, '密码')
+  await checkLocalWrite(record, { password })
+  await chrome.storage.local.remove(key).catch(() => {})
   record.hasPassword = true
   say('password', passwordApplied.pending ? '密码已保存到 Ant，仍待同步。' : '密码已保存到 Ant。')
   return { tabId: opened.tabId, passwordSaved: true, password }
@@ -965,7 +1002,9 @@ export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
   workTabIds.clear()
   currentWorkTabId = undefined
   const say = (step, message) => onStatus?.({ step, message, ...(currentWorkTabId && { tabId: currentWorkTabId }) })
+  await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
   await checkLocalWrite(record)
+  await checkPasswordBackup(record)
   await checkAuthenticatorBackup(record)
   await resolveTotpSecret(record)
   say('login', '正在检查 ChatGPT 是否已经登录。')
@@ -998,13 +1037,13 @@ export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
       version: authenticator.version, totpSecret: authenticator.secret,
     })
     requireConfirmedSave(applied, '2FA')
-    await chrome.storage.local.remove(authenticatorBackupKey(record)).catch(() => {})
     tabId = authenticator.tabId
   } else if (!added.passwordSaved) {
     say('done', '密码和 2FA 均已就绪，没有新的写入。已保留当前会话和授权。')
     return
   }
   await checkLocalWrite(record, { password: added.password, totpSecret: authenticator?.secret })
+  if (authenticator) await chrome.storage.local.remove(authenticatorBackupKey(record)).catch(() => {})
   await logoutOtherSessionsAndApps(tabId, record, say)
   say('done', '本次修改已保存到 Ant。其他会话已退出，Sign in with ChatGPT 已清空。')
 }

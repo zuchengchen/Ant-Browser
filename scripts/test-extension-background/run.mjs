@@ -330,6 +330,7 @@ async function serve() {
         assert(passwordMode && Boolean(request.password) !== Boolean(request.totpSecret))
         if (request.password) {
           assert(!savedPassword && request.password === submittedPassword)
+          assert.deepEqual(await pendingPassword(request.password), { matches: true, confirmed: true, version: localVersion })
           savedPassword = request.password
         } else {
           assert(passwordMode === 'change' && savedPassword && authenticatorConfirmed && !savedAuthenticator)
@@ -342,6 +343,9 @@ async function serve() {
       }
       if (request.password) {
         assert(passwordMode && savedPassword && request.password === savedPassword)
+        const pending = passwordReadbacks === 0
+          ? { matches: true, confirmed: true, version: localVersion - 1 } : null
+        assert.deepEqual(await pendingPassword(request.password), pending)
         passwordReadbacks++
       }
       if (request.totpSecret) {
@@ -411,6 +415,7 @@ async function serve() {
       const {password, confirmation} = JSON.parse(await readBody(req))
       assert(passwordMode && !submittedPassword && password.length >= 12 && password === confirmation)
       assert.equal(url.hostname, passwordMode === 'change' ? 'auth.openai.com' : 'chatgpt.com')
+      assert.deepEqual(await pendingPassword(password), { matches: true, confirmed: false, version: localVersion })
       submittedPassword = password
       res.end('OK'); return
     }
@@ -485,6 +490,18 @@ async function readBody(req) {
 let controller
 let cdp
 function view(source) { return cdp.eval(controller, source) }
+function pendingPassword(password) {
+  const key = JSON.stringify('antChatGPTEmailSetupPendingPassword:' + recordUid)
+  return view(`chrome.storage.local.get(${key}).then(values => {
+    const pending = values[${key}]
+    return pending ? {
+      matches: pending.password === ${JSON.stringify(password)},
+      confirmed: pending.confirmed,
+      version: pending.version,
+    } : null
+  })`)
+}
+
 function pendingAuthenticator() {
   const key = JSON.stringify('antChatGPTEmailSetupPendingAuthenticator:' + recordUid)
   return view(`chrome.storage.local.get(${key}).then(values => {
@@ -692,7 +709,8 @@ async function main() {
         await until('password panel lock released', () => cdp.eval(panelSession,
           '!document.querySelector("#start").disabled'))
         assert(savedPassword && savedPassword === submittedPassword)
-        assert.equal(passwordReadbacks, 1)
+        assert.equal(passwordReadbacks, 2)
+        assert.equal(await pendingPassword(savedPassword), null)
         assert.equal(passwordMenuUses, Number(mode === 'change'))
         assert.equal(authenticatorEnrollments, Number(mode === 'change'))
         assert.equal(authenticatorConfirmed && savedAuthenticator === enrollmentSecret, mode === 'change')
