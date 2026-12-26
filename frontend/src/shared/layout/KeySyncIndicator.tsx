@@ -6,7 +6,7 @@ import { waitForAppReady } from '../../utils/appReady'
 const labels = {
   syncing: '后台同步中', paused: '已暂停', offline: '离线，自动重试',
   auth: '需要验证', locked: '已锁定', error: '同步失败',
-  recovery: '待确认恢复', conflicts: '待处理冲突', scheduling: '调度待核实', done: '已同步',
+  recovery: '待确认恢复', conflicts: '待处理冲突', scheduling: 'MOFA 读数待同步', done: '已同步',
 }
 type Hint = { kind: keyof typeof labels; saved?: number }
 

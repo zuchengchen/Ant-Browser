@@ -95,6 +95,9 @@ func (a *App) KeyDesktopRequest(method, path, body string) keydesk.Reply {
 		b, _ := json.Marshal(map[string]string{"version": a.version})
 		return keydesk.Reply{Status: 200, Body: string(b)}
 	}
+	if reply, handled := a.keyDesktopMofaRequest(method, path, body); handled {
+		return reply
+	}
 	return a.keyDesktop().Request(method, path, body)
 }
 func (a *App) KeyDesktopControl(action, payload string) (string, error) {

@@ -225,7 +225,8 @@ func (c *Client) Status() Status { c.mu.Lock(); defer c.mu.Unlock(); return c.st
 func (c *Client) counts() {
 	if c.v != nil {
 		_ = c.v.db.QueryRow("SELECT count(DISTINCT op),(SELECT count(*) FROM desk_conflict) FROM desk_pending").Scan(&c.status.Pending, &c.status.Conflicts)
-		_ = c.v.db.QueryRow(`SELECT count(*),count(CASE WHEN state<>'pending' THEN 1 END) FROM desk_mofa_scheduling`).
+		_ = c.v.db.QueryRow(`SELECT count(*),count(CASE WHEN state<>'pending' THEN 1 END)
+			FROM (SELECT state FROM desk_mofa_scheduling UNION ALL SELECT state FROM desk_mofa_info)`).
 			Scan(&c.status.Scheduling, &c.status.SchedulingNeedsReview)
 	}
 }
@@ -374,7 +375,7 @@ func (c *Client) login(body string) Reply {
 	return s.public()
 }
 
-var onlinePath = regexp.MustCompile(`^/api/(me/(password|totp/(setup|enable|disable))|users/[0-9]+(/password)?|ant/(devices|pairings)(/[a-zA-Z0-9_-]+(/(confirm|open-records))?)?|records/([0-9]+/)?(ant-instance-opens|api-test|refresh-info|gpt-plugin-grants|schedulable)|export|status)$`)
+var onlinePath = regexp.MustCompile(`^/api/(me/(password|totp/(setup|enable|disable))|users/[0-9]+(/password)?|ant/(devices|pairings)(/[a-zA-Z0-9_-]+(/(confirm|open-records))?)?|records/([0-9]+/)?(ant-instance-opens|api-test|gpt-plugin-grants|schedulable)|export|status)$`)
 
 func (c *Client) Request(method, route, body string) Reply {
 	c.mu.Lock()

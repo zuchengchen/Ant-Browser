@@ -74,6 +74,7 @@ CREATE TABLE IF NOT EXISTS desk_mofa_scheduling(
 type mofaQueueItem struct {
 	ID    int64  `json:"id"`
 	State string `json:"state"`
+	Kind  string `json:"kind,omitempty"`
 }
 
 type mofaVerification struct {
@@ -220,7 +221,8 @@ func (v *vault) applyMofaProjection(ctx context.Context, tx *sql.Tx, id string) 
 }
 
 func (v *vault) mofaQueue() ([]mofaQueueItem, error) {
-	rows, err := v.db.Query("SELECT id,state FROM desk_mofa_scheduling ORDER BY id")
+	rows, err := v.db.Query(`SELECT id,state,'' AS kind FROM desk_mofa_scheduling
+		UNION ALL SELECT id,state,'observation' FROM desk_mofa_info ORDER BY id,kind`)
 	if err != nil {
 		return nil, err
 	}
@@ -228,7 +230,7 @@ func (v *vault) mofaQueue() ([]mofaQueueItem, error) {
 	items := []mofaQueueItem{}
 	for rows.Next() {
 		var item mofaQueueItem
-		if err := rows.Scan(&item.ID, &item.State); err != nil {
+		if err := rows.Scan(&item.ID, &item.State, &item.Kind); err != nil {
 			return nil, err
 		}
 		items = append(items, item)
@@ -239,7 +241,8 @@ func (v *vault) mofaQueue() ([]mofaQueueItem, error) {
 // An explicit sync can retry transient failures immediately. An unsupported
 // version is also probed periodically so an upgrade needs no new import.
 func (v *vault) retryMofa() error {
-	_, err := v.db.Exec(`UPDATE desk_mofa_scheduling SET retry_at=0 WHERE state IN ('retry','unavailable')`)
+	_, err := v.db.Exec(`UPDATE desk_mofa_scheduling SET retry_at=0 WHERE state IN ('retry','unavailable');
+		UPDATE desk_mofa_info SET retry_at=0 WHERE state IN ('retry','unavailable','source_mismatch');`)
 	return err
 }
 

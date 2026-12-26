@@ -44,6 +44,7 @@ func TestDesktopIntegration(t *testing.T) {
 	}
 	t.Run("Browser", desktopBrowser)
 	t.Run("Offline", desktopOffline)
+	t.Run("MofaRecordInfo", desktopMofaRecordInfo)
 	t.Run("PluginWriteback", desktopPluginWriteback)
 	t.Run("Config", desktopConfig)
 	t.Run("Mailboxes", desktopMailboxes)
@@ -151,6 +152,7 @@ func (r testRequest) stock(t *testing.T) store.OutlookMailboxStock {
 type testSite struct {
 	t                            *testing.T
 	root, addr, password, canary string
+	mofaOrigin                   string
 	proc                         *exec.Cmd
 	log                          *os.File
 	web                          testRequest
@@ -159,9 +161,14 @@ type testSite struct {
 
 func newTestSite(t *testing.T) *testSite {
 	t.Helper()
+	return newTestSiteWithMofaOrigin(t, "")
+}
+
+func newTestSiteWithMofaOrigin(t *testing.T, origin string) *testSite {
+	t.Helper()
 	l, e := net.Listen("tcp4", "127.0.0.1:0")
 	check(t, e)
-	s := &testSite{t: t, root: t.TempDir(), addr: l.Addr().String(), password: "Synthetic9-" + fixtureID(), canary: fixtureID()}
+	s := &testSite{t: t, root: t.TempDir(), addr: l.Addr().String(), password: "Synthetic9-" + fixtureID(), canary: fixtureID(), mofaOrigin: origin}
 	check(t, l.Close())
 	s.log, e = os.OpenFile(filepath.Join(s.root, "server.log"), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	check(t, e)
@@ -200,7 +207,7 @@ func (s *testSite) command(args ...string) *exec.Cmd {
 	// destinations, production key material, external DBs or import hooks.
 	c.Env = []string{"KEYMEMO_ADDR=" + s.addr, "KEYMEMO_DATA_DIR=" + filepath.Join(s.root, "data"),
 		"KEYMEMO_KEY_FILE=" + filepath.Join(s.root, "db.key"), "KEYMEMO_COOKIE_SECURE=false",
-		"KEYMEMO_ANT_ENABLED=true", "KEYMEMO_SUB2API_DB_DSN=", "HOME=" + s.root}
+		"KEYMEMO_ANT_ENABLED=true", "KEYMEMO_SUB2API_DB_DSN=", "KEYMEMO_MOFA_OBSERVATION_ORIGIN=" + s.mofaOrigin, "HOME=" + s.root}
 	return c
 }
 func (s *testSite) url() string { return "http://" + s.addr }

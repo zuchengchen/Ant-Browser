@@ -72,7 +72,7 @@ CREATE TABLE IF NOT EXISTS desk_dirty(kind TEXT,id TEXT,PRIMARY KEY(kind,id));
 CREATE TABLE IF NOT EXISTS desk_log(seq INTEGER PRIMARY KEY, at TEXT, message TEXT);
 CREATE TABLE IF NOT EXISTS desk_links(id INTEGER PRIMARY KEY,uid TEXT,profile TEXT);
 UPDATE desktop_context SET op='',actor=0,device='',quiet=0,kind='',uid='';
-` + initMofaQueue
+` + initMofaQueue + initMofaInfoQueue
 const resetContext = "UPDATE desktop_context SET op='',actor=0,device='',quiet=0,kind='',uid=''"
 
 func openVault(k *keypouch.DesktopKeys, device string, notify func(string, string, int64)) (*vault, error) {
@@ -260,6 +260,9 @@ func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
 			all = true
 		case "record":
 			if err = v.applyMofaProjection(ctx, tx, id); err != nil {
+				return err
+			}
+			if err = v.applyMofaInfoProjection(ctx, tx, id); err != nil {
 				return err
 			}
 			if data == "null" {

@@ -39,7 +39,7 @@ export interface Actions {
   password: [{current: string,next: string,minutes: number},{}] // blank next removes, minutes=0 disables idle lock
   purgeDraft: [{id: string,entity: string},{}]
   queue: [{},{pending: Item[],logs: {at:string,message:string}[],
-    scheduling?: {id: number, state: 'pending'|'retry'|'unavailable'|'conflict'}[]}] // redacted
+    scheduling?: {id: number, kind?: 'observation', state: 'pending'|'retry'|'unavailable'|'conflict'|'source_mismatch'}[]}] // redacted
   history: [{kind: Kind|'',entity: string,offset: number,limit: number},{items: Item[],total: number}] // '' unfiltered
   snapshot: [{id: string},Snapshot]
   restore: [{id: string,field: string,side: 'before'|'after'},{}] // field='' whole version, supports fields.x

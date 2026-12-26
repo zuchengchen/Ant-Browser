@@ -26,6 +26,7 @@ const (
 // App 应用结构体
 type App struct {
 	desktop                     keyDesktopState
+	desktopMofa                 desktopMofaState
 	ctx                         context.Context
 	config                      *config.Config
 	db                          *database.DB

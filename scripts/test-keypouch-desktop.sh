@@ -89,7 +89,7 @@ if [[ $probe != 3 ]]; then
 fi
 echo 'PASS 联调报告校准'
 
-suites=(Browser Offline PluginWriteback Config Mailboxes Conflicts Interrupted Security Recovery)
+suites=(Browser Offline MofaRecordInfo PluginWriteback Config Mailboxes Conflicts Interrupted Security Recovery)
 expected=(TestDesktopIntegration)
 for suite in "${suites[@]}"; do expected+=("TestDesktopIntegration/$suite"); done
 printf '%s\n' "${expected[@]}" | tee "$DESKTOP_REPORT/expected.txt"
