@@ -14,6 +14,7 @@ const messages = {
   reauthAccountSelection: ['manual', '请在 ChatGPT 官网核对当前账号后继续登录。'],
   accountSwitchPending: ['manual', 'ChatGPT 尚未确认切换到所选账号，请在登录标签页查看进度。'],
   signOutFailed: ['manual', 'ChatGPT 未能完成退出，请在登录标签页核对账号后继续。'],
+  accountNotFound: ['failed', 'OpenAI 要求为此邮箱创建账号，本次按未找到 ChatGPT 账号处理，已停止自动登录。'],
   signup: ['manual', 'OpenAI 打开了注册页面，请核对所选记录的邮箱和登录方式。'],
   signupPassword: ['manual', 'OpenAI 仍只提供注册密码入口，请在登录标签页核对邮箱和账号原有的登录方式。'],
   sessionEnded: ['manual', 'OpenAI 登录会话已结束，请在 ChatGPT 账号菜单中重新添加账号。'],
@@ -304,7 +305,7 @@ function loginPage(request) {
   }
 
   if (!chat && /passkey|webauthn|\/sso(?:\/|$)/i.test(here.pathname)) return 'external'
-  const inboxDialog = dialogs.find(dialog => /check your (?:email|inbox)|enter the verification code we just sent/i.test(dialog.innerText || ''))
+  const inboxDialog = dialogs.find(dialog => !dialog.closest(userContent) && /check your (?:email|inbox)|enter the verification code we just sent/i.test(dialog.innerText || ''))
   const emailDialog = dialogs.find(dialog => shown(dialog, 'input[type="email"]').length)
   const authScope = expiredDialog
     || (request.useAccountSwitcher && emailDialog)
@@ -345,6 +346,10 @@ function loginPage(request) {
     : (chatLoginSurface ? ((authScope !== document ? authScope : document.querySelector('main') || document.body)?.innerText || '') : '')
   const text = chat ? '' : loginSurfaceText
   if (!chat && humanPrompt.test(text)) return 'challenge'
+  const signupCodeEmail = /\benter\s+the\s+verification\s+code\s+we\s+just\s+sent\s+to\s+(\S+)\s+to\s+create\s+your\s+account\b/i.exec(loginSurfaceText)?.[1]
+  if (signupCodeEmail && exactEmail.test(signupCodeEmail) && (!chat || authScope === document || !authScope.closest(userContent))) {
+    return signupCodeEmail.toLowerCase() === email ? 'accountNotFound' : 'mismatch'
+  }
   const alerts = shown(authScope, '[role="alert"],[aria-live="assertive"],[data-error],.error-message')
   const authenticator = /authenticator (?:app|code)|authentication app|身份验证器|身份驗證器|验证器应用|驗證器應用/i
   // Stop before any retry or password fallback. Only a code submitted in
@@ -1172,13 +1177,14 @@ export async function loginToChatGPT(tabId, account, signal, getCurrentCode, {
       } catch { continue } // A navigation can destroy the document between these calls.
       documentId = inspection.documentId
       const stage = inspection.result
+      if (stopped()) return stoppedResult()
+      if (stage === 'accountNotFound') return result(stage)
       if (submitted.has('cancelCapacity') && !submitted.has('confirmSignOut')) {
         if (documentId !== capacityDocument || Date.now() - submitted.get('cancelCapacity') > 12000 ||
           !['waiting', 'openAccountMenu', 'openWorkspaceMenu', 'openLogoutMenu', 'showSidebar', 'confirmSignOut', 'interaction', 'challenge'].includes(stage)) return result('accountLimit')
       }
       if (help && stage === 'restartLogin') return result('signup')
       if (typing && typing.documentId !== documentId && !typing.codeEntered) return result('interrupted')
-      if (stopped()) return stoppedResult()
       if (reauthenticateSameAccount && openedLogin && stage && !['waiting', 'signInRedirect', 'credentialRejected'].includes(stage)
         && (stage === 'success' || stage === 'deviceLimit' || !Object.hasOwn(messages, stage))) {
         // The original homepage may show an email dialog in place. Only a

@@ -1259,10 +1259,10 @@ test('a registration password link starts one fresh ordinary login after a reren
   assert.ok(!b.calls.some(call => call.url === verificationURL && call.value !== undefined))
 })
 
-test('create-your-account inbox copy restarts login once then reports signup', async t => {
+test('a registration verification page stops before restarting or requesting a code', async t => {
   const verificationURL = auth + '/email-verification?auth_page=fixture'
-  const copy = 'Enter the verification code we just sent to sample@example.test to create your account'
-  let restarts = 0
+  const copy = `Enter the verification code we just sent to ${email} to create your account`
+  let restarts = 0, codeRequests = 0
   const b = browser(t, {
     kind: 'totp', url: verificationURL, text: copy,
     restartLogin() {
@@ -1270,62 +1270,74 @@ test('create-your-account inbox copy restarts login once then reports signup', a
       b.navigate({ kind: 'totp', url: verificationURL, text: copy })
     },
   })
-  const outcome = await b.run()
-  assert.equal(outcome.status, 'manual')
-  assert.match(outcome.message, /注册页面/)
-  assert.equal(restarts, 1)
-  assert.equal(b.page.url, verificationURL)
+  const outcome = await b.run(account, async () => { codeRequests++ })
+  assert.equal(outcome.status, 'failed', outcome.message)
+  assert.match(outcome.message, /未找到 ChatGPT 账号/)
+  assert.equal(outcome.verdict, undefined)
+  assert.equal(outcome.waitForIdentity, undefined)
+  assert.equal(restarts, 0)
+  assert.equal(codeRequests, 0)
+  assert.deepEqual(b.clicks, [])
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.urls, [verificationURL])
+  assert.ok(!b.calls.some(call => call.stage))
 })
 
-test('a repeated signup-code page tries the official password login once for the submitted account', async t => {
-  const firstVerificationURL = auth + '/email-verification?auth_page=initial'
-  const retryVerificationURL = auth + '/email-verification?auth_page=retry'
-  const passwordURL = auth + '/log-in/password?auth_page=retry'
-  const copy = `Enter the verification code we just sent to ${email} to create your account`
-  const passwordPage = (url, address) => ({ kind: 'password', url, text: address, next: verified })
-  const scenarios = [
-    ['matching password account continues', url => passwordPage(url, email), 'success'],
-    ['different password account receives no password', url => passwordPage(url, 'other@example.test'), 'mismatch'],
-    ['return to signup leaves the page for the user', (_url, verification) => verification, 'manual'],
-  ]
-  for (const [name, destination, status] of scenarios) {
-    await t.test(name, async t => {
-      let restarts = 0, registrationClicks = 0, codes = 0
-      const passwordOpenings = []
-      const retryVerification = {
-        kind: 'totp', url: retryVerificationURL, text: copy,
-        onTabPoll({ main }) {
-          if (main.querySelector('a')) return
-          main.append('a', {
-            innerText: 'Continue with password', href: auth + '/create-account/password?auth_page=retry',
-          }).onClick = () => { registrationClicks++ }
-        },
-      }
-      const b = browser(t, {
-        kind: 'email', url: auth + '/log-in-or-create-account',
-        next: { kind: 'totp', url: firstVerificationURL, text: copy },
-        restartLogin() {
-          restarts++
-          b.navigate({ kind: 'email', url: loginEntry, next: retryVerification })
-        },
-        openPasswordLogin(url) {
-          passwordOpenings.push(url)
-          b.navigate(destination(url, retryVerification))
-        },
-      })
-      const outcome = await b.run(account, async () => { codes++ })
+test('registration verification stops after submitting the email even if a password option is visible', async t => {
+  const entryURL = auth + '/log-in-or-create-account'
+  const verificationURL = auth + '/email-verification?auth_page=fixture'
+  const text = `Check your inbox\nEnter the verification code we just sent to\n${email.toUpperCase()}\nto create your account.`
+  let passwordOptions = 0
+  const b = browser(t, {
+    kind: 'email', url: entryURL, next: {
+      kind: 'totp', url: verificationURL, text,
+      onTabPoll({ form }) {
+        if (form.querySelector('[name="intent"]')) return
+        form.append('button', { innerText: 'Continue with password', name: 'intent', value: 'password' }).onClick = () => { passwordOptions++ }
+      },
+    },
+  })
 
-      assert.equal(outcome.status, status, outcome.message)
-      assert.equal(restarts, 1)
-      assert.deepEqual(passwordOpenings, [passwordURL])
-      assert.equal(registrationClicks, 0)
-      assert.equal(codes, 0)
-      assert.ok(!b.calls.some(call => call.url.includes('/email-verification') && call.value !== undefined))
-      assert.deepEqual(b.clicks.map(click => click.value), status === 'success' ? [email, email, password] : [email, email])
-      if (status === 'mismatch') assert.ok(!b.calls.some(call => call.value === password))
-      if (status === 'manual') assert.equal(b.page.url, retryVerificationURL)
-    })
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'failed', outcome.message)
+  assert.match(outcome.message, /未找到 ChatGPT 账号/)
+  assert.equal(passwordOptions, 0)
+  assert.deepEqual(b.urls, [entryURL, verificationURL])
+  assert.deepEqual(b.clicks.map(click => click.value), [email])
+  assert.ok(!b.calls.some(call => call.url === verificationURL && call.stage))
+})
+
+test('the ChatGPT registration verification dialog stops before clicking any control', async t => {
+  const home = 'https://chatgpt.com/'
+  const b = browser(t, { url: home })
+  const dialog = b.page.main.append('div', {
+    role: 'dialog',
+    innerText: `Check your inbox\nEnter the verification code we just sent to ${email} to create your account`,
+  })
+  const form = dialog.append('form', { action: home, method: 'post' })
+  const code = form.append('input', { type: 'text', name: 'code', autocomplete: 'one-time-code' })
+  let clicks = 0
+  for (const innerText of ['Continue', 'Continue with password']) {
+    form.append('button', { type: 'submit', innerText }).onClick = () => { clicks++ }
   }
+  const outcome = await b.run()
+  assert.equal(outcome.status, 'failed', outcome.message)
+  assert.match(outcome.message, /未找到 ChatGPT 账号/)
+  assert.equal(code.value, '')
+  assert.equal(clicks, 0)
+  assert.deepEqual(b.urls, [home])
+  assert.ok(!b.calls.some(call => call.stage))
+})
+
+test('registration verification addressed to another email preserves the selected account', async t => {
+  const url = auth + '/email-verification'
+  const b = browser(t, {
+    kind: 'totp', url, text: 'Enter the verification code we just sent to other@example.test to create your account',
+  })
+  assert.equal((await b.run()).status, 'mismatch')
+  assert.deepEqual(b.clicks, [])
+  assert.deepEqual(b.edits, [])
+  assert.deepEqual(b.urls, [url])
 })
 
 test('a repeated registration password link keeps the verification page and prompts for manual login', async t => {
@@ -1649,12 +1661,12 @@ test('the Help Center requires its own visible login or logout control in the or
 })
 
 test('the Help Center never retries Login or fills credentials after a challenge or an unexpected redirect', async t => {
-  for (const [name, destination, message] of [
+  for (const [name, destination, message, status = 'manual'] of [
     ['navigation stalled'],
     ['returned signed out', { url: helpCollection }],
     ['lookalike password page', { url: 'https://auth.openai.com.example.test/log-in/password', kind: 'password', text: email }],
     ['foreign OAuth callback', { url: authorize + '&redirect_uri=https%3A%2F%2Fexample.test%2Fcallback' }, /身份验证/],
-    ['signup recovery', { kind: 'totp', url: auth + '/email-verification', text: 'Enter the verification code we just sent to sample@example.test to create your account' }, /注册页面/],
+    ['registration verification', { kind: 'totp', url: auth + '/email-verification', text: `Enter the verification code we just sent to ${email} to create your account` }, /未找到 ChatGPT 账号/, 'failed'],
     ['human challenge', { kind: 'password', text: email, iframe: 'https://challenges.cloudflare.com/turnstile/test' }],
     ['unrelated ChatGPT settings', { ...verified, url: settings }],
   ]) {
@@ -1667,7 +1679,7 @@ test('the Help Center never retries Login or fills credentials after a challenge
         if (page.url === helpCollection) helpLink(page, 'Login', helpLogin, () => starts++)
       })
       const outcome = await runHelp(b)
-      assert.equal(outcome.status, 'manual')
+      assert.equal(outcome.status, status)
       if (message) assert.match(outcome.message, message)
       assert.equal(starts, 1)
       assert.equal(restarts, 0)
