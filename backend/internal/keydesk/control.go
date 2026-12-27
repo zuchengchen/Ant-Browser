@@ -191,7 +191,7 @@ func (c *Client) Control(action, payload string) (string, error) {
 		c.report()
 	}
 	if err != nil {
-		if errors.Is(err, errReference) || errors.Is(err, errMailbox) || errors.Is(err, errSession) || errors.Is(err, errOffline) {
+		if errors.Is(err, errReference) || errors.Is(err, errMailbox) || errors.Is(err, errSession) || errors.Is(err, errOffline) || errors.Is(err, errStaleLoginResult) {
 			return "", err
 		}
 		return "", errors.New("操作未完成，请核对当前版本、权限和连接后重试")

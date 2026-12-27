@@ -135,9 +135,11 @@ function ConflictEditor({ item, ops, back }: {item: Conflict; ops: Operations; b
   const picked = fields.filter(key => choices[key]).length
   const full = fields.length === 1 && fields[0] === '$'
   const legacy = item.source === 'legacyLogin'
+  const websiteOnly = item.requiresWebsiteVersion === true
   const local = legacy ? '旧版待传值' : '本地'
   const remote = legacy ? '当前账号库' : '网站'
-  const disabled = ops.busy || ops.reviewing || picked === 0 || fields.length !== picked
+  const saveLabel = websiteOnly ? '保留网站记录' : '保存处理结果'
+  const disabled = ops.busy || ops.reviewing || fields.length === 0 || (!websiteOnly && fields.length !== picked)
   const choose = (key: string) => <div className="ks-choices">
     {(['local','remote'] as const).map(side =>
       <label key={side}><input type="radio" name={key} checked={choices[key] === side}
@@ -148,7 +150,10 @@ function ConflictEditor({ item, ops, back }: {item: Conflict; ops: Operations; b
   </div>
   const apply = async () => {
     setConfirm(false)
-    if (!disabled && await ops.run('resolve', { id: item.id, choices }, '处理结果已保存，可在修改历史中查看。')) back()
+    if (disabled) return
+    const resolution = websiteOnly ? Object.fromEntries(fields.map(key => [key, 'remote'] as const)) : choices
+    const message = websiteOnly ? '处理结果已保存。同步完成后，请重新登录以更新验证结果。' : '处理结果已保存，可在修改历史中查看。'
+    if (await ops.run('resolve', { id: item.id, choices: resolution }, message)) back()
   }
   return <>
     <div className="ks-strip">
@@ -157,14 +162,16 @@ function ConflictEditor({ item, ops, back }: {item: Conflict; ops: Operations; b
       <span className="ks-grow ks-muted">{item.reason || '请核对两端修改并选择保留的内容。'}</span>
     </div>
     <div className="ks-strip">
-      {full ? <><span>保留整条</span>{choose('$')}</> : <span>已选择 {picked} / {fields.length} 个冲突字段</span>}
-      <button type="button" className="ks-primary" onClick={() => setConfirm(true)} disabled={disabled}>保存处理结果</button>
+      {!websiteOnly && (full ? <><span>保留整条</span>{choose('$')}</> : <span>已选择 {picked} / {fields.length} 个冲突字段</span>)}
+      <button type="button" className="ks-primary" onClick={() => setConfirm(true)} disabled={disabled}>{saveLabel}</button>
     </div>
     <Compare columns={legacy ? [[local, item.local], [remote, item.remote]]
       : [['共同版本', item.base], [local, item.local], [remote, item.remote]]}
-      fields={full ? undefined : fields} control={full ? undefined : choose} />
-    {confirm && <Confirm title="保存冲突处理结果" label="确认保存" cancel={() => setConfirm(false)} confirm={apply}
-      text={'将按所选版本保存' + titleOf(item) + '，保留双方原有内容及处理历史。'} />}
+      fields={full ? undefined : fields} control={full || websiteOnly ? undefined : choose} />
+    {confirm && <Confirm title={websiteOnly ? saveLabel : '保存冲突处理结果'}
+      label={websiteOnly ? '确认保留' : '确认保存'} cancel={() => setConfirm(false)} confirm={apply}
+      text={websiteOnly ? '将保留网站记录，处理结果可在修改历史中查看。同步完成后，请重新登录以更新验证结果。'
+        : '将按所选版本保存' + titleOf(item) + '，保留双方原有内容及处理历史。'} />}
   </>
 }
 

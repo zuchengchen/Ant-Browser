@@ -20,6 +20,7 @@ export interface Snapshot extends Item {
 }
 export interface Conflict extends Item {
   source?: 'legacyLogin'
+  requiresWebsiteVersion?: boolean
   base: Row | null
   local: Row | null
   remote: Row | null

@@ -10,10 +10,14 @@ import (
 	"ant-chrome/backend/internal/keydesk/store"
 )
 
-var errMailbox = errors.New("关联对象已变更，请保留网站分配。双方内容将留在历史中，可在核对后重新操作")
+var (
+	errMailbox          = errors.New("关联对象已变更，请保留网站分配。双方内容将留在历史中，可在核对后重新操作")
+	errStaleLoginResult = errors.New("旧登录结果无法用于已更改的记录，请保留网站记录并重新登录")
+)
 
 func (v *vault) conflicts() ([]map[string]any, error) {
-	rows, err := v.db.Query("SELECT op,body,at FROM desk_conflict ORDER BY at")
+	rows, err := v.db.Query(`SELECT c.op,c.body,c.at,l.op IS NOT NULL
+ FROM desk_conflict c LEFT JOIN desk_login_results l ON l.op=c.op ORDER BY c.at`)
 	if err != nil {
 		return nil, err
 	}
@@ -21,14 +25,19 @@ func (v *vault) conflicts() ([]map[string]any, error) {
 	items := []map[string]any{}
 	for rows.Next() {
 		var op, body, at string
+		var requiresWebsiteVersion bool
 		var e store.DesktopConflict
-		if err = rows.Scan(&op, &body, &at); err != nil {
+		if err = rows.Scan(&op, &body, &at, &requiresWebsiteVersion); err != nil {
 			return nil, err
 		}
 		if err = json.Unmarshal([]byte(body), &e); err != nil {
 			return nil, err
 		}
-		items = append(items, map[string]any{"id": op, "entity": e.ID, "kind": e.Kind, "at": at, "action": "conflict", "user": v.user.Username, "device": v.device, "base": e.Base, "local": e.Next, "remote": e.Remote, "fields": e.Fields, "reason": e.Reason})
+		item := map[string]any{"id": op, "entity": e.ID, "kind": e.Kind, "at": at, "action": "conflict", "user": v.user.Username, "device": v.device, "base": e.Base, "local": e.Next, "remote": e.Remote, "fields": e.Fields, "reason": e.Reason}
+		if requiresWebsiteVersion {
+			item["requiresWebsiteVersion"] = true
+		}
+		items = append(items, item)
 	}
 	return items, rows.Err()
 }
@@ -63,7 +72,7 @@ func (v *vault) resolve(ctx context.Context, p params) error {
 	if verdict {
 		for _, choice := range p.Choices {
 			if choice != "remote" {
-				return errors.New("旧登录结果无法用于已更改的记录，请保留网站记录并重新登录")
+				return errStaleLoginResult
 			}
 		}
 		p.Choices = map[string]string{"$": "remote"}
