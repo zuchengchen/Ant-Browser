@@ -21,6 +21,11 @@ def save(name,code):
 def load(name):
     return (src/'store'/(name+'.go')).read_text()
 
+def replace_exact(code, old, new, count=1):
+    if code.count(old) != count:
+        raise ValueError(f'KeyPouch search source changed around {old!r}')
+    return code.replace(old, new)
+
 for name in ('billing business schema search record_import record_duplicates record_prefix_migration records drafts groups outlook_mailboxes '
              'profit_migration subscription_migration raw_info_migration intelligence_migration api_test_result ant_schema ant_migration '
              'desktop_journal_schema desktop_journal desktop_protocol').split():
@@ -28,6 +33,23 @@ for name in ('billing business schema search record_import record_duplicates rec
         if name in ('raw_info_migration','desktop_protocol'): continue
         raise Exception(name)
     code = load(name)
+    # Ant's All Accounts query can include the trash on explicit keyword searches.
+    if name == 'records':
+        code = replace_exact(code, '\tDeleted   bool\n',
+                             '\tDeleted   bool\n\tIncludeDeleted bool // Include the trash in a keyword search across all groups.\n')
+        code = replace_exact(code, '// ListRecords returns one page', '''func (lq ListQuery) includesDeletedMatches() bool {
+    return lq.IncludeDeleted && !lq.Deleted && lq.GroupID == 0 && strings.TrimSpace(lq.Q) != ""
+}
+
+// ListRecords returns one page''')
+        code = replace_exact(code, '\tcase lq.Sort == "group":', '''\tcase lq.Sort == "group" && lq.includesDeletedMatches():
+        sortExpr = `(CASE WHEN r.deleted_at IS NOT NULL THEN '已删除' ELSE (SELECT name FROM grp WHERE id = r.group_id) END) COLLATE NOCASE`
+    case lq.Sort == "group":''')
+        code = replace_exact(code, '\tif !sqlSort {', '\tincludeDeleted := lq.includesDeletedMatches()\n\tif !sqlSort {')
+        code = replace_exact(code, 'lq.CreatorID, lq.Deleted,', 'lq.CreatorID, lq.Deleted, includeDeleted,', count=2)
+    if name == 'search':
+        code = replace_exact(code, 'creatorID int64, deleted bool,', 'creatorID int64, deleted, includeDeleted bool,')
+        code = replace_exact(code, '|| e.deleted != deleted ||', '|| (!includeDeleted && e.deleted != deleted) ||')
     # Offline records keep a JS-safe key across the initial upload. The server
     # verifies the independent UID before touching an existing numeric key.
     for table in ('record','outlook_mailbox','grp','field_def','history'):
@@ -62,6 +84,9 @@ d=load('db')
 d=d.replace(span(d, '\tif err := s.initBusiness(', '\tif err := s.fields.load('), '')
 save('store/db.go','package store\nimport ("context";"database/sql";"errors";"fmt";"os";"path/filepath";"slices";"sync";"time")\n'+span(d,'// Store wraps','// ParseKey')+span(d,'// Options control','// BackupTo')+d[d.index('func now()'):])
 s=(src/'server/server.go').read_text().replace("s.infoBatches.removeGroup(id)", "")
+s = replace_exact(s, '\ttotal, items, err := s.Store.ListRecords(r.Context(), query)',
+                  '\tquery.IncludeDeleted = r.URL.Query().Get("include_deleted") == "1"\n'
+                  '\ttotal, items, err := s.Store.ListRecords(r.Context(), query)')
 routes='\n'.join(l for l in span(s,'func (s *Server) Handler()', 'func securityHeaders').splitlines()
                  if 'mux.HandleFunc' in l and any(k in l for k in ('/api/groups','/api/fields','/api/records','/api/drafts','/api/business','GET /api/users'))
                  and not any(k in l for k in ('/schedulable','/api-test','/refresh-info','/refresh-scheduling')))

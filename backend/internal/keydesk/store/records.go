@@ -968,15 +968,20 @@ func (s *Store) GetRecord(ctx context.Context, id int64, full bool) (Record, err
 
 // ListQuery selects a page of records.
 type ListQuery struct {
-	Filters   map[string]string
-	GroupID   int64
-	CreatorID int64 // 0 = all recorders; otherwise the account that created the record
-	Q         string
-	Deleted   bool
-	Sort      string
-	Desc      bool
-	Offset    int
-	Limit     int
+	Filters        map[string]string
+	GroupID        int64
+	CreatorID      int64 // 0 = all recorders; otherwise the account that created the record
+	Q              string
+	Deleted        bool
+	IncludeDeleted bool // Include the trash in a keyword search across all groups.
+	Sort           string
+	Desc           bool
+	Offset         int
+	Limit          int
+}
+
+func (lq ListQuery) includesDeletedMatches() bool {
+	return lq.IncludeDeleted && !lq.Deleted && lq.GroupID == 0 && strings.TrimSpace(lq.Q) != ""
 }
 
 // ListRecords returns one page of records (without secrets) and the total match count.
@@ -997,6 +1002,8 @@ func (s *Store) ListRecords(ctx context.Context, lq ListQuery) (int64, []Record,
 		sortCol = "username"
 	case lq.Sort == "actions" || (lq.Sort == "group" && lq.Deleted):
 		sortCol = "id" // Each row shows the same actions and, in the deleted group, the same name.
+	case lq.Sort == "group" && lq.includesDeletedMatches():
+		sortExpr = `(CASE WHEN r.deleted_at IS NOT NULL THEN '已删除' ELSE (SELECT name FROM grp WHERE id = r.group_id) END) COLLATE NOCASE`
 	case lq.Sort == "group":
 		sortExpr = `(SELECT name FROM grp WHERE id = r.group_id) COLLATE NOCASE`
 	case lq.Sort == "created_by":
@@ -1335,10 +1342,11 @@ func (s *Store) searchIDs(ctx context.Context, lq ListQuery, sortCol string, ord
 			return nil, err
 		}
 	}
+	includeDeleted := lq.includesDeletedMatches()
 	if !sqlSort {
-		return s.search.filter(cands, needles, lq.GroupID, lq.CreatorID, lq.Deleted, sortCol, lq.Desc), nil
+		return s.search.filter(cands, needles, lq.GroupID, lq.CreatorID, lq.Deleted, includeDeleted, sortCol, lq.Desc), nil
 	}
-	ids := s.search.filter(cands, needles, lq.GroupID, lq.CreatorID, lq.Deleted, "", false)
+	ids := s.search.filter(cands, needles, lq.GroupID, lq.CreatorID, lq.Deleted, includeDeleted, "", false)
 	if len(ids) == 0 {
 		return nil, nil
 	}

@@ -193,7 +193,7 @@ func (c *searchCache) put(updates map[int64]searchEntry) {
 
 // filter returns the candidates that satisfy every needle and the group/creator/deleted
 // filter, sorted by sortCol ("id", "updated_at", "created_at" or "username"; "" = unsorted).
-func (c *searchCache) filter(cands []int64, needles []string, groupID, creatorID int64, deleted bool, sortCol string, desc bool) []int64 {
+func (c *searchCache) filter(cands []int64, needles []string, groupID, creatorID int64, deleted, includeDeleted bool, sortCol string, desc bool) []int64 {
 	type hit struct {
 		id  int64
 		key string
@@ -202,7 +202,7 @@ func (c *searchCache) filter(cands []int64, needles []string, groupID, creatorID
 	hits := make([]hit, 0, len(cands))
 	for _, id := range cands {
 		e, ok := c.m[id]
-		if !ok || e.deleted != deleted || (groupID > 0 && e.groupID != groupID) || (creatorID > 0 && e.creatorID != creatorID) {
+		if !ok || (!includeDeleted && e.deleted != deleted) || (groupID > 0 && e.groupID != groupID) || (creatorID > 0 && e.creatorID != creatorID) {
 			continue
 		}
 		match := true

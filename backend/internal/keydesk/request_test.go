@@ -311,3 +311,80 @@ func TestDesktopRequestWakesOnlyForQueuedLocalWrite(t *testing.T) {
 		t.Fatal("request recorder did not observe the expected online status lookup")
 	}
 }
+
+func TestDesktopGlobalRecordSearchCanIncludeDeleted(t *testing.T) {
+	c, f, _ := loginFixture(t)
+	f.api = api.New(f.st, f.user, c.change)
+	const route = "/api/records"
+	create := func(username string) int64 {
+		t.Helper()
+		reply := c.Request(http.MethodPost, route, encode(map[string]any{
+			"username": username, "password": "list-must-omit-this-fixture", "group_id": 12, "fields": map[string]any{},
+		}))
+		var record store.Record
+		if reply.Status != http.StatusCreated || json.Unmarshal([]byte(reply.Body), &record) != nil || record.ID == 0 {
+			t.Fatalf("create record returned HTTP %d", reply.Status)
+		}
+		return record.ID
+	}
+	active := create("search-scope-active@example.invalid")
+	deleted := create("search-scope-deleted@example.invalid")
+	if reply := c.Request(http.MethodDelete, route+"/"+strconv.FormatInt(deleted, 10), ""); reply.Status != http.StatusNoContent {
+		t.Fatalf("delete record returned HTTP %d", reply.Status)
+	}
+	type recordList struct {
+		Total int
+		Items []store.Record
+	}
+	read := func(query string) recordList {
+		t.Helper()
+		reply := c.Request(http.MethodGet, route+query, "")
+		var list recordList
+		if reply.Status != http.StatusOK || json.Unmarshal([]byte(reply.Body), &list) != nil {
+			t.Fatalf("list records returned HTTP %d", reply.Status)
+		}
+		for _, record := range list.Items {
+			if record.Password != nil || record.TOTPSecret != nil {
+				t.Fatal("search returned a stored credential")
+			}
+			if (record.DeletedAt != nil) != (record.ID == deleted) {
+				t.Fatalf("wrong deletion state for record %d", record.ID)
+			}
+		}
+		return list
+	}
+	const keyword = "?q=search-scope&sort=username&order=asc"
+	for _, test := range []struct {
+		name, query string
+		total       int
+		ids         []int64
+	}{
+		{"default", keyword, 1, []int64{active}},
+		{"first page", keyword + "&include_deleted=1&limit=1", 2, []int64{active}},
+		{"second page", keyword + "&include_deleted=1&limit=1&offset=1", 2, []int64{deleted}},
+		{"deleted only", keyword + "&include_deleted=1&deleted=1", 1, []int64{deleted}},
+		{"group only", keyword + "&include_deleted=1&group=12", 1, []int64{active}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			list := read(test.query)
+			if list.Total != test.total || len(list.Items) != len(test.ids) {
+				t.Fatalf("got total %d with %d rows, want %d with %d rows", list.Total, len(list.Items), test.total, len(test.ids))
+			}
+			for i, id := range test.ids {
+				if list.Items[i].ID != id {
+					t.Fatalf("row %d has ID %d, want %d", i, list.Items[i].ID, id)
+				}
+			}
+		})
+	}
+	baseline := read("")
+	withoutKeyword := read("?q=%20&include_deleted=1")
+	if withoutKeyword.Total != baseline.Total || len(withoutKeyword.Items) != len(baseline.Items) {
+		t.Fatal("including deleted records widened a list with no keyword")
+	}
+	for i, record := range withoutKeyword.Items {
+		if record.ID != baseline.Items[i].ID || record.DeletedAt != nil {
+			t.Fatal("blank search changed the unfiltered list")
+		}
+	}
+}

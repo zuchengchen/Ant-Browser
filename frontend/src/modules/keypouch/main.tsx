@@ -294,6 +294,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const [creator, setCreator] = useState("");
   const [q, setQ] = useState("");
   const [qDebounced, setQDebounced] = useState("");
+  const searchAllAccounts = sel === "all" && qDebounced.trim() !== "";
   const searchTimer = useRef(0);
   useEffect(() => () => window.clearTimeout(searchTimer.current), []);
   const updateSearch = (text: string) => {
@@ -412,6 +413,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       const params = {
         group: typeof sel === "number" ? sel : undefined,
         deleted: showDeleted ? 1 : undefined,
+        include_deleted: searchAllAccounts ? 1 : undefined,
         ...filters,
         created_by: creator || undefined,
         q: qDebounced.trim() || undefined,
@@ -641,6 +643,8 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const [usingMailboxes, setUsingMailboxes] = useState(false);
   const pickedRecords = items.filter((record) => picked.has(record.id));
   const pickedIds = pickedRecords.map((record) => record.id);
+  const pickedDeleted = pickedRecords.some((record) => Boolean(record.deleted_at));
+  const mixedPickedStatuses = pickedDeleted && pickedRecords.some((record) => !record.deleted_at);
   const useOutlookMailboxes = async (target: OutlookMailboxBatchTarget) => {
     if (usingMailboxes) return;
     setUsingMailboxes(true);
@@ -661,7 +665,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       setUsingMailboxes(false);
     }
   };
-  useEffect(() => setMoveTo(""), [sel]);
+  useEffect(() => setMoveTo(""), [sel, pickedDeleted, mixedPickedStatuses]);
   const togglePick = (id: number) =>
     setPicked((p) => {
       const n = new Set(p);
@@ -675,11 +679,12 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     return next;
   });
   const moveRecords = async () => {
+    if (mixedPickedStatuses) return;
     const toDeleted = moveTo === "deleted";
     if (toDeleted && !confirm(`将选中的 ${pickedIds.length} 条记录移入「${DELETED_GROUP}」？`)) return;
     const groupId = toDeleted || moveTo === "original" ? undefined : Number(moveTo);
     try {
-      const r = await api.moveRecords(pickedIds, groupId, toDeleted ? true : showDeleted ? false : undefined);
+      const r = await api.moveRecords(pickedIds, groupId, toDeleted ? true : pickedDeleted ? false : undefined);
       toast(`已移动 ${r.moved.length} 条`);
       setPicked(new Set());
       setMoveTo("");
@@ -784,6 +789,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
     })) : []),
     { key: "username", label: "用户名", width: 170, cell: (r) => (
       <td data-testid="row-username" title={displayUsername(r)} class={r.prefix ? "prefixed-username" : undefined}>
+        {searchAllAccounts && r.deleted_at && <small class="muted" data-testid="row-deleted">{DELETED_GROUP} · </small>}
         {renderUsername(r) || <span class="muted">（空）</span>}
       </td>
     ) },
@@ -982,36 +988,38 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
               </div>
               {pickedIds.length > 0 && (
                 <div class="bulk" data-testid="bulk-bar">
-                  {showAnt && (
-                    <button type="button" class="small" data-testid="bulk-ant-open"
-                      title="并行打开所选账号的实例，没有实例时自动创建"
-                      disabled={!!antBatch || pickedIds.some((id) => opening.has(id))}
-                      onClick={() => {
-                        const names = new Map(pickedRecords.map(({ id, username }) => [id, username]));
-                        setAntBatch({ records: Array.from(names, ([id, username]) => ({ id, username })) });
-                      }}>
-                      批量打开实例
+                  {mixedPickedStatuses ? <span role="status">批量操作请选择同一状态的记录</span> : <>
+                    {showAnt && !pickedDeleted && (
+                      <button type="button" class="small" data-testid="bulk-ant-open"
+                        title="并行打开所选账号的实例，没有实例时自动创建"
+                        disabled={!!antBatch || pickedIds.some((id) => opening.has(id))}
+                        onClick={() => {
+                          const names = new Map(pickedRecords.map(({ id, username }) => [id, username]));
+                          setAntBatch({ records: Array.from(names, ([id, username]) => ({ id, username })) });
+                        }}>
+                        批量打开实例
+                      </button>
+                    )}
+                    <button type="button" class="primary small" data-testid="bulk-export"
+                      onClick={() => setBatchExport({ ids: pickedIds, deleted: pickedDeleted, format: "fields" })}>导出信息</button>
+                    <button type="button" class="small" data-testid="bulk-export-credentials"
+                      onClick={() => setBatchExport({ ids: pickedIds, deleted: pickedDeleted, format: "credentials" })}>批量导出帐密</button>
+                    <button type="button" class="small" data-testid="bulk-outlook-mailboxes" disabled={usingMailboxes}
+                      onClick={() => useOutlookMailboxes({ ids: pickedIds, deleted: pickedDeleted })}>
+                      {usingMailboxes ? "领用中…" : "已选记录使用 OL 邮箱"}
                     </button>
-                  )}
-                  <button type="button" class="primary small" data-testid="bulk-export"
-                    onClick={() => setBatchExport({ ids: pickedIds, deleted: showDeleted, format: "fields" })}>导出信息</button>
-                  <button type="button" class="small" data-testid="bulk-export-credentials"
-                    onClick={() => setBatchExport({ ids: pickedIds, deleted: showDeleted, format: "credentials" })}>批量导出帐密</button>
-                  <button type="button" class="small" data-testid="bulk-outlook-mailboxes" disabled={usingMailboxes}
-                    onClick={() => useOutlookMailboxes({ ids: pickedIds, deleted: showDeleted })}>
-                    {usingMailboxes ? "领用中…" : "已选记录使用 OL 邮箱"}
-                  </button>
-                  <span>已选 {pickedIds.length} 条，移动到</span>
-                  <select data-testid="bulk-group" value={moveTo} onChange={(e) => setMoveTo((e.currentTarget as HTMLSelectElement).value)}>
-                    <option value="">选择分组</option>
-                    {showDeleted && <option value="original">各自原分组</option>}
-                    {groupChoices.filter((g) => g.id !== "deleted" || !showDeleted).map((g) => (
-                      <option key={g.id} value={String(g.id)}>{g.name}</option>
-                    ))}
-                  </select>
-                  <button class="primary small" data-testid="bulk-move" disabled={!moveTo} onClick={moveRecords}>
-                    移动
-                  </button>
+                    <span>已选 {pickedIds.length} 条，移动到</span>
+                    <select data-testid="bulk-group" value={moveTo} onChange={(e) => setMoveTo((e.currentTarget as HTMLSelectElement).value)}>
+                      <option value="">选择分组</option>
+                      {pickedDeleted && <option value="original">各自原分组</option>}
+                      {groupChoices.filter((g) => g.id !== "deleted" || !pickedDeleted).map((g) => (
+                        <option key={g.id} value={String(g.id)}>{g.name}</option>
+                      ))}
+                    </select>
+                    <button class="primary small" data-testid="bulk-move" disabled={!moveTo} onClick={moveRecords}>
+                      移动
+                    </button>
+                  </>}
                   <button class="link" onClick={() => setPicked(new Set())}>
                     取消选择
                   </button>

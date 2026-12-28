@@ -288,6 +288,7 @@ func (s *Server) listRecords(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, err)
 		return
 	}
+	query.IncludeDeleted = r.URL.Query().Get("include_deleted") == "1"
 	total, items, err := s.Store.ListRecords(r.Context(), query)
 	if err != nil {
 		s.fail(w, err)
