@@ -67,6 +67,58 @@ export function pageCall(action, arg, readerURL) {
   const settingControl = node => visible(node) && hasSize(node) && !node.disabled
     && node.getAttribute('aria-disabled') !== 'true'
     && !node.closest('[hidden],[inert],[aria-hidden="true"],[data-message-author-role],[contenteditable="true"]')
+  const onExistingPasswordLogin = () => {
+    const here = new URL(location.href)
+    return window === window.top && here.origin === 'https://auth.openai.com' && !here.username && !here.password
+      && /^\/log-in\/password\/?$/.test(here.pathname)
+  }
+  const pendingLoginForm = email => {
+    if (!onExistingPasswordLogin() || !email || actions.loginState() !== 'password') return null
+    const passwordInputs = [...document.querySelectorAll('input[type="password"]')]
+      .filter(input => hasSize(input) && visiblePassword(input))
+    if (passwordInputs.length !== 1) return null
+    const [input] = passwordInputs
+    const form = input.form
+    if (!form?.contains(input) || !settingControl(input) || input.readOnly || input.matches(':disabled')
+        || input.name !== 'password' || input.autocomplete.toLowerCase().split(/\s+/).includes('new-password')) return null
+
+    const controls = [...form.querySelectorAll('button[type="submit"],button:not([type]),input[type="submit"]')]
+      .filter(button => button.form === form && button.type === 'submit' && settingControl(button) && !button.matches(':disabled')
+        && (!button.name || button.name === 'intent' && button.value === 'validate')
+        && /^(?:Continue|Next|Log in|Login|Sign in|继续|繼續|下一步|登录|登入|登錄)$/i.test(
+          (button.getAttribute('aria-label') || button.innerText || button.value || '').trim()))
+    if (controls.length !== 1) return null
+    const [button] = controls
+    const target = button.getAttribute('formtarget') || form.target || document.querySelector('base[target]')?.target
+    const method = button.hasAttribute('formmethod') ? button.formMethod : form.method
+    let destination
+    try {
+      destination = new URL(button.hasAttribute('formaction') ? button.formAction : form.action, location.href)
+    } catch {
+      return null
+    }
+    if (method !== 'post' || (target && target !== '_self') || destination.origin !== location.origin
+        || destination.username || destination.password || !/^\/log-in\/password\/?$/.test(destination.pathname)) return null
+
+    const area = form.closest('main,[role="dialog"]') || form
+    const text = area.innerText || ''
+    const sameEmail = value => value.trim().toLowerCase() === email
+    if (text.split(/[\s<>]+/u).some(word => word.includes('@') && !sameEmail(word))) return null
+    let identified = text.split('\n').some(line => sameEmail(line))
+    for (const field of form.elements) {
+      if (field === input || !field.matches('input')) continue
+      const labels = [...(field.labels || []), ...(field.getAttribute('aria-labelledby') || '').trim().split(/\s+/)
+        .map(id => document.getElementById(id)).filter(Boolean)]
+      const labelledEmail = field.type === 'text' && field.readOnly &&
+        [field.getAttribute('aria-label') || '', ...labels.map(label => label.innerText || '')].some(label =>
+          /^(?:e-?mail(?: address)?|(?:电子邮件|電子郵件|邮箱|郵箱)(?:地址)?)[:：]?$/i.test(label.trim()))
+      const accountField = labelledEmail || field.matches('input[type="email"],input[name="email"],input[name="username"],input[autocomplete="username"],input[autocomplete="email"]')
+      if (!accountField || !field.value?.trim()) continue
+      if (!sameEmail(field.value)) return null
+      if (field.type !== 'hidden' && settingControl(field)) identified = true
+    }
+    return identified ? { input, button } : null
+  }
   const securitySettingsScope = () => {
     if (location.origin !== 'https://chatgpt.com') return null
     const security = /^\/settings\/security\/?$/i.test(location.pathname) && !location.hash
@@ -339,6 +391,33 @@ export function pageCall(action, arg, readerURL) {
       if (/how do you want to log in/i.test(text) && /continue with email/i.test(text)) return 'chooser'
       if (loginRequired()) return 'login'
       return 'unknown'
+    },
+    submitPendingLoginPassword: () => {
+      const email = typeof arg?.email === 'string' ? arg.email.trim().toLowerCase() : ''
+      const password = typeof arg?.password === 'string' ? arg.password : ''
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !password) return 'missing'
+      const login = pendingLoginForm(email)
+      if (!login || login.input.value) return 'missing'
+      const { input, button } = login
+      const href = location.href
+      fillInput(input, password, true)
+      const current = pendingLoginForm(email)
+      if (location.href !== href || current?.input !== input || current?.button !== button || input.value !== password) {
+        if (input.value === password) input.value = ''
+        return 'missing'
+      }
+      button.click()
+      return 'submitted'
+    },
+    pendingLoginOutcome: () => {
+      if (!onExistingPasswordLogin()) return 'unknown'
+      const errorText = /^(?:(?:wrong|incorrect|invalid) (?:email(?: address)? or )?password|(?:the )?password (?:you entered )?is (?:wrong|incorrect|invalid)|密码(?:不正确|错误)|密碼(?:不正確|錯誤))(?:[.!。]|$)/i
+      const errorField = document.querySelector('input[type="password"][aria-invalid="true"]')
+      const ids = [errorField?.getAttribute('aria-errormessage'), errorField?.getAttribute('aria-describedby')]
+        .filter(Boolean).join(' ').trim().split(/\s+/)
+      const error = [...document.querySelectorAll('[role="alert"],[aria-live]'), ...ids.map(id => document.getElementById(id)).filter(Boolean)]
+        .some(node => settingControl(node) && errorText.test(node.innerText.trim()))
+      return error ? 'rejected' : 'waiting'
     },
     clickContinueWithEmail: () => clickNamed(/^(?:Continue with email|Use email|使用电子邮件继续|用邮箱(?:继续|登录)|邮箱登录)$/i),
     verificationState: () => {

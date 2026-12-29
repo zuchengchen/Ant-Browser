@@ -14,7 +14,8 @@ export const steps = [
 ]
 
 export const hotmailURL = 'https://hotmail-auth2.vercel.app/'
-const chatURL = 'https://chatgpt.com/'
+const chatOrigin = 'https://chatgpt.com'
+const chatURL = chatOrigin + '/'
 const loginURL = 'https://chatgpt.com/auth/login'
 const securityURL = 'https://chatgpt.com/settings/security'
 const accountURL = 'https://chatgpt.com/settings/account'
@@ -92,7 +93,7 @@ async function createBackgroundTab(windowId, url) {
 }
 
 function scriptWorld(action) {
-  if (/^(wakePage|submitVerificationCode|submitTOTP|submitNewPassword|clickContinue|fillEmail)$/.test(action)) return 'MAIN'
+  if (/^(wakePage|submitVerificationCode|submitTOTP|submitNewPassword|submitPendingLoginPassword|clickContinue|fillEmail)$/.test(action)) return 'MAIN'
   return 'ISOLATED'
 }
 
@@ -240,7 +241,35 @@ export function isChatGPTTab(url) {
   }
 }
 
-async function loginWithEmail(tabId, email, say) {
+async function loginFromPasswordTab(windowId, tabId, email, say, pendingPassword) {
+  await keepLoaded(tabId)
+  if (pendingPassword && await exec(tabId, 'submitPendingLoginPassword', { email, password: pendingPassword.password }) === 'submitted') {
+    say('login', '正在核对官网是否接受暂存密码。')
+    const deadline = Date.now() + 12000
+    while (Date.now() < deadline) {
+      const tab = await chrome.tabs.get(tabId).catch(() => null)
+      if (!tab || !isChatGPTTab(tab.url)) break
+      const state = await exec(tabId, 'loginState').catch(() => '')
+      if (['manual', 'totp', 'email-code'].includes(state)) break
+      if (tab.status === 'complete' && !tab.pendingUrl && new URL(tab.url).origin === chatOrigin &&
+          await exec(tabId, 'loggedInChatGPT').catch(() => false)) {
+        return { passwordVerifiedTabId: tabId }
+      }
+      if (await exec(tabId, 'pendingLoginOutcome').catch(() => '') === 'rejected') {
+        throw Object.assign(new Error('官网未接受暂存密码。暂存记录已保留，请在官网核对登录方式。'), { tabId })
+      }
+      await sleep(400)
+    }
+    throw Object.assign(new Error('官网尚未确认暂存密码可用。请打开待处理页面核对，暂存记录已保留。'), { tabId })
+  }
+  say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
+  if (!await exec(tabId, 'clickOneTimeCode')) throw new Error('未找到一次性验证码登录入口。')
+  const codeLogin = await waitForLoginNext(windowId, tabId, 25000, ['email-code'])
+  if (codeLogin.state === 'email-code') return 'code'
+  throw new Error('点击一次性验证码后未出现邮箱验证页。')
+}
+
+async function loginWithEmail(tabId, email, say, pendingPassword) {
   await waitLoaded(tabId)
   if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
   const sidebarOpened = await exec(tabId, 'openLoginSidebar').catch(() => false)
@@ -266,13 +295,7 @@ async function loginWithEmail(tabId, email, say) {
   }
   if (opened.state === 'email-code') return 'code'
   if (opened.state === 'password') {
-    say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
-    await keepLoaded(opened.tabId)
-    const oneTime = await exec(opened.tabId, 'clickOneTimeCode')
-    if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
-    const codeLogin = await waitForLoginNext(windowId, opened.tabId, 25000, ['email-code'])
-    if (codeLogin.state === 'email-code') return 'code'
-    throw new Error('点击一次性验证码后未出现邮箱验证页。')
+    return loginFromPasswordTab(windowId, opened.tabId, email, say, pendingPassword)
   }
   if (opened.state !== 'email') throw new Error('未找到 ChatGPT 邮箱登录框。')
   tabId = opened.tabId
@@ -286,13 +309,7 @@ async function loginWithEmail(tabId, email, say) {
   const next = await waitForLoginNext(windowId, tabId, 25000)
   if (next.state === 'email-code') return 'code'
   if (next.state === 'password') {
-    say('login', '账号已有密码，改用一次性验证码登录，不修改密码。')
-    await keepLoaded(next.tabId)
-    const oneTime = await exec(next.tabId, 'clickOneTimeCode')
-    if (!oneTime) throw new Error('未找到一次性验证码登录入口。')
-    const codeLogin = await waitForLoginNext(windowId, next.tabId, 25000, ['email-code'])
-    if (codeLogin.state === 'email-code') return 'code'
-    throw new Error('点击一次性验证码后未出现邮箱验证页。')
+    return loginFromPasswordTab(windowId, next.tabId, email, say, pendingPassword)
   }
   if (await exec(tabId, 'loggedInChatGPT').catch(() => false)) return 'logged-in'
   throw new Error('提交邮箱后未出现验证码页。')
@@ -671,9 +688,11 @@ async function checkPasswordBackup(record) {
   if (typeof pending.password === 'string' && pending.password) {
     const expected = { password: pending.password }
     if (!await checkLocalWrite(record, expected).catch(() => false)) {
-      if (pending.confirmed !== true || !Number.isSafeInteger(pending.version) || pending.version <= 0) {
-        throw new Error('上次提交的密码仍暂存在本实例，官网结果有待核对。请保留当前登录。')
+      if (!Number.isSafeInteger(pending.version) || pending.version <= 0) {
+        throw new Error('上次的密码暂存记录需要核对。请保留当前登录。')
       }
+      if (pending.confirmed === false) return pending
+      if (pending.confirmed !== true) throw new Error('上次的密码暂存记录需要核对。请保留当前登录。')
       const reply = await notifyAntEmailSetupApplied({
         email: record.email, site: record.site, recordId: record.recordId, recordUid: record.recordUid,
         version: pending.version, ...expected,
@@ -688,11 +707,24 @@ async function checkPasswordBackup(record) {
   throw new Error('上次的密码暂存记录需要核对。请保留当前登录。')
 }
 
-async function addPassword(tabId, password, record, say) {
+async function recoverVerifiedPassword(record, pending) {
+  const key = passwordBackupKey(record)
+  await chrome.storage.local.set({ [key]: { ...pending, confirmed: true } })
+  await checkPasswordBackup(record)
+}
+
+async function addPassword(tabId, password, record, say, pendingPassword) {
   say('password', '正在打开安全设置并添加密码。')
   let opened = await ensureSecurityPage(tabId, record, say, state =>
     state.canAddPassword || state.canChangePassword || state.hasPassword || state.newPasswordForm, true)
   tabId = opened.tabId
+  if (pendingPassword) {
+    if (!opened.state.canAddPassword || opened.state.canChangePassword || opened.state.hasPassword || opened.state.newPasswordForm) {
+      throw Object.assign(new Error('官网已有密码或无法确认可以添加密码。暂存密码仍保留，请打开安全设置核对。'), { tabId })
+    }
+    password = pendingPassword.password
+    say('password', '官网仍显示可以添加密码，正在用上次暂存的密码重试。')
+  }
   const known = await localHasPassword(record)
   if (opened.state.hasPassword && !opened.state.canAddPassword && known) {
     say('password', '账号已有密码，本机记录也有，不修改。')
@@ -746,24 +778,31 @@ async function addPassword(tabId, password, record, say) {
   if (!formReady?.newPasswordForm) {
     throw new Error('未确认密码已提交，已停止。请保留当前登录并核对账号安全设置。')
   }
+  if (await exec(passwordTab, 'authError')) {
+    throw Object.assign(new Error('OpenAI 密码设置页已报错，请打开待处理页面核对。'), { tabId: passwordTab })
+  }
   if (await exec(passwordTab, 'passwordChangeConfirmed')) {
     throw new Error('官网页面已有旧的密码确认结果。请保留当前登录并核对账号安全设置。')
   }
   const version = await checkLocalWrite(record)
   const key = passwordBackupKey(record)
   await chrome.storage.local.set({ [key]: { password, version, confirmed: false } })
+  let officialError = false
   try {
     const submitted = await exec(passwordTab, 'submitNewPassword', password)
     if (submitted !== 'submitted') throw new Error('未能提交 ChatGPT 登录密码。')
     const confirmed = await waitFor(passwordTab, 'passwordChangeConfirmed', undefined, 8000, value => value === true)
     if (!confirmed) {
+      officialError = await exec(passwordTab, 'authError').catch(() => false)
+      if (officialError) throw new Error('password setup error page')
       // The password row proves success only when we observed the Add option first.
       if (!opened.state.canAddPassword) throw new Error('官网未确认新密码。')
       opened = await ensureSecurityPage(tabId, record, say, state => state.hasPassword && !state.newPasswordForm, true)
     }
     await chrome.storage.local.set({ [key]: { password, version, confirmed: true } })
   } catch {
-    throw Object.assign(new Error('官网未确认新密码。密码已暂存在本实例，请保留当前登录。'), { tabId: passwordTab })
+    const message = officialError ? 'OpenAI 在提交后返回了错误页。' : '官网未确认新密码。'
+    throw Object.assign(new Error(message + '密码已暂存在本实例，请保留当前登录。'), { tabId: passwordTab })
   }
   say('password', '正在把已确认的密码保存到 Ant。')
   const passwordApplied = await notifyAntEmailSetupApplied({
@@ -1004,7 +1043,7 @@ export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
   const say = (step, message) => onStatus?.({ step, message, ...(currentWorkTabId && { tabId: currentWorkTabId }) })
   await chrome.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' })
   await checkLocalWrite(record)
-  await checkPasswordBackup(record)
+  let pendingPassword = await checkPasswordBackup(record)
   await checkAuthenticatorBackup(record)
   await resolveTotpSecret(record)
   say('login', '正在检查 ChatGPT 是否已经登录。')
@@ -1013,21 +1052,30 @@ export async function runChatGPTEmailSetup({ windowId, record, onStatus }) {
   say('login', '正在后台检查 ChatGPT 登录状态。')
   const alreadyIn = await exec(tabId, 'loggedInChatGPT').catch(() => false)
   const pendingCode = await waitForLoginNext(windowId, tabId, 1500, ['email-code'])
+  let verifiedPassword = false
   if (alreadyIn) {
     say('login', '已经登录，直接检查密码和 2FA。')
   } else if (pendingCode.state === 'email-code') {
     say('login', '已有验证码页，继续接码登录。')
     tabId = await completeEmailCode(windowId, pendingCode.tabId, record, say)
   } else {
-    const login = await loginWithEmail(tabId, record.email, say)
+    const login = await loginWithEmail(tabId, record.email, say, pendingPassword)
     if (login === 'code') {
       tabId = await completeEmailCode(windowId, tabId, record, say)
+    } else if (login?.passwordVerifiedTabId) {
+      tabId = login.passwordVerifiedTabId
+      verifiedPassword = true
     } else {
       say('login', '当前标签页已登录 ChatGPT。')
     }
   }
   await verifyOfficialEmail(tabId, record.email)
-  const added = await addPassword(tabId, generatePassword(), record, say)
+  if (verifiedPassword) {
+    await recoverVerifiedPassword(record, pendingPassword)
+    pendingPassword = undefined
+    say('password', '暂存密码已通过官网登录核对并保存到 Ant。')
+  }
+  const added = await addPassword(tabId, pendingPassword?.password || generatePassword(), record, say, pendingPassword)
   tabId = added.tabId
   const authenticator = await addAuthenticator(tabId, record, say)
   if (authenticator) {

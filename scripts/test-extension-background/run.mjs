@@ -139,11 +139,13 @@ const account = {email:'background@example.test', site:'http://127.0.0.1:1', rec
 account.rawInfo = account.email + '|synthetic-password|synthetic-token|synthetic-client'
 const recordUid = 'synthetic-record'
 const enrollmentSecret = 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ'
+const recoveryPassword = 'synthetic-staged-password'
 let allowRecord = false
 let manualChallenge = false
 let passwordMode = ''
 let passwordMenuUses = 0
 let passwordReadbacks = 0
+let recoveryChecks = 0
 let authenticatorConfirmed = false
 let authenticatorEnrollments = 0
 let authenticatorReadbacks = 0
@@ -318,7 +320,7 @@ async function serve() {
     assert(!request.email || request.email === account.email)
     res.setHeader('Content-Type', 'application/json')
     if (req.url === '/api/chatgpt-email-setup/record') {
-      const hasPassword = passwordMode === 'change' ? !!savedPassword : account.hasPassword
+      const hasPassword = passwordMode ? !!savedPassword : account.hasPassword
       // The change case enrolls a new authenticator. The other cases already have a seed.
       const totpSecret = passwordMode === 'change' ? savedAuthenticator || '' : account.totpSecret
       res.end(JSON.stringify({ok:true, ...account, hasPassword, totpSecret})); return
@@ -342,6 +344,13 @@ async function serve() {
         res.end(JSON.stringify({ok:true, localSaved:true, localCommitted:true, pending:false})); return
       }
       if (request.password) {
+        if (passwordMode === 'add' && !savedPassword) {
+          assert.equal(request.password, recoveryPassword)
+          assert.deepEqual(await pendingPassword(request.password), { matches: true, confirmed: false, version: localVersion })
+          assert.equal(++recoveryChecks, 1)
+          res.statusCode = 409
+          res.end(JSON.stringify({ok:false})); return
+        }
         assert(passwordMode && savedPassword && request.password === savedPassword)
         const pending = passwordReadbacks === 0
           ? { matches: true, confirmed: true, version: localVersion - 1 } : null
@@ -416,6 +425,11 @@ async function serve() {
       assert(passwordMode && !submittedPassword && password.length >= 12 && password === confirmation)
       assert.equal(url.hostname, passwordMode === 'change' ? 'auth.openai.com' : 'chatgpt.com')
       assert.deepEqual(await pendingPassword(password), { matches: true, confirmed: false, version: localVersion })
+      if (passwordMode === 'add') {
+        assert.equal(recoveryChecks, 1)
+        assert.equal(password, recoveryPassword)
+        assert.equal(savedPassword, undefined)
+      }
       submittedPassword = password
       res.end('OK'); return
     }
@@ -699,8 +713,20 @@ async function main() {
       submittedPassword = savedPassword = undefined
       passwordReadbacks = 0
       localVersion = 1
+      const startingTab = mode === 'add' ? panel : primary
+      await activateTab(startingTab.id)
+      if (mode === 'add') {
+        await view(`chrome.storage.local.set(${JSON.stringify({
+          ['antChatGPTEmailSetupPendingPassword:' + recordUid]: {
+            password: recoveryPassword, version: localVersion, confirmed: false,
+          },
+        })})`)
+        await until('start button ready to resume a staged password', () => cdp.eval(panelSession,
+          '!(document.querySelector("#start").disabled || document.querySelector("#start").hidden)'))
+      }
       const result = await observation(async () => {
-        command('xdotool', 'key', '--clearmodifiers', 'alt+shift+g')
+        if (mode === 'add') await cdp.click(panelSession, '#start')
+        else command('xdotool', 'key', '--clearmodifiers', 'alt+shift+g')
         await until(`${mode} password saved and workflow completed`, () => savedPassword && cdp.eval(panelSession,
           `document.querySelector('#status').textContent.includes('本次修改已保存到 Ant')`), 50000).catch(async error => {
           const status = await cdp.eval(panelSession, "document.querySelector('#status').textContent")
@@ -719,9 +745,9 @@ async function main() {
         const tabs = await view(`chrome.tabs.query({windowId:${primary.windowId},url:'https://chatgpt.com/settings/security'})`)
         assert(tabs.some(tab => tab.id !== auth.id))
         assert.equal(verificationPosts.length, 1)
-        assert.equal(await selected(primary), primary.id)
+        assert.equal(await selected(primary), startingTab.id)
         return { passwordSaved: true, readbackConfirmed: true, menuUses: passwordMenuUses,
-          enrolledAuthenticator: authenticatorConfirmed, completed: true }
+          enrolledAuthenticator: authenticatorConfirmed, stagedCandidateReused: savedPassword === recoveryPassword, completed: true }
       })
       quiet(result)
       cases[mode] = result
