@@ -752,7 +752,7 @@ export function RecordPanel(props: {
   };
 
   const remove = async () => {
-    if (!rec || busyRef.current || !confirm("将这条记录移入「已删除」？之后可以恢复到原分组。")) return;
+    if (!rec || busyRef.current || !confirm("将这条记录移入「已删除」？之后可以恢复。")) return;
     setBusy(true);
     try {
       await api.deleteRecord(rec.id);
@@ -1193,7 +1193,7 @@ export function RecordPanel(props: {
 
       {mode === "view" && rec && (
         <div class="record-body" data-testid="record-view">
-          {rec.deleted_at && <div class="notice" data-testid="deleted-info">{fmtTime(rec.deleted_at)} 移入「已删除」，原分组为「{groupName(rec.group_id)}」。</div>}
+          {rec.deleted_at && <div class="notice" data-testid="deleted-info">{fmtTime(rec.deleted_at)} 移入「已删除」，恢复时将进入「{groupName(rec.group_id)}」。</div>}
           <RecordSection title="账号信息">
             {props.antUserId && !rec.deleted_at && rec.id === props.id && (
               <LocalLoginNotice key={`${props.antUserId}:${rec.id}`} id={rec.id} />
@@ -1296,7 +1296,7 @@ export function RecordPanel(props: {
               <span class="sale-export-preview" id="sale-info-preview" role="tooltip" data-testid="sale-info-preview">{saleText}</span>
             </span>
             {rec.deleted_at ? (
-              <button class="primary" data-testid="restore-record" disabled={busy} onClick={restore}>恢复到原分组</button>
+              <button class="primary" data-testid="restore-record" disabled={busy} onClick={restore}>恢复记录</button>
             ) : (
               <button class="danger" data-testid="delete-record" disabled={busy} onClick={remove}>删除</button>
             )}

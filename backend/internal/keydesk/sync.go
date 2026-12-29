@@ -264,11 +264,28 @@ func (c *Client) exchange() error {
 		}
 	}
 }
+
+const pendingEditSelect = `SELECT op,kind,id,uid,base,next,allow_dup,
+ EXISTS(SELECT 1 FROM desk_login_results l WHERE l.op=desk_pending.op) FROM desk_pending`
+
+func scanPendingEdit(rows *sql.Rows, b *store.DesktopBatch) (store.DesktopEdit, error) {
+	var e store.DesktopEdit
+	var base, next string
+	if err := rows.Scan(&b.Op, &e.Kind, &e.ID, &e.UID, &base, &next, &b.AllowDuplicate, &b.LoginResult); err != nil {
+		return e, err
+	}
+	var err error
+	if e.Base, err = store.DecodeRow([]byte(base)); err != nil {
+		return e, err
+	}
+	e.Next, err = store.DecodeRow([]byte(next))
+	return e, err
+}
+
 func (v *vault) batch(ctx context.Context) (store.DesktopBatch, error) {
 	b := store.DesktopBatch{Cursor: v.cursor}
 	// An unresolved operation blocks its own descendants, not unrelated edits.
-	rows, err := v.db.QueryContext(ctx, `SELECT op,kind,id,uid,base,next,allow_dup,
- EXISTS(SELECT 1 FROM desk_login_results l WHERE l.op=desk_pending.op) FROM desk_pending WHERE op=(
+	rows, err := v.db.QueryContext(ctx, pendingEditSelect+` WHERE op=(
  SELECT q.op FROM desk_pending q
  WHERE NOT EXISTS(SELECT 1 FROM desk_conflict WHERE op=q.op)
  AND (? OR NOT EXISTS(SELECT 1 FROM desk_login_results l WHERE l.op=q.op))
@@ -280,21 +297,49 @@ func (v *vault) batch(ctx context.Context) (store.DesktopBatch, error) {
 	}
 	defer rows.Close()
 	for rows.Next() {
-		var e store.DesktopEdit
-		var base, next string
-		if err = rows.Scan(&b.Op, &e.Kind, &e.ID, &e.UID, &base, &next, &b.AllowDuplicate, &b.LoginResult); err != nil {
-			return b, err
-		}
-		if e.Base, err = store.DecodeRow([]byte(base)); err != nil {
-			return b, err
-		}
-		if e.Next, err = store.DecodeRow([]byte(next)); err != nil {
+		e, err := scanPendingEdit(rows, &b)
+		if err != nil {
 			return b, err
 		}
 		b.Edits = append(b.Edits, e)
 	}
 	return b, rows.Err()
 }
+
+func (v *vault) checkGroupDeleteBatch(ctx context.Context, tx *sql.Tx, op string) error {
+	// KeyPouch accepts at most 5,000 edits and 32 MiB in a desktop push.
+	const maxEdits, maxBytes = 5000, 32 << 20
+	tooLarge := fmt.Errorf("%w: 分组删除超出单次同步上限，请分批处理回收站记录后重试", store.ErrInvalid)
+	rows, err := tx.QueryContext(ctx, pendingEditSelect+` WHERE op=? ORDER BY seq`, op)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	b := store.DesktopBatch{Cursor: v.cursor, Edits: []store.DesktopEdit{}}
+	size, count := 0, 0
+	for rows.Next() {
+		if count == maxEdits {
+			return tooLarge
+		}
+		edit, err := scanPendingEdit(rows, &b)
+		if err != nil {
+			return err
+		}
+		if count == 0 {
+			size = len(encode(b))
+		} else {
+			size++ // comma separating two edits
+		}
+		size += len(encode(edit))
+		if size > maxBytes {
+			return tooLarge
+		}
+		count++
+	}
+	return rows.Err()
+}
+
 func (v *vault) finish(ctx context.Context, b store.DesktopBatch, conflict *store.DesktopConflict) error {
 	tx, err := v.db.BeginTx(ctx, nil)
 	if err != nil {

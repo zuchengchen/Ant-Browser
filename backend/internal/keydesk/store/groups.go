@@ -21,6 +21,7 @@ type Group struct {
 
 const soldGroupName = "已出售"
 const deletedGroupName = "已删除"
+const defaultGroupName = "默认分组"
 
 const groupCounts = `SELECT g.id, g.name, g.sort,
 	(SELECT count(*) FROM record r WHERE r.group_id = g.id AND r.deleted_at IS NULL),
@@ -127,31 +128,75 @@ func (s *Store) UpdateGroup(ctx context.Context, id int64, name *string, sort *i
 	return s.getGroup(ctx, s.db, id)
 }
 
-// DeleteGroup removes an empty group. Groups holding any record, including soft-deleted
-// ones, cannot be deleted.
-func (s *Store) DeleteGroup(ctx context.Context, id int64) error {
+// DeleteGroup removes a group with no live records. Trashed records retain their
+// deleted status and get a different group for eventual restoration.
+func (s *Store) DeleteGroup(ctx context.Context, userID, id int64) error {
 	s.wmu.Lock()
 	defer s.wmu.Unlock()
-	tx, err := s.db.BeginTx(ctx, nil)
+	tx, err := s.beginDesktopWrite(ctx)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
-	var n int
-	if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM record WHERE group_id = ?`, id).Scan(&n); err != nil {
-		return err
-	}
-	if n > 0 {
-		return ErrGroupNotEmpty
-	}
-	res, err := tx.ExecContext(ctx, `DELETE FROM grp WHERE id = ?`, id)
+	group, err := s.getGroup(ctx, tx, id)
 	if err != nil {
 		return err
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
-		return ErrNotFound
+	if group.Count > 0 {
+		return ErrGroupNotEmpty
 	}
-	return tx.Commit()
+	var updates map[int64]searchEntry
+	if group.DeletedCount > 0 {
+		destinationID, err := groupRecoveryDestination(ctx, tx, group)
+		if err != nil {
+			return err
+		}
+		rows, err := tx.QueryContext(ctx, `SELECT id FROM record WHERE group_id = ? AND deleted_at IS NOT NULL ORDER BY id`, id)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		var ids []int64
+		for rows.Next() {
+			var recordID int64
+			if err := rows.Scan(&recordID); err != nil {
+				return err
+			}
+			ids = append(ids, recordID)
+		}
+		if err := rows.Err(); err != nil {
+			return err
+		}
+		if _, updates, err = s.moveRecords(ctx, tx, userID, RecordMoveInput{IDs: ids, GroupID: destinationID}); err != nil {
+			return err
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM grp WHERE id = ?`, id); err != nil {
+		return err
+	}
+	if err := commitDesktopWrite(ctx, tx); err != nil {
+		return err
+	}
+	s.search.put(updates)
+	return nil
+}
+
+func groupRecoveryDestination(ctx context.Context, tx *sql.Tx, source Group) (int64, error) {
+	var id int64
+	err := tx.QueryRowContext(ctx, `SELECT id FROM grp WHERE id <> ? AND name NOT IN (?, ?)
+		ORDER BY name <> ?, sort, id LIMIT 1`, source.ID, soldGroupName, deletedGroupName, defaultGroupName).Scan(&id)
+	if !errors.Is(err, sql.ErrNoRows) {
+		return id, err
+	}
+	name := defaultGroupName
+	if source.Name == name {
+		name = "未分组"
+	}
+	res, err := tx.ExecContext(ctx, `INSERT INTO grp (id, name, sort) VALUES (desk_id(), ?, (SELECT coalesce(max(sort), 0) + 1 FROM grp))`, name)
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
 // Field types.

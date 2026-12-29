@@ -846,12 +846,25 @@ func (s *Store) MoveRecords(ctx context.Context, userID int64, in RecordMoveInpu
 		return nil, err
 	}
 	defer tx.Rollback()
+	moved, updates, err := s.moveRecords(ctx, tx, userID, in)
+	if err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	s.search.put(updates)
+	return moved, nil
+}
+
+func (s *Store) moveRecords(ctx context.Context, tx *sql.Tx, userID int64, in RecordMoveInput) ([]int64, map[int64]searchEntry, error) {
 	var destinationName string
 	if in.GroupID != 0 || in.Deleted == nil {
-		destinationName, err = groupName(ctx, tx, in.GroupID)
+		name, err := groupName(ctx, tx, in.GroupID)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
+		destinationName = name
 	}
 	moved := []int64{}
 	updates := map[int64]searchEntry{}
@@ -862,7 +875,7 @@ func (s *Store) MoveRecords(ctx context.Context, userID int64, in RecordMoveInpu
 		}
 		old, err := s.getRaw(ctx, tx, id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		groupID := old.groupID
 		if in.GroupID != 0 {
@@ -874,29 +887,25 @@ func (s *Store) MoveRecords(ctx context.Context, userID int64, in RecordMoveInpu
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE record SET group_id = ?, deleted_at = ?, version = version + 1, updated_by = ?, updated_at = ? WHERE id = ?`,
 			groupID, deletedAt, userID, ts, id); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		var changes []Change
 		if groupID != old.groupID {
 			changes = append(changes, Change{Field: "group", Label: "分组", Old: old.groupName, New: destinationName})
 		}
 		if err := addHistory(ctx, tx, &id, userID, recordGroupAction(old.deletedAt, deletedAt), changes); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		r, err := s.getRaw(ctx, tx, id)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if updates[id], err = s.indexRecord(ctx, tx, id, r.meta(), r.fields); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		moved = append(moved, id)
 	}
-	if err := tx.Commit(); err != nil {
-		return nil, err
-	}
-	s.search.put(updates)
-	return moved, nil
+	return moved, updates, nil
 }
 
 func (s *Store) setDeleted(ctx context.Context, userID, id int64, del bool) (Record, error) {

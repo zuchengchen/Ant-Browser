@@ -1011,7 +1011,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
                     <span>已选 {pickedIds.length} 条，移动到</span>
                     <select data-testid="bulk-group" value={moveTo} onChange={(e) => setMoveTo((e.currentTarget as HTMLSelectElement).value)}>
                       <option value="">选择分组</option>
-                      {pickedDeleted && <option value="original">各自原分组</option>}
+                      {pickedDeleted && <option value="original">各自的恢复分组</option>}
                       {groupChoices.filter((g) => g.id !== "deleted" || !pickedDeleted).map((g) => (
                         <option key={g.id} value={String(g.id)}>{g.name}</option>
                       ))}

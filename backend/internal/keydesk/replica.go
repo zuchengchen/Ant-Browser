@@ -174,7 +174,8 @@ func transactionalWriteRoute(method, route string) bool {
 		dir := path.Dir(route)
 		return dir == "/api/records" || dir == "/api/drafts"
 	case "DELETE":
-		return path.Dir(route) == "/api/drafts"
+		dir := path.Dir(route)
+		return dir == "/api/drafts" || dir == "/api/groups"
 	default:
 		return false
 	}
@@ -188,6 +189,7 @@ type localReply struct {
 func (v *vault) local(method, path, body string) localReply {
 	requestPath, _, _ := strings.Cut(path, "?")
 	write := method != "GET" && (method != "POST" || requestPath != "/api/records/check-email")
+	groupDelete := method == "DELETE" && strings.HasPrefix(requestPath, "/api/groups/")
 	ctx := context.Background()
 	var op string
 	if write {
@@ -201,6 +203,11 @@ func (v *vault) local(method, path, body string) localReply {
 			ctx = store.WithDesktopWrite(ctx, func(ctx context.Context, tx *sql.Tx) error {
 				return v.labelLocalWrite(ctx, tx, op, opt.Allow)
 			}, func(ctx context.Context, tx *sql.Tx) error {
+				if groupDelete {
+					if err := v.checkGroupDeleteBatch(ctx, tx, op); err != nil {
+						return err
+					}
+				}
 				_, err := tx.ExecContext(ctx, resetContext)
 				return err
 			})
@@ -231,6 +238,18 @@ func (v *vault) writeRemote(ctx context.Context, tx *sql.Tx, kind, id, uid, data
 	}
 	return store.WriteDesktopRow(ctx, tx, kind, id, row)
 }
+
+func remoteGroupDeleteBlocked(ctx context.Context, tx *sql.Tx, kind, id, data string) (bool, error) {
+	if kind != "grp" || data != "null" {
+		return false, nil
+	}
+	// Keep the group while a record move is deferred by a local edit. The
+	// canonical deletion stays in desk_remote until those moves are applied.
+	var blocked bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM record WHERE group_id=?)", id).Scan(&blocked)
+	return blocked, err
+}
+
 func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
 	prev := v.cursor
 	if p.Cursor.Database == "" || p.Cursor.Generation == "" || prev.Database != "" && (p.Cursor.Database != prev.Database || p.Cursor.Generation != prev.Generation) || p.Cursor.Seq < prev.Seq {
@@ -251,6 +270,17 @@ func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
 		}
 		if actual != "" && actual != uid {
 			return store.ErrDesktopReset
+		}
+		if kind == "grp" && actual == "" && data != "null" {
+			// A just-acknowledged offline deletion can make an earlier website
+			// revision recreate the group temporarily for its record changes.
+			// Continue its local journal instead of starting again at revision 1.
+			if _, err := tx.ExecContext(ctx, `INSERT INTO desktop_head(kind,id,uid,owner,revision,data)
+				SELECT 'grp',?,?,0,max(revision)+1,? FROM desktop_journal
+				WHERE kind='grp' AND id=? AND uid=? HAVING max(revision) IS NOT NULL`,
+				id, uid, data, id, uid); err != nil {
+				return err
+			}
 		}
 		if err = v.writeRemote(ctx, tx, kind, id, uid, data); err != nil {
 			return err
@@ -297,7 +327,11 @@ func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
  (id=? OR (kind='outlook_mailbox' AND (json_extract(next,'$.record_id')=json_extract(?,'$.record_id') OR json_extract(next,'$.email')=json_extract(?,'$.email') COLLATE NOCASE))))`, e.Kind, e.ID, data, data).Scan(&pending); err != nil {
 			return err
 		}
-		if pending {
+		blocked, err := remoteGroupDeleteBlocked(ctx, tx, e.Kind, e.ID, data)
+		if err != nil {
+			return err
+		}
+		if pending || blocked {
 			// The canonical assignment may name a record already assigned to a
 			// different mailbox locally. Quarantine the stock immediately. Its
 			// full identity and note remain in the archive until resolution.
@@ -336,7 +370,7 @@ func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
 	rows, err := tx.QueryContext(ctx, `SELECT r.kind,r.id,r.uid,r.data FROM desk_dirty d JOIN desk_remote r USING(kind,id)
  WHERE NOT EXISTS(SELECT 1 FROM desk_pending p WHERE p.kind=d.kind AND (p.id=d.id OR
  (p.kind='outlook_mailbox' AND (json_extract(p.next,'$.record_id')=json_extract(r.data,'$.record_id') OR json_extract(p.next,'$.email')=json_extract(r.data,'$.email') COLLATE NOCASE))))
- ORDER BY d.rowid`)
+ ORDER BY (r.kind='grp' AND r.data='null'), d.rowid`)
 	if err != nil {
 		return err
 	}
@@ -364,6 +398,13 @@ func (v *vault) applyPage(ctx context.Context, p store.DesktopPage) error {
 		}
 	}
 	for _, r := range dirty {
+		blocked, err := remoteGroupDeleteBlocked(ctx, tx, r[0], r[1], r[3])
+		if err != nil {
+			return err
+		}
+		if blocked {
+			continue
+		}
 		if _, err = tx.ExecContext(ctx, "UPDATE desktop_context SET op='reconcile',actor=0,device=''"); err != nil {
 			return err
 		}

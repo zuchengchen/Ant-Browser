@@ -78,7 +78,7 @@ func (s *Server) fail(w http.ResponseWriter, err error) {
 	case errors.Is(err, store.ErrUserCreationDisabled):
 		writeErr(w, http.StatusForbidden, "user_creation_disabled", err.Error())
 	case errors.Is(err, store.ErrGroupNotEmpty):
-		writeErr(w, http.StatusConflict, "group_not_empty", "分组中还有记录（包括已删除的记录），请先移走")
+		writeErr(w, http.StatusConflict, "group_not_empty", "分组中还有未删除的记录，请先移走")
 	case errors.Is(err, store.ErrGroupNameTaken):
 		writeErr(w, http.StatusConflict, "group_name_taken", "分组名已存在")
 	case errors.Is(err, store.ErrInvalid):
@@ -172,7 +172,7 @@ func (s *Server) deleteGroup(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := s.Store.DeleteGroup(r.Context(), id); err != nil {
+	if err := s.Store.DeleteGroup(r.Context(), sessionFrom(r).User.ID, id); err != nil {
 		s.fail(w, err)
 		return
 	}

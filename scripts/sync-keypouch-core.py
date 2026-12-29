@@ -55,8 +55,9 @@ for name in ('billing business schema search record_import record_duplicates rec
     for table in ('record','outlook_mailbox','grp','field_def','history'):
         seq = 'desk_id()' if table!='history' else '-desk_id()'
         code = re.sub(r'INSERT INTO '+table+r' \(([^)]+)\)(\s+VALUES \()', r'INSERT INTO '+table+r' (id, \1)\2'+seq+', ',code)
-    # The desktop outbox and each record or draft share one durable transaction.
-    for method in {'records': ('CreateRecord', 'UpdateRecord'), 'drafts': ('PutDraft', 'DeleteDraft')}.get(name, ()):
+    # The desktop outbox and the business write share one durable transaction.
+    for method in {'records': ('CreateRecord', 'UpdateRecord'), 'drafts': ('PutDraft', 'DeleteDraft'),
+                   'groups': ('DeleteGroup',)}.get(name, ()):
         start = code.index('func (s *Store) '+method+'(')
         end = code.index('\n}', start)
         body = code[start:end]
