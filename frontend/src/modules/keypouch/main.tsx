@@ -10,6 +10,7 @@ import { AccountPage, BusinessPage, ExportDialog, FieldsPage, ForcePasswordChang
 import { InitialSync } from "./components/InitialSync";
 import { localReminderDay, useKeyFieldsAndReminders } from "./reminders";
 import { KEY_REMINDER_DAYS, API_PROFIT_ROLE, API_SETTLED_ROLE, BUYER_ROLE, compareGroupNames, DELETED_GROUP, displayUsername, EXPIRY_DATE_ROLE, fieldValueClass, fmtProfit, fmtShares, fmtValue, isBillingRole, isSensitiveField, isSold, loginStatusLabel, PURCHASE_DATE_ROLE, recordGroupChoices, recordGroupName, recordProfits, profitClass, SALE_DATE_ROLE, SALE_ROLE, SETTLED_ROLE, splitTotals, SUBSCRIPTION_ROLE } from "./biz";
+import { useGroupMenu } from "./components/GroupMenu";
 import { RecordPanel } from "./components/RecordPanel";
 import { BatchLocalInstances, type LocalBatch } from "./components/BatchLocalInstances";
 import { QuickPick } from "./components/QuickPick";
@@ -398,10 +399,22 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
   const listReq = useRef(0);
   const loadedTarget = useRef(PAGE);
 
+  const groupMenu = useGroupMenu(groups, () => setRev((r) => ({ ...r, groups: r.groups + 1 })));
+
   // ---- data loading ----
   useEffect(() => {
     let current = true;
-    api.groups().then((gs) => { if (current) setGroups(gs); }).catch((e) => { if (current) setError(errMsg(e)); });
+    api.groups().then((gs) => {
+      if (!current) return;
+      setGroups(gs);
+      // Only clear vanished IDs. Navigating here would also close an open editor.
+      setSel((id) => typeof id === "number" && !gs.some((g) => g.id === id) ? "all" : id);
+      setMoveTo((id) => Number(id) > 0 && !gs.some((g) => g.id === Number(id)) ? "" : id);
+    }).catch((e) => {
+      if (!current) return;
+      setError(errMsg(e));
+      toast("分组刷新失败：" + errMsg(e));
+    });
     return () => { current = false; };
   }, [rev.groups, rev.records]);
 
@@ -881,13 +894,15 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
       <KeyNavigation>
         <div class="sidebar" data-testid="sidebar">
         <h4>账号分组</h4>
-        <button type="button" class={"item" + (view === "records" && sel === "all" ? " active" : "")} data-testid="group-all" onClick={() => pickGroup("all")}>
+        <button type="button" class={"item" + (view === "records" && sel === "all" ? " active" : "")}
+          data-testid="group-all" {...groupMenu.trigger({ id: "all", name: "全部账号" })} onClick={() => pickGroup("all")}>
           <span>全部账号</span>
           <span class="muted">{totalLive}</span>
         </button>
         {groupChoices.map((g) => (
           <button type="button" key={g.id} class={"item" + (view === "records" && sel === g.id ? " active" : "")}
-            data-testid={g.id === "deleted" ? "group-deleted" : "group-item"} data-group={g.name} onClick={() => pickGroup(g.id)}>
+            data-testid={g.id === "deleted" ? "group-deleted" : "group-item"} data-group={g.name}
+            {...groupMenu.trigger(g)} onClick={() => pickGroup(g.id)}>
             <span>{g.name}</span>
             <span class="muted" data-testid="group-count">
               {g.count}
@@ -1136,6 +1151,7 @@ function Shell(props: { status: DesktopStatus | null; antEnabled: boolean; me: U
         {view === "account" && <AccountPage me={me} onChanged={() => api.session().then((s) => props.setMe(s.user))} />}
         {view === "status" && <StatusPage />}
       </main>
+      {groupMenu.popup}
       {antBatch && <BatchLocalInstances {...antBatch} onClose={() => setAntBatch(null)} />}
       {batchImport && <BatchImportDialog group={batchImport} fields={fields} me={me.username} onClose={closeBatchImport}
         onImported={(count, skipped) => {

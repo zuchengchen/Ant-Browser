@@ -155,13 +155,21 @@ func TestDesktopSmoke(t *testing.T) {
 	need(t, !strings.Contains(string(data), finalInput), "报告包含草稿内容")
 	var report struct {
 		Passed bool
-		Cases  []struct{ Passed bool }
+		Cases  []struct {
+			Name   string
+			Passed bool
+		}
 	}
 	check(t, json.Unmarshal(data, &report))
-	need(t, report.Passed && len(report.Cases) == 7, "浏览器步骤不完整")
+	need(t, report.Passed && len(report.Cases) == 8, "浏览器步骤不完整")
+	groupChecks := 0
 	for _, c := range report.Cases {
 		need(t, c.Passed, "浏览器检查失败")
+		if strings.HasPrefix(c.Name, "分组右键") {
+			groupChecks++
+		}
 	}
+	need(t, groupChecks == 1, "分组右键检查缺失或重复")
 	need(t, rejected.Load() > 0 && quit.Load() == 1 && draftOnDisk(), "退出时未确认最新草稿")
 	need(t, len(decodeTest[[]store.DraftSummary](t, s.web.get(t, "/api/drafts"))) == 0, "暂停时发生回写")
 	d.link.disconnect()

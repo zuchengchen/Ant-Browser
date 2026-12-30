@@ -546,6 +546,23 @@ export function RecordPanel(props: {
     });
   }, [props.lastEvent, busy]);
 
+  // A deleted group's numeric ID can be reused. Clear just the draft's
+  // destination when we observe its removal, keeping all other input intact.
+  const previousGroups = useRef(groups);
+  useEffect(() => {
+    const id = formRef.current.group_id;
+    if (draftActive.current && previousGroups.current.some((g) => g.id === id) && !groups.some((g) => g.id === id)) {
+      setForm((current) => ({ ...current, group_id: 0 }));
+    }
+    previousGroups.current = groups;
+  }, [groups]);
+
+  // Deleting a trash-only group changes the recovery destination of its records.
+  const missingRecoveryGroup = rec?.deleted_at && !groups.some((g) => g.id === rec.group_id);
+  useEffect(() => {
+    if (missingRecoveryGroup && props.id !== null) void load(props.id);
+  }, [missingRecoveryGroup, props.id]);
+
   const startEdit = () => {
     if (!rec) return;
     cancelCopy();
@@ -701,7 +718,7 @@ export function RecordPanel(props: {
   };
 
   const save = async ({ force = false, confirmDuplicateEmail }: { force?: boolean; confirmDuplicateEmail?: string } = {}) => {
-    if (busyRef.current) return;
+    if (busyRef.current || missingGroup) return;
     const currentForm = withImportNotes(formRef.current, pendingImportNotes.current);
     pendingImportNotes.current = null;
     setForm(currentForm);
@@ -804,7 +821,8 @@ export function RecordPanel(props: {
   const groupName = (id: number) => groups.find((g) => g.id === id)?.name ?? `#${id}`;
   const wasDeleted = Boolean(editBase?.deleted_at);
   const saveAsDeleted = form.deleted ?? wasDeleted;
-  const autoSold = editing && !saveAsDeleted && isSold(fields, form.fields);
+  const missingGroup = editing && !groups.some((g) => g.id === form.group_id);
+  const autoSold = editing && !missingGroup && !saveAsDeleted && isSold(fields, form.fields);
   const soldGroup = autoSold ? groups.find((g) => g.name === SOLD_GROUP) : undefined;
   const apiField = fields.find((f) => f.role === OFFICIAL_API_KEY_ROLE && f.type === "secret" && !f.archived);
   const panelFields = fields.filter((f) => {
@@ -1172,7 +1190,7 @@ export function RecordPanel(props: {
           </button>
         )}
         {mode === "edit" && (
-          <button type="submit" form="record-form" class="small primary" data-testid="save-record-top" disabled={formDisabled}>
+          <button type="submit" form="record-form" class="small primary" data-testid="save-record-top" disabled={formDisabled || missingGroup}>
             保存
           </button>
         )}
@@ -1330,19 +1348,21 @@ export function RecordPanel(props: {
                   <select
                     id="record-group"
                     data-testid="input-group"
-                    value={saveAsDeleted ? "deleted" : autoSold ? String(soldGroup?.id ?? "") : String(form.group_id)}
-                    disabled={autoSold}
+                    value={missingGroup ? "" : saveAsDeleted ? "deleted" : autoSold ? String(soldGroup?.id ?? "") : String(form.group_id)}
+                    disabled={autoSold || groups.length === 0}
+                    aria-invalid={missingGroup || undefined}
                     aria-describedby={autoSold ? "auto-sold-group" : undefined}
                     onChange={(e) => {
                       const value = e.currentTarget.value;
                       const deleted = value === "deleted";
                       setForm((current) => ({
                         ...current,
-                        group_id: deleted ? current.group_id : Number(value),
+                        group_id: deleted ? (missingGroup ? groups[0]?.id ?? 0 : current.group_id) : Number(value),
                         deleted: deleted === wasDeleted ? undefined : deleted,
                       }));
                     }}
                   >
+                    {missingGroup && <option disabled value="">{groups.length ? "原分组已删除，请重新选择" : "请先新建分组"}</option>}
                     {autoSold && !soldGroup && <option value="">{SOLD_GROUP}</option>}
                     {recordGroupChoices(groups).map((g) => <option key={g.id} value={String(g.id)}>{g.name}</option>)}
                   </select>
@@ -1435,7 +1455,7 @@ export function RecordPanel(props: {
             {rawInfoField && editField(rawInfoField)}
             {notesField && editField(notesField)}
             <div class="actions">
-              <button type="submit" class="primary" data-testid="save-record" disabled={busy}>
+              <button type="submit" class="primary" data-testid="save-record" disabled={busy || missingGroup}>
                 保存
               </button>
               {settledPrefixButton("bottom")}
