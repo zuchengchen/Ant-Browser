@@ -3,6 +3,7 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -133,8 +134,30 @@ func TestKeyDesktopOfflineProfiles(t *testing.T) {
 	}
 }
 
+func assertDesktopSyncConflict(t *testing.T, id int64, err error) {
+	t.Helper()
+	if err == nil || errors.Is(err, errDesktopProfileConflict) ||
+		!strings.Contains(err.Error(), fmt.Sprintf("账号 #%d", id)) ||
+		!strings.Contains(err.Error(), "同步冲突") || !strings.Contains(err.Error(), "同步中心 → 冲突处理") {
+		t.Fatalf("expected sync conflict with account number and resolution path, got %v", err)
+	}
+}
+
+func TestKeyDesktopSyncConflictMessage(t *testing.T) {
+	a, s := desktopProfileFixture(t)
+	s.rec.Conflict, s.rec.SyncConflict = true, true
+	for _, action := range []desktopProfileAction{desktopOpen, desktopCreate} {
+		assertDesktopSyncConflict(t, s.rec.ID, a.applyDesktopProfile(s, s.rec.ID, action, nil))
+	}
+	_, err := a.readDesktopRefund(s, s.rec.ID)
+	assertDesktopSyncConflict(t, s.rec.ID, err)
+	if s.binds != 0 || ugCompatCount(t, a, "SELECT count(*) FROM browser_profiles") != 0 {
+		t.Fatal("sync conflict allowed profile creation or binding")
+	}
+}
+
 func TestKeyDesktopQueuedOpen(t *testing.T) {
-	for _, mode := range []string{"stop", "account", "binding", "name", "directory"} {
+	for _, mode := range []string{"stop", "account", "sync", "binding", "name", "directory"} {
 		t.Run(mode, func(t *testing.T) {
 			a, s := desktopProfileFixture(t)
 			a.setInstanceLaunchLimit(1)
@@ -175,6 +198,8 @@ func TestKeyDesktopQueuedOpen(t *testing.T) {
 				want = errDesktopBatchStopped
 			case "account":
 				s.rec.UID = "changed-while-queued"
+			case "sync":
+				s.rec.Conflict, s.rec.SyncConflict = true, true
 			case "binding":
 				s.links[s.rec.ID] = "another-instance"
 				want = errDesktopProfileConflict
@@ -193,7 +218,9 @@ func TestKeyDesktopQueuedOpen(t *testing.T) {
 			}
 			select {
 			case err := <-done:
-				if !errors.Is(err, want) {
+				if mode == "sync" {
+					assertDesktopSyncConflict(t, s.rec.ID, err)
+				} else if !errors.Is(err, want) {
 					t.Fatalf("queued open returned %v, want %v", err, want)
 				}
 			case <-time.After(3 * time.Second):
@@ -216,7 +243,7 @@ func TestKeyDesktopProfileAdoption(t *testing.T) {
 		t.Fatal(err)
 	}
 	confirmations := 0
-	for _, decision := range []string{"no", "changed", "yes"} {
+	for _, decision := range []string{"no", "changed", "sync", "yes"} {
 		email := r.Email
 		err = a.applyDesktopProfile(s, r.ID, desktopCreate, func(_ context.Context, c keyPouchOpenClaim) bool {
 			confirmations++
@@ -225,10 +252,16 @@ func TestKeyDesktopProfileAdoption(t *testing.T) {
 			}
 			if decision == "changed" {
 				r.Email = "different@example.invalid"
+			} else if decision == "sync" {
+				r.Conflict, r.SyncConflict = true, true
 			}
 			return decision != "no"
 		})
 		r.Email = email
+		if decision == "sync" {
+			assertDesktopSyncConflict(t, r.ID, err)
+			r.Conflict, r.SyncConflict = false, false
+		}
 		if decision != "yes" {
 			if err == nil || s.binds != 0 {
 				t.Fatal("adopted without current consent")
@@ -238,7 +271,7 @@ func TestKeyDesktopProfileAdoption(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if confirmations != 3 || s.links[r.ID] != p.ProfileId {
+	if confirmations != 4 || s.links[r.ID] != p.ProfileId {
 		t.Fatal("wrong confirmation count or association")
 	}
 	native, err := keypouch.DesktopLinks(a.appRoot, r.Site)
@@ -290,7 +323,7 @@ func TestKeyDesktopProtectsPendingSecretsAndConflicts(t *testing.T) {
 	*r = original
 	r.Conflict = true
 	if !errors.Is(run(), errDesktopProfileConflict) {
-		t.Fatal("ignored record UID or sync conflict")
+		t.Fatal("ignored record UID conflict")
 	}
 	*r = original
 	r.Site = "https://other.example.invalid"

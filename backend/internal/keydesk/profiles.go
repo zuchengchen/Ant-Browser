@@ -95,7 +95,7 @@ type Profile struct {
 	UID, Site, Email, GroupName                 string
 	Password, TOTPSecret, RawInfo               string
 	OutlookEmail, OutlookPassword, EmailCodeURL string
-	Deleted, Conflict                           bool
+	Deleted, Conflict, SyncConflict             bool
 }
 
 func (c *Client) Profile(id int64) (p Profile, err error) {
@@ -121,9 +121,13 @@ func (c *Client) Profile(id int64) (p Profile, err error) {
 			p.RawInfo, _ = r.Fields[strconv.FormatInt(f.ID, 10)].(string)
 		}
 	}
+	var bindingConflict bool
 	err = v.db.QueryRow(`SELECT h.uid,g.name,
- EXISTS(SELECT 1 FROM desk_links WHERE id=? AND uid<>h.uid) OR EXISTS(SELECT 1 FROM desk_conflict c JOIN desk_pending p USING(op) WHERE p.kind='record' AND p.id=h.id)
- FROM desktop_head h,grp g WHERE h.kind='record' AND h.id=? AND g.id=?`, id, fmt.Sprint(id), p.GroupID).Scan(&p.UID, &p.GroupName, &p.Conflict)
+ EXISTS(SELECT 1 FROM desk_links WHERE id=? AND uid<>h.uid),
+ EXISTS(SELECT 1 FROM desk_conflict c JOIN desk_pending p USING(op) WHERE p.kind='record' AND p.id=h.id)
+ FROM desktop_head h,grp g WHERE h.kind='record' AND h.id=? AND g.id=?`, id, fmt.Sprint(id), p.GroupID).Scan(&p.UID, &p.GroupName, &bindingConflict, &p.SyncConflict)
+	// Either conflict blocks credential handoff. Only sync conflicts are resolved in the sync center.
+	p.Conflict = bindingConflict || p.SyncConflict
 	if err == nil && !p.Conflict {
 		p.OutlookEmail, p.OutlookPassword, p.EmailCodeURL, err = v.st.DesktopMailbox(c.ctx, id, r.Version)
 	}

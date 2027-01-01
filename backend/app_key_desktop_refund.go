@@ -100,8 +100,8 @@ func (a *App) readDesktopRefundLocked(store desktopProfileStore, id int64) (desk
 	if rec.Deleted {
 		return req, errors.New("请先恢复已删除的账号")
 	}
-	if rec.Conflict {
-		return req, errDesktopProfileConflict
+	if err := rec.conflictError(); err != nil {
+		return req, err
 	}
 	if rec.ID != id || rec.UID == "" || rec.Site != a.keyPouchSite() {
 		return req, errDesktopProfileChanged

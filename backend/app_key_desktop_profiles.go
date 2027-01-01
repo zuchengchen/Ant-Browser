@@ -3,12 +3,14 @@ package backend
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"ant-chrome/backend/internal/keydesk"
 	"ant-chrome/backend/internal/keypouch"
 	"ant-chrome/backend/internal/logger"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -16,13 +18,7 @@ import (
 
 // This projection is internal to Ant. In particular the webview cannot supply
 // an arbitrary profile ID, site, directory, or credentials to the launcher.
-type desktopProfileRecord struct {
-	ID, GroupID                                 int64
-	UID, Site, Email, GroupName                 string
-	Password, TOTPSecret, RawInfo               string
-	OutlookEmail, OutlookPassword, EmailCodeURL string
-	Deleted, Conflict                           bool
-}
+type desktopProfileRecord keydesk.Profile
 
 type desktopProfileStore interface {
 	desktopProfile(int64) (desktopProfileRecord, error)
@@ -45,6 +41,30 @@ var (
 	errDesktopProfileStorage  = errors.New("无法读取或保存本机实例及凭据")
 	errDesktopBatchStopped    = errors.New("已停止后续打开")
 )
+
+func (rec desktopProfileRecord) conflictError() error {
+	if rec.SyncConflict {
+		return fmt.Errorf("账号 #%d 有未处理的同步冲突。请在「同步中心 → 冲突处理」核对版本，保存后重试", rec.ID)
+	}
+	if rec.Conflict {
+		return errDesktopProfileConflict
+	}
+	return nil
+}
+
+func (rec desktopProfileRecord) recheck(ctx context.Context, store desktopProfileStore) error {
+	latest, err := store.desktopProfile(rec.ID)
+	if err != nil || ctx.Err() != nil || latest.UID != rec.UID || latest.Site != rec.Site || latest.ID != rec.ID {
+		return errDesktopProfileChanged
+	}
+	if err := latest.conflictError(); err != nil {
+		return err
+	}
+	if latest != rec {
+		return errDesktopProfileChanged
+	}
+	return nil
+}
 
 func (a *App) KeyDesktopCreate(id int64) error {
 	return a.applyDesktopProfile(a, id, desktopCreate, a.confirmDesktopProfile)
@@ -181,10 +201,7 @@ func (a *App) verifyDesktopLaunchLocked(batch context.Context, store desktopProf
 	if err != nil || links[rec.ID] != launch.profileID || desktopProfileTaken(links, rec.ID, launch.profileID) {
 		return errDesktopProfileConflict
 	}
-	if latest, err := store.desktopProfile(rec.ID); err != nil || latest != rec {
-		return errDesktopProfileChanged
-	}
-	return nil
+	return rec.recheck(launch.ctx, store)
 }
 
 func (a *App) republishDesktopGPT(batch context.Context, store desktopProfileStore, launch desktopLaunch, reused browserRuntimeDetection) {
@@ -267,8 +284,8 @@ func (a *App) prepareDesktopProfile(batch context.Context, store desktopProfileS
 		}
 		return errors.New("请先恢复已删除的账号")
 	}
-	if rec.Conflict {
-		return errDesktopProfileConflict
+	if err := rec.conflictError(); err != nil {
+		return err
 	}
 	if rec.ID != id || rec.UID == "" || rec.Site == "" || rec.Site != a.keyPouchSite() ||
 		rec.Email == "" || strings.TrimSpace(rec.Email) != rec.Email || rec.Email == keyPouchTemplate ||
@@ -323,25 +340,29 @@ func (a *App) prepareDesktopProfile(batch context.Context, store desktopProfileS
 				return errDesktopProfileMissing
 			}
 			var reason string
+			var recheckErr error
 			profileID, reason = a.keyPouchProfileWithContext(ctx, rec.Site, c, native, func() bool {
 				if confirm == nil || !confirm(ctx, c) {
 					return false
 				}
 				// The user can switch accounts or edit this record while the
 				// native dialog is open. The native resolver rechecks the profile.
-				latest, err := store.desktopProfile(id)
-				return err == nil && latest == rec && ctx.Err() == nil && batch.Err() == nil
+				recheckErr = rec.recheck(ctx, store)
+				return recheckErr == nil && batch.Err() == nil
 			})
 			if batch.Err() != nil && reason != "" {
 				return errDesktopBatchStopped
+			}
+			if recheckErr != nil {
+				return recheckErr
 			}
 			if reason != "" {
 				return desktopProfileFailure(reason)
 			}
 		}
 	}
-	if latest, err := store.desktopProfile(id); err != nil || latest != rec || ctx.Err() != nil {
-		return errDesktopProfileChanged
+	if err := rec.recheck(ctx, store); err != nil {
+		return err
 	}
 	if bound == "" {
 		if desktopProfileTaken(links, id, profileID) {

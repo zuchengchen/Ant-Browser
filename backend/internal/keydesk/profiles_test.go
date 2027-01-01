@@ -173,18 +173,31 @@ func TestDesktopProfileMappingAndAtomicBinding(t *testing.T) {
 		t.Fatal("restore changed binding identity", err)
 	}
 	f.exec("UPDATE desk_links SET uid=? WHERE id=1", newID())
-	if p, err := c.Profile(1); err != nil || !p.Conflict || p.OutlookEmail != "" {
-		t.Fatal("numeric ID reuse did not block the mailbox handoff", err)
+	if p, err := c.Profile(1); err != nil || !p.Conflict || p.SyncConflict || p.OutlookEmail != "" {
+		t.Fatal("numeric ID reuse must block handoff without reporting a sync conflict", err)
 	}
 	f.exec("UPDATE desk_links SET uid=? WHERE id=1", uid)
 	op := newID()
 	f.exec("INSERT INTO desk_pending(op,kind,id,uid,base,next) VALUES(?, 'record','1',?,'{}','{}')", op, uid)
-	f.exec("INSERT INTO desk_conflict(op,body,at) VALUES(?,'{}',?)", op, now())
-	if p, err := c.Profile(1); err != nil || !p.Conflict || p.OutlookPassword != "" {
-		t.Fatal("pending conflict did not block the mailbox handoff", err)
+	if p, err := c.Profile(1); err != nil || p != want {
+		t.Fatal("a queued edit alone must leave the profile available", err)
 	}
-	if p, err := c.Profile(2); err != nil || p.Conflict || p.OutlookEmail != "" {
+	f.exec("INSERT INTO desk_conflict(op,body,at) VALUES(?,'{}',?)", op, now())
+	if p, err := c.Profile(1); err != nil || !p.Conflict || !p.SyncConflict || p.OutlookPassword != "" {
+		t.Fatal("an unresolved record sync conflict must be identified and block handoff", err)
+	}
+	if p, err := c.Profile(2); err != nil || p.Conflict || p.SyncConflict || p.OutlookEmail != "" {
 		t.Fatal("another record inherited the conflict or mailbox", err)
+	}
+	f.exec("DELETE FROM desk_conflict WHERE op=?", op)
+	if p, err := c.Profile(1); err != nil || p != want {
+		t.Fatal("resolving the sync conflict did not restore the original profile", err)
+	}
+	otherOp := newID()
+	f.exec("INSERT INTO desk_pending(op,kind,id,uid,base,next) VALUES(?, 'outlook_mailbox','1',?,'{}','{}')", otherOp, newID())
+	f.exec("INSERT INTO desk_conflict(op,body,at) VALUES(?,'{}',?)", otherOp, now())
+	if p, err := c.Profile(1); err != nil || p != want {
+		t.Fatal("a different entity with the same numeric ID must not block the record", err)
 	}
 }
 
